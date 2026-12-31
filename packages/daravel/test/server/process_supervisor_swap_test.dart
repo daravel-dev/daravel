@@ -565,7 +565,7 @@ void main() {
           looks++;
           return holder();
         }
-        ..takeReport = ({required warn}) async {
+        ..takeReport = () async {
           if (takes++ == 0) {
             expect(children, isEmpty);
           }
@@ -647,18 +647,15 @@ void main() {
       late Directory base;
       late SwapReport before;
       late ProcessSupervisor manager;
-      final warned = <bool>[];
+      final log = <String>[];
 
-      Future<SwapReport?> open({bool warn = true}) {
-        warned.add(warn);
-        return SwapReport.open(
-          base.path,
-          port: port,
-          limit: Duration.zero,
-          logger: Logger(minimumLevel: .critical),
-          wait: const Duration(milliseconds: 50),
-        );
-      }
+      Future<SwapReport?> open() => SwapReport.open(
+        base.path,
+        port: port,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .critical),
+        wait: const Duration(milliseconds: 50),
+      );
 
       Future<List<Object>> told() async => [
         for (final one in await runningServers(base.path)) ...[
@@ -673,21 +670,27 @@ void main() {
         Directory(p.join(base.path, 'storage')).createSync();
         before = (await open())!..stopping();
         addTearDown(before.close);
-        warned.clear();
-        manager = supervisor()
-          // Not by the pid: both are of this process here.
-          ..holder = (() async =>
-              switch (await runningServer(base.path, port)) {
-                final one? => first(stops: one.stops, ports: []),
-                _ => null,
-              })
-          ..takeReport = open;
+        log.clear();
+        manager =
+            supervisor(
+                logger: Logger(
+                  minimumLevel: .warning,
+                  handlers: [_Warnings(log)],
+                ),
+              )
+              // Not by the pid: both are of this process here.
+              ..holder = (() async =>
+                  switch (await runningServer(base.path, port)) {
+                    final one? => first(stops: one.stops, ports: []),
+                    _ => null,
+                  })
+              ..takeReport = open;
         addTearDown(() => manager.report?.close());
         addTearDown(manager.stop);
       });
 
       test('before its first process starts', () async {
-        manager.takeReport = ({required warn}) async {
+        manager.takeReport = () async {
           await before.close();
           expect(children, isEmpty);
           return open();
@@ -703,21 +706,36 @@ void main() {
         await before.close();
         await pumpUntil(() => manager.report != null);
         expect(await told(), [false, port, port + 1]);
-        expect(warned, isNot(contains(true)));
+        expect(log, isEmpty);
+      });
+
+      test('though another start comes first, and has it until that one '
+          'fails', () async {
+        await manager.start();
+        await before.close();
+        final third = (await open())!;
+        addTearDown(third.close);
+        // Asked again while that one has it, which does not stop.
+        final tells = manager.holder!;
+        var looks = 0;
+        manager.holder = () {
+          looks++;
+          return tells();
+        };
+        await pumpUntil(() => looks > 1);
+        await third.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+        expect(log, isEmpty);
       });
 
       test('not, with a warning, when that fails in a way nobody '
           'expects', () async {
-        final log = <String>[];
-        manager = supervisor(
-          logger: Logger(minimumLevel: .warning, handlers: [_Warnings(log)]),
-        );
         var asked = 0;
         manager
           ..holder = (() async => first(stops: true, ports: []))
-          ..takeReport = ({required warn}) async =>
+          ..takeReport = () async =>
               asked++ == 0 ? null : throw StateError('no lock');
-        addTearDown(manager.stop);
         await manager.start();
         await pumpUntil(() => log.isNotEmpty);
         expect(log, [allOf(contains('serve:swap'), contains('no lock'))]);
@@ -749,10 +767,8 @@ void main() {
           'it', () async {
         await manager.start();
         manager.holder = () async => null;
-        await pumpUntil(() => warned.contains(true));
-        final asked = warned.length;
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        expect(warned, hasLength(asked));
+        await pumpUntil(() => log.isNotEmpty);
+        expect(log, [contains('serve:swap')]);
         expect(manager.report, isNull);
       });
     });

@@ -3393,10 +3393,7 @@ final class Application {
       // The server before this one may have it still, and so may one that goes
       // on: the supervisor sees to that.
       var isHeld = false;
-      Future<SwapReport?> open({
-        Duration wait = const Duration(seconds: 2),
-        void Function()? onHeld,
-      }) => SwapReport.open(
+      Future<SwapReport?> open(Duration wait) => SwapReport.open(
         probe.basePath,
         port: options.port,
         // The new processes get ready, then the old ones drain.
@@ -3406,9 +3403,9 @@ final class Application {
             const Duration(seconds: 2),
         logger: logger,
         wait: wait,
-        onHeld: onHeld,
+        onHeld: () => isHeld = true,
       );
-      final report = await open(onHeld: () => isHeld = true);
+      final report = await open(const Duration(seconds: 2));
       if (starting.asked) {
         await report?.close();
         return 0;
@@ -3442,11 +3439,8 @@ final class Application {
         ..holder = (() => runningServer(probe.basePath, options.port))
         ..servers = () => runningServers(probe.basePath);
       if (isHeld) {
-        supervisor.takeReport = ({required warn}) => open(
-          // Who looks whether one has it has it for a moment, too.
-          wait: const Duration(milliseconds: 200),
-          onHeld: warn ? null : () {},
-        );
+        // Who looks whether one has it has it for a moment, too.
+        supervisor.takeReport = () => open(const Duration(milliseconds: 200));
       }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();

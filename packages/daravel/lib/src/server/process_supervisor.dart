@@ -204,13 +204,9 @@ final class ProcessSupervisor {
   @internal
   Future<List<RunningServer>> Function()? servers;
 
-  /// Opens [report] where another server had it at first; null while one has it,
-  /// with a warning in the log if [warn].
+  /// Opens [report] where another server had it at first; null while one has it.
   @internal
-  Future<SwapReport?> Function({required bool warn})? takeReport;
-
-  /// [_takeLater], while it runs.
-  Future<void>? _taking;
+  Future<SwapReport?> Function()? takeReport;
 
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
@@ -479,11 +475,9 @@ final class ProcessSupervisor {
       await start();
     } on Object {
       await stop();
-      await _taking;
       rethrow;
     }
     await done;
-    await _taking;
     return exitCode;
   }
 
@@ -512,10 +506,10 @@ final class ProcessSupervisor {
       final at = accepts.indexOf(true);
       if (at < 0) {
         if (takeReport case final take? when report == null) {
-          report = await take(warn: false);
+          report = await take();
           if (report == null) {
             _refuseBeside(await _holder());
-            _taking = _takeLater(take);
+            unawaited(_takeLater(take));
           }
         }
         return;
@@ -544,20 +538,24 @@ final class ProcessSupervisor {
     }
   }
 
-  /// Takes the [report] once the server before this one has ended. That one
+  /// Takes the [report] once nobody has it any more. The server before this one
   /// has let go of its ports, but may be at its last requests for as long as
-  /// its shutdown takes, and this one serves meanwhile.
-  Future<void> _takeLater(
-    Future<SwapReport?> Function({required bool warn}) take,
-  ) async {
-    var stops = true;
+  /// its shutdown takes, and this one serves meanwhile. Another start may come
+  /// first then, and has it until it fails for the ports of this one.
+  Future<void> _takeLater(Future<SwapReport?> Function() take) async {
     try {
-      while (!_stopping) {
-        if (await take(warn: !stops) case final taken?) {
-          report = taken;
+      var tells = true;
+      while (true) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (_stopping) {
+          return;
+        }
+        if (await take() case final taken?) {
           if (_stopping) {
-            taken.stopping();
-          } else if (_started) {
+            return await taken.close();
+          }
+          report = taken;
+          if (_started) {
             _tellServing();
             if (_swapping) {
               taken.swapping();
@@ -565,16 +563,16 @@ final class ProcessSupervisor {
           }
           return;
         }
-        if (!stops) {
-          return;
+        if (!tells) {
+          throw StateError('a server that tells nothing of itself has it');
         }
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-        stops = (await _holder())?.stops ?? false;
+        tells = await _holder() != null;
       }
     } on Object catch (error) {
       // It serves without it.
       logger.warning(
-        '`serve:swap` cannot learn how a swap of this server ends: $error',
+        '`serve:swap` cannot ask this server for a swap, for it has no report: '
+        '$error',
       );
     }
   }
