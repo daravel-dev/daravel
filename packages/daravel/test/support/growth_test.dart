@@ -96,6 +96,7 @@ void main() {
           for (var i = 0; i < n; i += 1000) {
             work();
           }
+          return now;
         };
       });
       expect(ratio, growthFactor * growthFactor, reason: growth!.spans);
