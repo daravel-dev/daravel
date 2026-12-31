@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../database/orm/keys.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -492,28 +494,31 @@ final class AuthState {
   /// The guard that authenticated the request.
   String? activeGuard;
 
-  /// The token of each guard, by the guard's name.
-  final Map<String, Object> _tokens = <String, Object>{};
+  /// What is kept of each guard, as a list: a request has one, seldom two.
+  _Kept? _kept;
 
-  /// The resolve, innermost, that was running where each guard's token was
-  /// kept; no entry for a token kept outside every resolve.
-  final Map<String, _Resolving> _tokenBy = <String, _Resolving>{};
+  /// What is kept of [guard]; null for nothing yet.
+  _Kept? _keptOf(String guard) {
+    for (var kept = _kept; kept != null; kept = kept.next) {
+      if (kept.guard == guard) {
+        return kept;
+      }
+    }
+    return null;
+  }
 
-  /// The user set on each guard ([RequestGuard.setUser]) by code running
-  /// inside no resolve of that guard: a resolve in flight leaves that user,
-  /// for as long as it is the very object the guard holds.
-  final Map<String, Authenticatable> _set = <String, Authenticatable>{};
-
-  /// The resolve whose answer each guard holds; no entry for a user who was
-  /// set.
-  final Map<String, _Resolving> _answeredBy = <String, _Resolving>{};
+  /// [_keptOf], and a place for it when there is none.
+  _Kept _placeOf(String guard) =>
+      _keptOf(guard) ?? (_kept = _Kept(guard, _kept));
 
   /// Forgets the token of [guard] when [forget] says so for the resolve that
   /// was running where it was kept.
   void _forgetWhere(String guard, bool Function(_Resolving? by) forget) {
-    if (_tokens.containsKey(guard) && forget(_tokenBy[guard])) {
-      _tokens.remove(guard);
-      _tokenBy.remove(guard);
+    final kept = _keptOf(guard);
+    if (kept?.token != null && forget(kept!.tokenBy)) {
+      kept
+        ..token = null
+        ..tokenBy = null;
     }
   }
 
@@ -522,24 +527,45 @@ final class AuthState {
   /// keeps), or null. Each guard has a token of its own: a guard that did
   /// not authenticate, or did so without a token, has none, whatever
   /// another guard holds.
-  Object? tokenOf(String guard) => _tokens[guard];
+  Object? tokenOf(String guard) => _keptOf(guard)?.token;
 
   /// Keeps [token] as the one the guard named [guard] authenticated with;
   /// null forgets it. A guard calls this with its own name, and reads the
   /// token back with [tokenOf].
   void setToken(String guard, Object? token) {
-    final by = token == null ? null : _Resolving.current(this);
-    if (token == null) {
-      _tokens.remove(guard);
-    } else {
-      _tokens[guard] = token;
+    if (token == null && _keptOf(guard) == null) {
+      return;
     }
-    if (by == null) {
-      _tokenBy.remove(guard);
-    } else {
-      _tokenBy[guard] = by;
-    }
+    _placeOf(guard)
+      ..token = token
+      ..tokenBy = token == null ? null : _Resolving.current(this);
   }
+}
+
+/// What an [AuthState] keeps of one guard beside its user.
+final class _Kept {
+  _Kept(this.guard, this.next);
+
+  /// The guard's name.
+  final String guard;
+
+  /// That of the guard before this one.
+  final _Kept? next;
+
+  /// The token it authenticated with.
+  Object? token;
+
+  /// The resolve, innermost, that was running where [token] was kept; null
+  /// for a token kept outside every resolve.
+  _Resolving? tokenBy;
+
+  /// The user set on it ([RequestGuard.setUser]) by code running inside no
+  /// resolve of it: a resolve in flight leaves that user, for as long as it is
+  /// the very object the guard holds.
+  Authenticatable? set;
+
+  /// The resolve whose answer it holds; null for a user who was set.
+  _Resolving? answeredBy;
 }
 
 /// Base for guards that resolve the user from the current [Request]:
@@ -582,11 +608,17 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// anew: a user that a guard it wraps has found is not kept.
   Future<T?> resolveUser(Request request);
 
+  /// The user that [state] holds under the [name] of this guard. One of
+  /// another kind than the guard's own, set by a guard of the same name, is
+  /// a [TypeError], for whoever asks.
+  @internal
+  T? heldIn(AuthState state) => state.users[name] as T?;
+
   @override
   Future<T?> user() async {
     final state = AuthScope.state();
     if (state.resolved.contains(name)) {
-      return state.users[name] as T?;
+      return heldIn(state);
     }
     final request = AuthScope.request();
     // The zone marks what runs inside this resolve: a guard of the same
@@ -606,9 +638,10 @@ abstract base class RequestGuard<T extends Authenticatable>
       // No answer: what a guard asked inside has kept is none of this one's
       // either, or whoever asks again would get a user it did not accept. The
       // answer of a resolve beside this one stays.
-      final by = state._answeredBy[name];
+      final kept = state._keptOf(name);
+      final by = kept?.answeredBy;
       if (!resolve.orphan &&
-          state._set[name] == null &&
+          kept?.set == null &&
           (by == null || by.within(resolve))) {
         state.users.remove(name);
         state.resolved.remove(name);
@@ -630,7 +663,7 @@ abstract base class RequestGuard<T extends Authenticatable>
       }
       return held is T ? held : null;
     }
-    if (held is T && identical(state._set[name], held)) {
+    if (held is T && identical(state._keptOf(name)?.set, held)) {
       // A user set (setUser) beside this resolve stays; a token kept inside
       // the resolve goes unless it is that user's.
       if (!same) {
@@ -651,8 +684,9 @@ abstract base class RequestGuard<T extends Authenticatable>
     );
     state.users[name] = user;
     state.resolved.add(name);
-    state._set.remove(name);
-    state._answeredBy[name] = resolve;
+    state._placeOf(name)
+      ..set = null
+      ..answeredBy = resolve;
     return user;
   }
 
@@ -695,12 +729,9 @@ abstract base class RequestGuard<T extends Authenticatable>
     }
     state.users[name] = user;
     state.resolved.add(name);
-    state._answeredBy.remove(name);
-    if (_Resolving.runs(state, name)) {
-      state._set.remove(name);
-    } else {
-      state._set[name] = user;
-    }
+    state._placeOf(name)
+      ..answeredBy = null
+      ..set = _Resolving.of(state, name) == null ? user : null;
   }
 
   @override
@@ -708,8 +739,9 @@ abstract base class RequestGuard<T extends Authenticatable>
     final state = AuthScope.state();
     state.users.remove(name);
     state.resolved.remove(name);
-    state._set.remove(name);
-    state._answeredBy.remove(name);
+    state._keptOf(name)
+      ?..set = null
+      ..answeredBy = null;
     state.setToken(name, null);
   }
 }
@@ -725,7 +757,7 @@ final class _Resolving {
     state,
     name,
     Zone.current[key] as _Resolving?,
-    _running(state).where((resolve) => resolve.name == name).firstOrNull,
+    of(state, name),
   );
 
   final AuthState state;
@@ -745,26 +777,25 @@ final class _Resolving {
 
   static final Object key = Object();
 
-  /// The resolves the current zone runs inside, innermost first, that have
-  /// not returned and belong to [state].
-  static Iterable<_Resolving> _running(AuthState state) sync* {
+  /// The innermost resolve of [state] around the current code that has not
+  /// returned.
+  static _Resolving? current(AuthState state) => of(state, null);
+
+  /// [current], of the guard called [name] where that is not null.
+  static _Resolving? of(AuthState state, String? name) {
     for (
       var resolve = Zone.current[key] as _Resolving?;
       resolve != null;
       resolve = resolve.outer
     ) {
-      if (!resolve.done && identical(resolve.state, state)) {
-        yield resolve;
+      if (!resolve.done &&
+          identical(resolve.state, state) &&
+          (name == null || resolve.name == name)) {
+        return resolve;
       }
     }
+    return null;
   }
-
-  /// The innermost running resolve of [state] around the current code.
-  static _Resolving? current(AuthState state) => _running(state).firstOrNull;
-
-  /// Whether the current code runs inside a resolve of [name] in [state].
-  static bool runs(AuthState state, String name) =>
-      _running(state).any((resolve) => resolve.name == name);
 
   /// Whether this resolve is [other] or runs inside it.
   bool within(_Resolving other) {
@@ -837,17 +868,16 @@ abstract final class AuthScope {
         'or wrap test code in `app.run(() async { ... })`.',
       );
     }
-    return scope.get<AuthState>() ??
-        (scope..put<AuthState>(AuthState())).get<AuthState>()!;
+    final known = scope.get<AuthState>();
+    if (known != null) {
+      return known;
+    }
+    final state = AuthState();
+    scope.put<AuthState>(state);
+    return state;
   }
 
-  static Scope? _scope() {
-    try {
-      return Container.current.currentScope;
-    } on StateError {
-      return null;
-    }
-  }
+  static Scope? _scope() => Scope.current;
 }
 
 /// When no user matched [credentials], checks their password against a

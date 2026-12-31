@@ -586,8 +586,23 @@ final class AuthManager {
   void useForRequest(String name) => AuthScope.state().activeGuard = name;
 
   /// The authenticated user of the guard, or null.
-  Future<T?> user<T extends Authenticatable>({String? guard}) async =>
-      await this.guard(guard).user() as T?;
+  Future<T?> user<T extends Authenticatable>({String? guard}) async {
+    final asked = this.guard(guard);
+    if (asked is RequestGuard<Authenticatable> && _keepsUser(asked)) {
+      final state = AuthScope.state();
+      if (state.resolved.contains(asked.name)) {
+        return asked.heldIn(state) as T?;
+      }
+    }
+    return await asked.user() as T?;
+  }
+
+  /// Whether [guard] is one of the framework's that have [RequestGuard.user]
+  /// as it is: the user it found is the one that the request holds under its
+  /// name. A guard of an application may answer in a way of its own.
+  static bool _keepsUser(Guard<Authenticatable> guard) =>
+      guard is TokenGuard<Authenticatable> ||
+      guard is JwtGuard<Authenticatable>;
 
   /// The authenticated user, for code that also runs where there is nobody
   /// to ask (a log, a feature flag, a policy): null for a guest, and also
@@ -771,7 +786,10 @@ final class AuthenticateMiddleware
     final auth = Container.current.make<AuthManager>();
     final names = guards.isEmpty ? <String>[auth.defaultGuard] : guards;
     for (final name in names) {
-      if (await auth.guard(name).check()) {
+      final guard = auth.guard(name);
+      if (AuthManager._keepsUser(guard)
+          ? await guard.user() != null
+          : await guard.check()) {
         auth.useForRequest(name);
         return null;
       }

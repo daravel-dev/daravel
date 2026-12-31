@@ -50,6 +50,21 @@ final class UserPolicy extends Policy<TestUser> {
       user is TestUser && user.id == model.id;
 }
 
+/// Says that it equals its [text], and is no text.
+final class _LikeText {
+  const _LikeText(this.text);
+
+  final String text;
+
+  @override
+  bool operator ==(Object other) => other is String
+      ? other == text
+      : other is _LikeText && other.text == text;
+
+  @override
+  int get hashCode => text.hashCode;
+}
+
 final class Res {
   const Res(this.status, this.headers, this.json);
   final int status;
@@ -482,6 +497,8 @@ void main() {
       (Uint8List.fromList(utf8.encode('["read"]')), ['read']),
       (<Object?>['write', 2], ['write']),
       (42, <String>[]),
+      // What a driver of another kind may give: equal to a text, but none.
+      (const _LikeText('["*"]'), <String>[]),
     ]) {
       expect(PersonalAccessToken.abilitiesOf(raw), abilities, reason: '$raw');
     }
