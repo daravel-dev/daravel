@@ -563,10 +563,12 @@ final class ProcessSupervisor {
           }
           return;
         }
-        if (!tells) {
+        // None at one look may have been the end of one, before the next.
+        final told = tells;
+        tells = await _holder() != null;
+        if (!told && !tells) {
           throw StateError('a server that tells nothing of itself has it');
         }
-        tells = await _holder() != null;
       }
     } on Object catch (error) {
       // It serves without it.

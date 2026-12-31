@@ -736,6 +736,25 @@ void main() {
         expect(log, isEmpty);
       });
 
+      test('though nobody had it at a look, and another start before the '
+          'next one', () async {
+        await before.close();
+        var looks = 0;
+        var takes = 0;
+        manager
+          ..holder = (() async => switch (++looks) {
+            1 || 2 => first(stops: true, ports: []),
+            3 => null,
+            _ => first(ports: [], pid: 43),
+          })
+          ..takeReport = () async => ++takes < 4 ? null : await open();
+        await manager.start();
+        await pumpUntil(() => log.isNotEmpty || manager.report != null);
+        expect(log, isEmpty);
+        expect(takes, 4);
+        expect(await told(), [false, port, port + 1]);
+      });
+
       test('not, with a warning, when that fails in a way nobody '
           'expects', () async {
         var asked = 0;
