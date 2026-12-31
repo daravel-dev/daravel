@@ -1,0 +1,9 @@
+### Upgrade notes
+
+- `dartisan migrate:rollback` and `migrate:reset` leave `personal_access_tokens` in place while it has rows, or while the table `migrations` holds another migration that makes it, by its name, such as the one of `php artisan install:api`. They dropped it, and with it the logins of everybody, also those of a Laravel application on the same database. The output has the statement that drops the table. The migration itself is no longer recorded after that; the next `dartisan migrate` keeps the table and records it again, so run it before a `php artisan migrate` of Laravel 10 or older, whose migration has the same name.
+- `dartisan migrate` says on stderr which columns a table lacks that it found and kept, with the statement that adds them, at each run until they are there. Its exit code stays 0.
+
+### Fixed
+
+- The migration `CreatePersonalAccessTokensTable` keeps a `personal_access_tokens` that is there. Since Laravel 11 `php artisan install:api` gives Sanctum's migration the date of that day, so it did not count as done here, and `dartisan migrate` stopped at a table that exists.
+- A `personal_access_tokens` made by Sanctum 2, without `expires_at`, is named at `dartisan migrate`. The first `Auth.issueToken` failed with an SQL error.

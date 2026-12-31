@@ -324,6 +324,40 @@ final class SchemaBuilder {
     }
   }
 
+  /// What [table], when it is there, lacks of the columns of [define], with the
+  /// statements that add them; none when it has them all. A column that takes
+  /// no NULL and has no default is added as one that does, for the rows that
+  /// are there.
+  @internal
+  Future<List<String>> lacking(
+    String table,
+    void Function(Blueprint table) define,
+  ) async {
+    final found = {
+      for (final column in await getColumns(table)) column.name.toLowerCase(),
+    };
+    if (found.isEmpty) {
+      return const [];
+    }
+    final made = Blueprint(table);
+    define(made);
+    final add = Blueprint(table, alter: true);
+    for (final column in made.columns) {
+      if (!found.contains(column.name.toLowerCase())) {
+        add.columns.add(column.hasDefault ? column : column.nullable());
+      }
+    }
+    if (add.columns.isEmpty) {
+      return const [];
+    }
+    return [
+      'The table [$table] was made without '
+          '${add.columns.map((column) => '[${column.name}]').join(', ')}, '
+          'which this application reads and writes. To add it, run: '
+          '${(await _grammarFor(add)).compileAlter(add).join('; ')}',
+    ];
+  }
+
   /// The recorded migration, not [by], whose name says that it makes one of
   /// [tables].
   Future<String?> _otherMaker(Set<String> tables, String by) async {
