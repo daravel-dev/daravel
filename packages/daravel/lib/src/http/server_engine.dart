@@ -1854,18 +1854,15 @@ final class ServerEngine {
         _lineWaitUs(nowUs) > limitUs;
   }
 
-  /// How long those in [_line] will take, behind whom one that comes at
-  /// [nowUs] is refused at once in a storm ([LoopPatience.isStorm]); zero if it
-  /// is not.
-  int _lineTooLongUs(int nowUs) {
+  /// Whether one that comes at [nowUs] is refused at once: the line is that of
+  /// a storm ([LoopPatience.isStorm]), and those in it will take longer than
+  /// [ServeOptions.maxQueueDelay].
+  bool _isLineTooLong(int nowUs) {
     final patience = _patience;
-    if (patience == null ||
-        !_line.isNotEmpty ||
-        !patience.isStorm(nowUs - _line.first.since, nowUs)) {
-      return 0;
-    }
-    final aheadUs = _line.aheadUs(nowUs);
-    return aheadUs > patience.limitUs ? aheadUs : 0;
+    return patience != null &&
+        _line.isNotEmpty &&
+        patience.isStorm(nowUs - _line.first.since, nowUs) &&
+        _line.takesLonger(nowUs, thanUs: patience.limitUs);
   }
 
   /// One that comes at [nowUs] has its turn at once, for which it has waited
@@ -2197,7 +2194,7 @@ final class ServerEngine {
     RequestFramingSocket? connection,
     int number, {
     int loopUs = 0,
-    int aheadUs = 0,
+    bool isAtDoor = false,
   }) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
@@ -2207,7 +2204,7 @@ final class ServerEngine {
       httpRequest.method,
       httpRequest.uri.path,
       loopUs: loopUs,
-      aheadUs: aheadUs,
+      isAtDoor: isAtDoor,
     );
     if (body != null) {
       unawaited(
@@ -2311,7 +2308,7 @@ final class ServerEngine {
       method,
       path,
       loopUs: waitedUs,
-      aheadUs: _overloadedAt(nowUs, waitedUs) ? 0 : _lineTooLongUs(nowUs),
+      isAtDoor: !_overloadedAt(nowUs, waitedUs),
     );
     return (_stopping ? _lastRefusals : _refusals)[RetryAfterSpread.next()];
   }
@@ -2334,15 +2331,15 @@ final class ServerEngine {
 
   static const String _refusalBody = '{"message":"Service Unavailable"}';
 
-  /// The answer to a request that came at [arrived], waited for a handler and
+  /// The answer to a request that has waited for a handler since [since] and
   /// gets none: it was sent away from the line, or its turn came when nothing
   /// [_isOver] starts. Nobody reads it where the connections are closed already.
-  Response _notLetIn(Request request, int arrived) {
+  Response _notLetIn(Request request, int since) {
     if (!_isOver) {
       _countShed(
         request.method,
         request.path,
-        handlerUs: ServeClock.read() - arrived,
+        handlerUs: ServeClock.read() - since,
       );
     }
     return _refusal();
@@ -2371,9 +2368,8 @@ final class ServerEngine {
   };
 
   /// Counts a request refused by load shedding, which has waited for its turn in
-  /// the event loop for [loopUs] or for a handler for [handlerUs], or comes
-  /// behind others that will take [aheadUs], and logs why, once a second at
-  /// most.
+  /// the event loop for [loopUs] or for a handler for [handlerUs], or was refused
+  /// [isAtDoor] ([_isLineTooLong]), and logs why, once a second at most.
   ///
   /// In a stop [ServeOptions.maxQueueDelay] refuses once and for good, when one
   /// has waited for too long: see [GracefulServerSocket.refuseRest]. Who comes
@@ -2385,7 +2381,7 @@ final class ServerEngine {
     String path, {
     int loopUs = 0,
     int handlerUs = 0,
-    int aheadUs = 0,
+    bool isAtDoor = false,
   }) {
     _shed++;
     _stir();
@@ -2398,7 +2394,7 @@ final class ServerEngine {
             (options.maxQueueDelay?.inMicroseconds ?? 0)) {
       _gate?.refused();
     }
-    if (aheadUs == 0 && (most == null || _inFlight < most)) {
+    if (!isAtDoor && (most == null || _inFlight < most)) {
       _socket?.refuseRest();
       if (_lateAt != null) {
         _lateAt = Duration.zero;
@@ -2429,7 +2425,7 @@ final class ServerEngine {
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         // The longest of these waits is what holds the worker up.
-        final loop = max(loopUs, aheadUs);
+        final loop = isAtDoor ? _line.aheadUs(ServeClock.read()) : loopUs;
         final gate = waited > loop && waited > pooled ? _gate : null;
         final cause = gate != null && handlerUs == 0 && _door!.knowsPace
             ? 'one more request would wait ${ms(waited)}ms for a handler, '
@@ -2445,10 +2441,10 @@ final class ServerEngine {
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
             : pooled > loop
             ? 'queries waited ${ms(pooled)}ms for a database connection'
-            : aheadUs > loopUs
-            ? 'one more request would wait ${ms(aheadUs)}ms for the event '
-                  'loop, behind ${_line.length} others'
-            : 'a request has waited ${ms(loopUs)}ms for the event loop';
+            : isAtDoor
+            ? 'one more request would wait ${ms(loop)}ms for the event loop, '
+                  'behind ${_line.length} others'
+            : 'a request has waited ${ms(loop)}ms for the event loop';
         reason =
             '$cause (HTTP_MAX_QUEUE_DELAY='
             '${options.maxQueueDelay!.inMilliseconds}ms)';
@@ -2597,7 +2593,7 @@ final class ServerEngine {
         refuses: () {
           final nowUs = ServeClock.read();
           return _overloadedAt(nowUs, _currentLagUs(nowUs)) ||
-              _lineTooLongUs(nowUs) > 0;
+              _isLineTooLong(nowUs);
         },
         closes: () => _stopping,
         onHeard: () => _heard++,
@@ -3632,27 +3628,29 @@ final class ServerEngine {
     final waitedUs = _currentLagUs(arrived);
     if (!exempt) {
       if (_isBehindLoop(arrived) && !_isLateHandshake(httpRequest)) {
-        final aheadUs = _lineTooLongUs(arrived);
-        if (aheadUs > 0) {
-          _shedRequest(httpRequest, connection, number, aheadUs: aheadUs);
-          return;
+        if (_isLineTooLong(arrived)) {
+          _shedRequest(httpRequest, connection, number, isAtDoor: true);
+        } else if (!_refusesHeaders(httpRequest)) {
+          _line.add(
+            _HeldRequest(httpRequest, connection, number, arrived - waitedUs),
+          );
         }
-        _line.add(
-          _HeldRequest(httpRequest, connection, number, arrived - waitedUs),
-        );
         return;
       }
       _hadTurnAt(arrived, waitedUs);
     }
-    _letIn(
-      httpRequest,
-      connection,
-      number,
-      exempt: exempt,
-      arrived: arrived,
-      now: arrived,
-      waitedUs: waitedUs,
-    );
+    if (_mustShed(httpRequest, arrived, waitedUs, exempt: exempt)) {
+      _shedRequest(httpRequest, connection, number, loopUs: waitedUs);
+    } else if (!_refusesHeaders(httpRequest)) {
+      _letIn(
+        httpRequest,
+        connection,
+        number,
+        exempt: exempt,
+        arrived: arrived,
+        now: arrived,
+      );
+    }
   }
 
   /// Whether one that `dart:io` has read at [nowUs] waits in [_line]: others
@@ -3674,8 +3672,18 @@ final class ServerEngine {
   /// a turn so soon.
   static const int _behindUs = 50000;
 
-  /// Answers [httpRequest] of [connection], or refuses it: it came at
-  /// [arrived], it is [now], and it has waited for its turn for [waitedUs].
+  /// Refuses [httpRequest] if its headers are too large, and tells whether they
+  /// are. Before it waits for its turn: all of them would be kept until then.
+  bool _refusesHeaders(HttpRequest httpRequest) {
+    final reason = _headersTooLarge(httpRequest);
+    if (reason != null) {
+      _refuseHeaders(httpRequest, reason);
+    }
+    return reason != null;
+  }
+
+  /// Answers [httpRequest] of [connection], which came at [arrived] and has its
+  /// turn [now].
   void _letIn(
     HttpRequest httpRequest,
     RequestFramingSocket? connection,
@@ -3683,16 +3691,7 @@ final class ServerEngine {
     required bool exempt,
     required int arrived,
     required int now,
-    required int waitedUs,
   }) {
-    if (_mustShed(httpRequest, now, waitedUs, exempt: exempt)) {
-      _shedRequest(httpRequest, connection, number, loopUs: waitedUs);
-      return;
-    }
-    if (_headersTooLarge(httpRequest) case final reason?) {
-      _refuseHeaders(httpRequest, reason);
-      return;
-    }
     // The slot is held until the response is written and terminate() has
     // run (deferred work runs on this worker's event loop too), or until a
     // WebSocket upgrade: a session can last hours and holds a socket, not a
@@ -3769,7 +3768,7 @@ final class ServerEngine {
                     holdsHandler = wait == null || await wait;
                   }
                   if (gate != null && (!holdsHandler || _isOver)) {
-                    response = _notLetIn(request, arrived);
+                    response = _notLetIn(request, now);
                     end = .refused;
                   } else {
                     if (slot != null) {

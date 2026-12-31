@@ -65,7 +65,7 @@ final class LoopLine<T> {
   /// For how long the last turn says what the next ones may begin.
   static const int _knownUs = 1000000;
 
-  final Queue<T> _line = Queue<T>();
+  final ListQueue<T> _line = ListQueue<T>();
   bool _isPlanned = false;
 
   /// How many are in line, whether anybody is, and who will be the next.
@@ -78,24 +78,41 @@ final class LoopLine<T> {
   /// for too long by then and is refused. Zero while nobody knows, before the
   /// second turn of the first line.
   ///
-  /// They are gone through once in a turn, and only if somebody asks.
-  int aheadUs(int nowUs) => _line.isEmpty || _letIn.eachUs == 0
-      ? 0
-      : math.max(0, (_throughUs ??= _count(nowUs)) - nowUs);
-
-  int _count(int nowUs) {
-    final letInUs = _letIn.eachUs;
-    final refusedUs = _refused.eachUs;
-    var atUs = nowUs.toDouble();
-    for (final item in _line) {
-      atUs += _isLost(item, atUs.toInt()) ? refusedUs : letInUs;
-    }
-    return atUs.toInt();
+  /// Each of them is asked for once in a turn at most. Who only wants to know
+  /// whether it [takesLonger] than something asks for fewer.
+  int aheadUs(int nowUs) {
+    _count(nowUs, double.infinity);
+    return math.max(0, _throughUs.toInt() - nowUs);
   }
 
-  /// When the last one in line will have had its turn, if anybody has asked in
-  /// this one.
-  int? _throughUs;
+  /// Whether [aheadUs] is more than [thanUs].
+  bool takesLonger(int nowUs, {required int thanUs}) {
+    _count(nowUs, nowUs + thanUs.toDouble());
+    return _throughUs > nowUs + thanUs;
+  }
+
+  /// Goes on through the line, from where it was left in this turn, until it is
+  /// known when all are through, or that it is later than [enoughUs].
+  void _count(int nowUs, double enoughUs) {
+    final letInUs = _letIn.eachUs;
+    final refusedUs = _refused.eachUs;
+    if (_counted == 0) {
+      _throughUs = nowUs.toDouble();
+    }
+    if (letInUs + refusedUs == 0) {
+      return;
+    }
+    while (_counted < _line.length && _throughUs <= enoughUs) {
+      _throughUs += _isLost(_line.elementAt(_counted++), _throughUs.toInt())
+          ? refusedUs
+          : letInUs;
+    }
+  }
+
+  /// How many of those in line have been counted since the last turn, from the
+  /// first on, and when they will have had theirs.
+  int _counted = 0;
+  double _throughUs = 0;
 
   /// What each took that was let in, with all that the event loop had to do
   /// meanwhile, and what each did that was refused.
@@ -163,9 +180,6 @@ final class LoopLine<T> {
   /// loop is behind.
   void add(T item) {
     _line.add(item);
-    if (_throughUs case final throughUs?) {
-      _throughUs = throughUs + _letIn.eachUs.round();
-    }
     _plan();
   }
 
@@ -208,7 +222,7 @@ final class LoopLine<T> {
       _refused.add(_refusingUs, _refusedLast);
     }
     _letInLast = _refusedLast = _refusingUs = 0;
-    _throughUs = null;
+    _counted = 0;
     _learn(now);
     _forget(now);
     _begun = 0;

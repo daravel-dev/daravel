@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -136,8 +137,16 @@ void main() {
         expect({for (final answer in checks) answer.status}, {200});
         await others;
       });
-    });
+    }, skip: isAccepted ? null : _tooFewWait(300));
   }
+}
+
+/// Why nobody can have [count] connections wait in the kernel, or `null`.
+String? _tooFewWait(int count) {
+  final most = int.parse(
+    File('/proc/sys/net/core/somaxconn').readAsStringSync().trim(),
+  );
+  return most < count ? 'Only $most connections wait in the kernel here' : null;
 }
 
 /// [at] is in milliseconds since they asked.
@@ -164,9 +173,13 @@ Future<List<_Answer>> _come(
 
 Future<_Answer> _answerOn(Socket socket, Stopwatch clock) async {
   try {
-    final first = await socket.first;
+    final line = await socket
+        .cast<List<int>>()
+        .transform(ascii.decoder)
+        .transform(const LineSplitter())
+        .first;
     return (
-      status: int.parse(String.fromCharCodes(first, 9, 12)),
+      status: int.parse(line.substring(9, 12)),
       at: clock.elapsedMilliseconds,
     );
   } finally {

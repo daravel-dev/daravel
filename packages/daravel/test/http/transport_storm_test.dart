@@ -160,6 +160,38 @@ void main() {
     });
   }
 
+  test('in a storm nobody waits for a refusal that was known when it came, '
+      'as after the worker was held up', () async {
+    const at = 3 * _second;
+    const held = 400 * _ms;
+    final storm = await _Storm.run(
+      rate: 400,
+      work: 5 * _ms,
+      length: 5 * _second,
+      heldAt: at,
+      held: held,
+    );
+    printOnFailure('$storm');
+    // Who came meanwhile was read when that was over.
+    final late = storm.requests.where(
+      (one) => one.due > at && one.due < at + held,
+    );
+    expect(late.length, 159);
+    expect([
+      for (final one in storm.requests)
+        if (one.status == 503 && one.due > at) one.due + one.waited - one.came!,
+    ], everyElement(lessThan(20 * _ms)));
+    expect([
+      for (final one in late)
+        if (one.status == 200) one.waited,
+    ], everyElement(lessThanOrEqualTo(_limit * 3 ~/ 2 + 10 * _ms)));
+    // And the worker has always had something to do.
+    expect(
+      storm.inTime(200) * 5 * _ms,
+      greaterThan((storm.length - held) * .9),
+    );
+  });
+
   test('nor is anybody of as many clients as wait for less than '
       'HTTP_MAX_QUEUE_DELAY, each of whom comes again at once', () async {
     final storm = await _Storm.run(
@@ -303,7 +335,8 @@ final class _Storm {
   /// [rate] requests a second for [length], each of which takes [work] of the
   /// worker in [parts] (0: before the first `await`), as many as [burst] more
   /// in one go, and a health probe every 100 ms. Or [clients], each of whom
-  /// sends the next one when it is answered.
+  /// sends the next one when it is answered. At [heldAt] something else holds
+  /// the worker up for as long as [held].
   static Future<_Storm> run({
     required double rate,
     required int work,
@@ -311,6 +344,8 @@ final class _Storm {
     int parts = 1,
     int burst = 0,
     int clients = 0,
+    int heldAt = 0,
+    int held = 0,
   }) async {
     ServeClock.heldAt = 0;
     addTearDown(() => ServeClock.heldAt = null);
@@ -386,6 +421,9 @@ final class _Storm {
       }
 
       loop.at(0, read);
+      if (held > 0) {
+        loop.at(heldAt, () => ServeClock.heldAt = loop.now + held);
+      }
       void ask() {
         if (loop.now < length) {
           final n = storm.requests.length;

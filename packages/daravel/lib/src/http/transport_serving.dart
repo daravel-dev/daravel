@@ -198,27 +198,25 @@ extension _TransportServing on ServerEngine {
     try {
       switch (held) {
         case _HeldRequest(:final request, :final connection, :final number):
-          _letIn(
-            request,
-            connection,
-            number,
-            exempt: false,
-            arrived: held.since,
-            now: now,
-            waitedUs: waitedUs,
-          );
-        case _HeldExchange(:final exchange):
-          try {
-            _admit(
-              exchange,
-              held.headers,
-              held.path,
-              held.target,
+          if (_mustShed(request, now, waitedUs, exempt: false)) {
+            _shedRequest(request, connection, number, loopUs: waitedUs);
+          } else {
+            _letIn(
+              request,
+              connection,
+              number,
               exempt: false,
               arrived: held.since,
               now: now,
-              waitedUs: waitedUs,
             );
+          }
+        case _HeldExchange(:final exchange, :final headers, :final path):
+          try {
+            if (_mustRefuse(exchange, headers, now, waitedUs, exempt: false)) {
+              _refuseExchange(exchange, path, loopUs: waitedUs);
+            } else {
+              _admit(exchange, exempt: false, arrived: held.since, now: now);
+            }
           } catch (_) {
             // As for one that fails as a transport hands it over.
             _abort(exchange);
@@ -288,34 +286,20 @@ extension _TransportServing on ServerEngine {
           !_isOver &&
           !_isBehindAt(arrived, waitedUs) &&
           !_isLateUpgrade(exchange, headers)) {
-        final aheadUs = _lineTooLongUs(arrived);
-        if (aheadUs > 0) {
-          _refuseExchange(exchange, path, aheadUs: aheadUs);
-          return;
+        if (_isLineTooLong(arrived)) {
+          _refuseExchange(exchange, path, isAtDoor: true);
+        } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
+          _line.add(_HeldExchange(exchange, headers, path, arrived - waitedUs));
         }
-        _line.add(
-          _HeldExchange(
-            exchange,
-            headers,
-            path,
-            targetText,
-            arrived - waitedUs,
-          ),
-        );
         return;
       }
       _hadTurnAt(arrived, waitedUs);
     }
-    _admit(
-      exchange,
-      headers,
-      path,
-      targetText,
-      exempt: exempt,
-      arrived: arrived,
-      now: arrived,
-      waitedUs: waitedUs,
-    );
+    if (_mustRefuse(exchange, headers, arrived, waitedUs, exempt: exempt)) {
+      _refuseExchange(exchange, path, loopUs: waitedUs);
+    } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
+      _admit(exchange, exempt: exempt, arrived: arrived, now: arrived);
+    }
   }
 
   /// [ServerEngine._isLateHandshake] of an [exchange].
@@ -323,25 +307,26 @@ extension _TransportServing on ServerEngine {
       _stopping &&
       isWebSocketHandshake(exchange.method, exchange.protocolVersion, headers);
 
-  /// Answers [exchange], or refuses it: it came at [arrived], it is [now], and
-  /// it has waited for its turn for [waitedUs].
-  void _admit(
+  /// [ServerEngine._mustShed] for an [exchange].
+  bool _mustRefuse(
+    ServerTransportExchange exchange,
+    Headers headers,
+    int nowUs,
+    int waitedUs, {
+    required bool exempt,
+  }) =>
+      _isOver ||
+      !exempt &&
+          _overloadedAt(nowUs, waitedUs) &&
+          !(_isLateUpgrade(exchange, headers) && _takesLateHandshake());
+
+  /// [ServerEngine._refusesHeaders] for an [exchange].
+  bool _refusesHeadersOf(
     ServerTransportExchange exchange,
     Headers headers,
     String path,
-    String targetText, {
-    required bool exempt,
-    required int arrived,
-    required int now,
-    required int waitedUs,
-  }) {
-    if (_isOver ||
-        !exempt &&
-            _overloadedAt(now, waitedUs) &&
-            !(_isLateUpgrade(exchange, headers) && _takesLateHandshake())) {
-      _refuseExchange(exchange, path, loopUs: waitedUs);
-      return;
-    }
+    String targetText,
+  ) {
     final requestLine = exchange.method.length + targetText.length;
     final reason =
         headers.isUnreadWithin(
@@ -359,8 +344,17 @@ extension _TransportServing on ServerEngine {
         HttpStatus.requestHeaderFieldsTooLarge,
         'Request Header Fields Too Large',
       );
-      return;
     }
+    return reason != null;
+  }
+
+  /// Answers [exchange], which came at [arrived] and has its turn [now].
+  void _admit(
+    ServerTransportExchange exchange, {
+    required bool exempt,
+    required int arrived,
+    required int now,
+  }) {
     _inFlight++;
     _startLagTimer(now);
     _lagBusyUs = now;
@@ -397,9 +391,9 @@ extension _TransportServing on ServerEngine {
     ServerTransportExchange exchange,
     String path, {
     int loopUs = 0,
-    int aheadUs = 0,
+    bool isAtDoor = false,
   }) {
-    _countShed(exchange.method, path, loopUs: loopUs, aheadUs: aheadUs);
+    _countShed(exchange.method, path, loopUs: loopUs, isAtDoor: isAtDoor);
     _answerEarly(
       exchange,
       HttpStatus.serviceUnavailable,
@@ -632,18 +626,11 @@ sealed class _Held {
 
 /// One of a [ServerTransport], read as far as the limits ask, once.
 final class _HeldExchange extends _Held {
-  _HeldExchange(
-    this.exchange,
-    this.headers,
-    this.path,
-    this.target,
-    super.since,
-  );
+  _HeldExchange(this.exchange, this.headers, this.path, super.since);
 
   final ServerTransportExchange exchange;
   final Headers headers;
   final String path;
-  final String target;
 }
 
 /// One that `dart:io` has read: [number] of [connection], as far as that is
@@ -724,7 +711,12 @@ final class _Serving {
       FutureOr<Response> answer;
       try {
         final wait = gate?.enter();
-        answer = wait == null ? _handle() : wait.then(_afterWait);
+        if (wait == null) {
+          answer = _handle();
+        } else {
+          final since = ServeClock.read();
+          answer = wait.then((isLetIn) => _afterWait(since, isLetIn: isLetIn));
+        }
         if (answer is Response) {
           engine._warnUntrustedForwarding(request);
         }
@@ -797,15 +789,15 @@ final class _Serving {
     return engine._respond(request);
   }
 
-  /// [_handle] for a request that waited in line, unless it was sent away or
-  /// the server has ended meanwhile.
-  FutureOr<Response> _afterWait(bool isLetIn) {
+  /// [_handle] for a request that has waited in line since [since], unless it
+  /// was sent away or the server has ended meanwhile.
+  FutureOr<Response> _afterWait(int since, {required bool isLetIn}) {
     if (isLetIn && !engine._isOver) {
       return _handle();
     }
     _holdsHandler = isLetIn;
     _end = .refused;
-    return engine._notLetIn(request, arrived);
+    return engine._notLetIn(request, since);
   }
 
   Response _unhandled(Object error, StackTrace stackTrace) {

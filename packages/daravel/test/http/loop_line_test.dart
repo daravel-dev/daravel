@@ -297,12 +297,56 @@ void main() {
       expect(worker.aheadUs, 90 * _ms);
       worker.now += 2 * _ms;
       expect(worker.aheadUs, 88 * _ms);
-      expect(asked, 85);
+      expect(asked, 90);
       await worker.turn();
       expect(worker.line.length, 85);
       expect(worker.aheadUs, greaterThan(85 * _ms));
-      expect(asked, 170);
+      expect(asked, 175);
     });
+
+    test('is not told to the end when it is long enough before', () async {
+      var asked = 0;
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..isLost = ((_, _) {
+          asked++;
+          return false;
+        })
+        ..come(1000);
+      expect(worker.takesLonger(0), isFalse, reason: 'nobody knows yet');
+      await worker.turn();
+      await worker.turn();
+      expect(worker.takesLonger(50 * _ms), isTrue);
+      expect(asked, 51);
+      expect(worker.takesLonger(20 * _ms), isTrue);
+      expect(asked, 51);
+      expect(worker.takesLonger(100 * _ms), isTrue);
+      expect(asked, 101);
+      expect(worker.line.length, 985);
+      expect(worker.takesLonger(985 * _ms), isFalse);
+      expect(asked, 985);
+      worker.wait(1);
+      expect(worker.takesLonger(985 * _ms), isTrue);
+      expect(worker.aheadUs, 986 * _ms);
+      expect(asked, 986);
+    });
+
+    test(
+      'is that of refusals alone while nobody else has had a turn',
+      () async {
+        worker
+          ..refuses = ((_) => true)
+          ..isLost = ((_, _) => true)
+          ..refusal = 100
+          ..wait(1000);
+        await worker.turn();
+        expect(worker.aheadUs, 0, reason: 'nobody knows yet');
+        await worker.turn();
+        expect(worker.line.length, 900);
+        expect(worker.aheadUs, 900 * 100);
+      },
+    );
 
     test('counts all that the event loop does meanwhile', () async {
       worker
@@ -374,6 +418,9 @@ void main() {
       await worker.turn();
       expect(worker.now, 15 * _ms);
       expect(worker.line.length, 85);
+      expect(worker.aheadUs, 36 * _ms);
+      // Nor of those that come after they were counted.
+      worker.wait(1);
       expect(worker.aheadUs, 36 * _ms);
     });
 
@@ -543,6 +590,7 @@ final class _Worker {
   bool Function(int item, int atUs) isLost = (_, _) => false;
 
   int get aheadUs => line.aheadUs(now);
+  bool takesLonger(int thanUs) => line.takesLonger(now, thanUs: thanUs);
   int? fails;
 
   /// Those that were begun or refused.

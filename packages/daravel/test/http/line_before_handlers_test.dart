@@ -5,6 +5,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -90,6 +91,21 @@ void main() {
     expect(answers.indexWhere((answer) => answer.path == '/up'), lessThan(40));
   });
 
+  test('so does one whose headers are too large: it is not kept until its '
+      'turn', () async {
+    await serve();
+    final answers = await _burst(
+      engine.port!,
+      100,
+      '/work/5',
+      then: ['/large'],
+    );
+    final at = answers.indexWhere((answer) => answer.path == '/large');
+    expect(answers.removeAt(at).status, 431);
+    expect(at, lessThan(40));
+    expect({for (final answer in answers) answer.status}, {200});
+  });
+
   test('health checks that come meanwhile do not make a burst of a '
       'storm', () async {
     await serve(maxQueueDelay: const Duration(milliseconds: 100));
@@ -114,19 +130,20 @@ void main() {
     // Three times the limit, unless the machine is slower.
     expect(served.length, inInclusiveRange(1, 60));
     expect(answers, hasLength(300));
+    expect({for (final answer in answers) answer.status}, {200, 503});
     expect(engine.shedRequests, 200 - served.length);
   });
 
   test('once a line is known for that of a storm, who comes behind too many is '
       'told at once', () async {
     await serve(maxQueueDelay: const Duration(milliseconds: 200));
-    // At least twice what one worker can do, for more than a second.
+    // Three times what one worker can do, for two seconds.
     final answers = await _burst(
       engine.port!,
       10,
       '/work/30',
-      then: List.filled(250, '/work/30'),
-      every: const Duration(milliseconds: 5),
+      then: List.filled(200, '/work/30'),
+      every: const Duration(milliseconds: 10),
     );
     expect({for (final answer in answers) answer.status}, {200, 503});
     final known = answers.firstWhere((answer) => answer.status == 503).at;
@@ -217,6 +234,38 @@ void main() {
     expect(begun, lessThan(100));
   });
 
+  test('a stop in a storm refuses who comes behind too many others, and none '
+      'of those', () async {
+    await serve(
+      maxQueueDelay: const Duration(milliseconds: 400),
+      drainGrace: const Duration(seconds: 1),
+    );
+    final storm = Stopwatch();
+    Future<void>? stopped;
+    var before = 0;
+    onBegun = () {
+      if (engine.shedRequests > 0) {
+        storm.start();
+      }
+      // Those that came before it was known for one are through by then.
+      if (stopped == null && storm.elapsedMilliseconds > 800) {
+        before = begun;
+        stopped = engine.stop();
+      }
+    };
+    await _burst(
+      engine.port!,
+      20,
+      '/work/30',
+      then: List.filled(250, '/work/30'),
+      every: const Duration(milliseconds: 12),
+    );
+    await stopped;
+    // 400 ms of work stood in line.
+    expect(before, greaterThan(0));
+    expect(begun - before, greaterThan(6));
+  });
+
   test('a WebSocket handshake that comes in a stop does not wait behind those '
       'in line', () async {
     await serve(drainGrace: const Duration(seconds: 1));
@@ -269,8 +318,9 @@ typedef _Answer = ({String path, int status, int sentAt, int at});
 
 /// Asks [count] times for [path] in one go, on a connection of its own each
 /// that the server has accepted before, and for each of [then] when all of
-/// those are sent and [after] of them answered, one [every] so often. From
-/// another isolate, for this one is busy.
+/// those are sent and [after] of them answered, one [every] so often, however
+/// late the timers of this machine are. From another isolate, for this one is
+/// busy.
 Future<List<_Answer>> _burst(
   int port,
   int count,
@@ -287,12 +337,16 @@ Future<List<_Answer>> _burst(
   final answers = <_Answer>[];
   final all = <Future<void>>[];
   final clock = Stopwatch()..start();
+  var due = Duration.zero;
   for (final (n, socket) in sockets.indexed) {
     var sentAt = 0;
+    socket.done.ignore(); // The server may have closed it.
     all.add(
-      socket.first
+      const LineSplitter()
+          .bind(latin1.decoder.bind(socket))
+          .first
           .then(
-            (bytes) => int.parse(String.fromCharCodes(bytes, 9, 12)),
+            (line) => int.parse(line.substring(9, 12)),
             onError: (Object _) => 0,
           )
           .then(
@@ -309,12 +363,17 @@ Future<List<_Answer>> _burst(
       if (answers.length < after) {
         await Future.wait(all.take(after));
       }
-      await Future<void>.delayed(every);
+      due = (n == count ? clock.elapsed : due) + every;
+      await Future<void>.delayed(due - clock.elapsed);
     }
     sentAt = clock.elapsedMilliseconds;
     socket.write(
       'GET ${paths[n]} HTTP/1.1\r\nHost: a\r\n'
-      '${paths[n] == '/ws' ? _handshake : ''}\r\n',
+      '${switch (paths[n]) {
+        '/ws' => _handshake,
+        '/large' => 'X-Large: ${'x' * 40000}\r\n',
+        _ => '',
+      }}\r\n',
     );
   }
   await Future.wait(all);

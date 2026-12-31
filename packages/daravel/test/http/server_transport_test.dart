@@ -886,6 +886,76 @@ void main() {
       },
     );
 
+    test('headers over the limit are not kept until the turn of their '
+        'request', () async {
+      final (engine, fake) = await serve(
+        options: ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          maxHeaderBytes: 100,
+        ),
+      );
+      release = Completer<void>();
+      // More than a handful: the last four wait for a turn.
+      final came = [
+        for (var n = 0; n < 12; n++)
+          _FakeExchange(
+            'GET',
+            '/slow',
+            headers: {if (n > 9) 'x-large': 'x' * 100},
+          ),
+      ];
+      final answers = [for (final one in came) fake.send(one)];
+      expect(
+        [for (final one in came) one.response.isCompleted],
+        [...List.filled(10, false), true, true],
+      );
+      expect(engine.queueDelay, isNotNull);
+      release.complete();
+      expect(
+        [for (final response in await Future.wait(answers)) response.status],
+        [...List.filled(10, 200), 431, 431],
+      );
+    });
+
+    test('the log tells how long one has waited for a handler, without what it '
+        'waited for the event loop', () async {
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      void wait(int ms) => ServeClock.heldAt = ServeClock.heldAt! + ms * 1000;
+      final (engine, fake) = await serve(
+        options: limited(
+          maxConcurrency: 8,
+          maxQueueDelay: const Duration(milliseconds: 100),
+        ),
+      );
+      release = Completer<void>();
+      // The ninth waits for a turn, and then for a handler.
+      final answers = [
+        for (var n = 0; n < 9; n++) fake.send(_FakeExchange('GET', '/slow')),
+      ];
+      wait(80);
+      await pumpEventQueue();
+      expect(engine.waitingRequests, 1);
+      wait(110);
+      // Until the line is no longer one of its own length.
+      for (var n = 0; n < 2; n++) {
+        expect((await fake.send(_FakeExchange('GET', '/slow'))).status, 503);
+      }
+      // The log says once a second why.
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      wait(45);
+      expect((await answers.last).status, 503);
+      expect(warnings().last, contains('has waited 155ms for a handler'));
+      release.complete();
+      expect([
+        for (final response in await Future.wait(answers.take(8)))
+          response.status,
+      ], List.filled(8, 200));
+    });
+
     test('HTTP_MAX_QUEUE_DELAY also counts the turns a request has waited '
         'for', () async {
       ServeClock.heldAt = ServeClock.read();
@@ -1030,7 +1100,11 @@ void main() {
       final statuses = <int>[];
       var due = 4;
       void read() {
-        for (; due > 0 && !statuses.contains(503); due--) {
+        for (
+          ;
+          due > 0 && !statuses.contains(503) && answers.length < 200;
+          due--
+        ) {
           final answer = fake.send(_FakeExchange('GET', '/work'));
           answers.add(answer);
           unawaited(
@@ -1046,10 +1120,11 @@ void main() {
       }
 
       read();
-      while (!statuses.contains(503)) {
+      while (!statuses.contains(503) && answers.length < 200) {
         await pumpEventQueue();
       }
       await Future.wait(answers);
+      expect(statuses, contains(503));
       // Those in line by then take longer than the limit.
       final last = statuses.sublist(statuses.indexOf(503));
       expect(last.where((status) => status == 200).length, greaterThan(5));
@@ -1140,18 +1215,21 @@ void main() {
       'one that fails in its turn is ended, and the others have theirs',
       () async {
         final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+        release = Completer<void>();
         final failed = _FakeExchange('GET', '/ok');
         final answers = [
-          fake.send(_FakeExchange('GET', '/turn')),
+          fake.send(_FakeExchange('GET', '/slow')),
           fake.send(failed),
           fake.send(_FakeExchange('GET', '/turn')),
         ];
+        // As its refusal is counted.
         failed.failMethod = true;
-        expect((await answers.first).status, 200);
-        expect((await answers.last).status, 200);
+        expect((await answers.last).status, 503);
         expect(failed.aborted, isTrue);
         expect(failed.response.isCompleted, isFalse);
         expect(engine.uncaughtErrors, 1);
+        release.complete();
+        expect((await answers.first).status, 200);
       },
     );
 
