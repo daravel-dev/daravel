@@ -427,14 +427,15 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 `503` dan `Retry-After` 1 sampai 3 detik sebagai gantinya
 ([Load shedding](deployment.md#load-shedding)):
 
-- `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
-  atau `off` mematikannya) menolak selama event loop worker terlambat
-  sebanyak itu, selama query-nya terus menunggu selama itu untuk koneksi
-  database dari pool atau tidak mendapatkannya sama sekali, dan bila antrean
-  handler yang terus memanjang akan membuat request menunggu selama itu. Ia melihat pekerjaan yang
-  berat di CPU atau SQLite dan pool yang terlalu kecil untuk bebannya,
-  tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda tambahkan
-  ke sebuah respons, lalu ukur.
+- `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0` atau
+  `off` mematikannya) menolak siapa yang akan menunggu worker selama itu
+  begitu sebuah [burst](deployment.md#burst-dan-badai) menjadi badai,
+  menolak selama query-nya terus menunggu selama itu untuk koneksi database
+  dari pool atau tidak mendapatkannya sama sekali, dan bila antrean handler
+  yang terus memanjang akan membuat request menunggu selama itu. Ia melihat
+  pekerjaan yang berat di CPU atau SQLite dan pool yang terlalu kecil untuk
+  bebannya, tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda
+  tambahkan ke sebuah respons, lalu ukur.
 - `HTTP_MAX_IN_FLIGHT` membatasi request yang menunggu I/O sekaligus; sekitar
   2–4× `DB_POOL_SIZE` untuk worker yang mengakses database.
 

@@ -1,0 +1,3 @@
+### Fixed
+
+- `HTTP_MAX_IN_FLIGHT` on the native engine no longer refuses requests that would never have been in flight next to each other. The engine hands over every request it has read in one turn of the event loop, so with a limit of 32 the 33rd of a batch was refused with 503 while the others had only just begun, also where each of them only asked SQLite and would have ended within that turn, as it does on `dart:io`. Those beyond the limit now wait for the next turn, in the order they came, and are refused if as many are in flight then, or if they have waited for too long by `HTTP_MAX_QUEUE_DELAY`. Nor does a health probe that comes in the same turn before them count against them.

@@ -74,6 +74,8 @@ import '../../daravel/test/http/json_stream_test.dart' as http_json_stream;
 import '../../daravel/test/http/kernel_test.dart' as http_kernel;
 import '../../daravel/test/http/late_body_read_socket_test.dart'
     as http_late_body_read_socket;
+import '../../daravel/test/http/line_before_handlers_test.dart'
+    as http_line_before_handlers;
 import '../../daravel/test/http/maintenance_cache_driver_test.dart'
     as http_maintenance_cache_driver;
 import '../../daravel/test/http/maintenance_mode_test.dart'
@@ -139,6 +141,8 @@ import '../../daravel/test/http/throttle_key_bound_test.dart'
     as http_throttle_key_bound;
 import '../../daravel/test/http/unread_body_socket_test.dart'
     as http_unread_body_socket;
+import '../../daravel/test/http/untold_refusals_test.dart'
+    as http_untold_refusals;
 import '../../daravel/test/http/upstream_proxy_test.dart'
     as http_upstream_proxy;
 import '../../daravel/test/http/auto_concurrency_test.dart'
@@ -321,6 +325,7 @@ void main() {
     'http/late_body_read_socket_test.dart',
     http_late_body_read_socket.main,
   );
+  group('http/line_before_handlers_test.dart', http_line_before_handlers.main);
   group(
     'http/maintenance_cache_driver_test.dart',
     http_maintenance_cache_driver.main,
@@ -390,6 +395,7 @@ void main() {
   group('http/streamed_body_scope_test.dart', http_streamed_body_scope.main);
   group('http/throttle_key_bound_test.dart', http_throttle_key_bound.main);
   group('http/unread_body_socket_test.dart', http_unread_body_socket.main);
+  group('http/untold_refusals_test.dart', http_untold_refusals.main);
   group('http/upstream_proxy_test.dart', http_upstream_proxy.main);
   group('http/auto_concurrency_test.dart', http_auto_concurrency.main);
   group('http/compress_offload_test.dart', http_compress_offload.main);

@@ -103,6 +103,11 @@ void main() {
               return 'released';
             });
             router.get('/fast', (request) => 'ok');
+            // SQLite answers without a turn of the event loop.
+            router.get(
+              '/query',
+              (request) async => {'rows': await DB.select('SELECT 1 AS n')},
+            );
             // Synchronous work: the request never yields, so it is never
             // "in flight" for a second request, yet it stalls the loop.
             router.get('/spin', (request) {
@@ -143,6 +148,79 @@ void main() {
     });
     client = HttpClient();
     addTearDown(() => client.close(force: true));
+  });
+
+  /// The status of [path] on each of [count] connections, whose requests are
+  /// all there before the server looks: the native engine then reads them in
+  /// one turn. [then] runs before it does.
+  Future<List<int>> together(
+    int count,
+    String path, {
+    void Function()? then,
+    String connection = 'keep-alive',
+  }) async {
+    final sockets = await Future.wait([
+      for (var n = 0; n < count; n++) Socket.connect('127.0.0.1', engine.port!),
+    ]);
+    final answers = [
+      for (final socket in sockets)
+        utf8.decoder
+            .bind(socket)
+            .transform(const LineSplitter())
+            .first
+            .whenComplete(socket.destroy),
+    ];
+    for (final socket in sockets) {
+      socket.write(
+        'GET $path HTTP/1.1\r\nHost: localhost\r\n'
+        'Connection: $connection\r\n\r\n',
+      );
+    }
+    // All of it in one turn of the event loop, which is the server's as well:
+    // it cannot have looked at any of them before the wait is over.
+    final watch = Stopwatch()..start();
+    while (watch.elapsedMilliseconds < 50) {}
+    then?.call();
+    return [
+      for (final answer in await Future.wait(answers))
+        int.parse(answer.split(' ')[1]),
+    ];
+  }
+
+  final laterTurn = testEngine == 'io' && Platform.isWindows
+      ? 'on Windows dart:io hears of the end of a write in a later turn, and '
+            'the request is in flight until then'
+      : null;
+  for (final path in ['/fast', '/query']) {
+    for (final connection in ['keep-alive', 'close']) {
+      test('requests that wait for nothing are not in flight next to each '
+          'other, however many come at once: $path, $connection', () async {
+        expect(
+          await together(40, path, connection: connection),
+          List.filled(40, 200),
+        );
+        expect(engine.shedRequests, 0);
+      }, skip: laterTurn);
+    }
+
+    test('nor are they in a stop, which answers them all: $path', () async {
+      late Future<void> stopping;
+      expect(
+        await together(40, path, then: () => stopping = engine.stop()),
+        List.filled(40, 200),
+      );
+      await stopping;
+      expect(engine.shedRequests, 0);
+    }, skip: laterTurn);
+  }
+
+  test('of requests that come at once and wait, as many are taken as the '
+      'limit lets in', () async {
+    final statuses = together(40, '/block');
+    await waitFor(() => engine.shedRequests == 38);
+    expect(engine.inFlight, 2);
+    gate.complete();
+    expect((await statuses).where((status) => status == 200), hasLength(2));
   });
 
   test(
@@ -492,8 +570,7 @@ void main() {
       final warning = log.records.firstWhere(
         (r) => r.message.contains('Load shedding'),
       );
-      expect(warning.message, contains('event loop'));
-      expect(warning.message, contains('ms behind'));
+      expect(warning.message, matches(r'waited \d+ms for the event loop'));
 
       // Recovery: once the loop has caught up, requests are served again.
       await expectServedOnceCaughtUp();
@@ -561,10 +638,11 @@ void main() {
         final warning = log.records.lastWhere(
           (r) => r.message.contains('Load shedding'),
         );
-        final behind = RegExp(r'(\d+)ms behind').firstMatch(warning.message);
-        expect(behind, isNotNull, reason: warning.message);
+        final waited = RegExp(r'waited (\d+)ms for the event loop')
+            .firstMatch(warning.message);
+        expect(waited, isNotNull, reason: warning.message);
         expect(
-          int.parse(behind!.group(1)!),
+          int.parse(waited!.group(1)!),
           lessThan(400),
           reason: 'the idle gap was read as lag: ${warning.message}',
         );
@@ -1358,15 +1436,14 @@ void main() {
       for (final socket in sockets) {
         expect(socket.write(bytes), bytes.length);
       }
-      // 2.4 s of synchronous work with the three requests sent: once it
+      // 6.4 s of synchronous work with the three requests sent: once it
       // ends, the lag tick that fell due during it and the three requests
       // are queued, in an order no test can count on. Each request reads
-      // more than 500 ms either way. Ahead of the tick, the tick is 2.4 s
-      // overdue; behind it, the tick ran 2.4 s late, which weighs a quarter
-      // in the moving average (600 ms), and the next tick runs behind the
-      // requests that arrived during the block.
-      final blocked = Stopwatch()..start();
-      while (blocked.elapsed < const Duration(milliseconds: 2400)) {}
+      // more than a burst may take (1.5 s) either way. Ahead of the tick,
+      // the tick is 6.4 s overdue; behind it, the tick ran 6.4 s late, which
+      // weighs a quarter in the moving average (1.6 s), and the next tick
+      // runs behind the requests that arrived during the block.
+      sleep(const Duration(milliseconds: 6400));
 
       for (final reply in replies) {
         final text = utf8.decode(await reply);

@@ -343,7 +343,7 @@ Application drainApp() =>
               return 'busy';
             })
             ..get('/behind', (_) {
-              sleep(const Duration(milliseconds: 200));
+              sleep(const Duration(milliseconds: 400));
               onBehind?.call();
               return 'behind';
             })
@@ -781,8 +781,8 @@ void main() {
           shared: false, // One listener.
         ),
       );
-      // The first holds the event loop up for longer than that, whatever else
-      // the machine does.
+      // The first holds the event loop up for longer than a burst may take at
+      // that limit, whatever else the machine does.
       final clients = [
         for (var n = 0; n < 320; n++) _Arrived(n == 0 ? '/behind' : '/ping'),
       ];
@@ -824,8 +824,7 @@ void main() {
         final listener = SlowToClose()..closed.complete();
         final (_, engine) = await listener.boundBy(
           () => serving(
-            // Half of what `/behind` takes, and twice what is left of that in
-            // the average of the lag.
+            // `/behind` takes longer than a burst may at that limit.
             maxQueueDelay: const Duration(milliseconds: 100),
             // So that it has sent its request by then, on any machine.
             drainGrace: const Duration(seconds: 1),

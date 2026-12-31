@@ -519,10 +519,22 @@ void main() {
     /// Whether one was served after another had been refused.
     late bool isServedAgain;
 
+    /// Those whose request was read and waits for its turn: whether it did when
+    /// the stop began.
+    late List<bool> inLine;
+
+    /// How many of those that waited in line when the stop began were served,
+    /// and how many when the first of the connections was handed on.
+    late int servedOfLine;
+    int? atFirstTaken;
+
     /// [count] connect, each accepted in [accepted] ms of the clock, to a
     /// server that takes 5 ms to serve one and [refused] ms to refuse one, and
     /// is behind after [behindAfter] of them. Each turn of its event loop takes
     /// [turn] ms besides. It has [within].
+    ///
+    /// With [line] each request is read first and then waits in line, of which
+    /// four are served in a turn: as many as [line] did when the stop began.
     Future<List<_Connection>> stop(
       int count, {
       required Duration within,
@@ -530,9 +542,29 @@ void main() {
       double refused = 0,
       double turn = 0,
       int? behindAfter,
+      int? line,
     }) async {
       void work(double ms) =>
           clock.elapsed += Duration(microseconds: (ms * 1000).round());
+      inLine = List.filled(line ?? 0, true, growable: true);
+      void serveLine() {
+        for (var n = 0; inLine.isNotEmpty && (n < 4 || socket.isLate); n++) {
+          final wasThere = inLine.removeAt(0);
+          if (socket.isLate) {
+            work(refused);
+            atFirstRefusal ??= turns;
+            continue;
+          }
+          isServedAgain |= atFirstRefusal != null;
+          work(5);
+          if (wasThere) {
+            servedOfLine++;
+          } else {
+            served++;
+          }
+        }
+      }
+
       final slow = SlowToClose()..closed.complete();
       socket = await slow.boundBy(
         () => GracefulServerSocket.bind(
@@ -542,11 +574,17 @@ void main() {
             work(accepted);
             return connection;
           },
+          inLine: () => inLine.length,
         ),
       );
       socket.listen((connection) {
         taken.add(connection as _Connection);
+        atFirstTaken ??= servedOfLine;
         socket.isHurried = true; // It changes nothing in a stop.
+        if (line != null && !socket.isLate) {
+          inLine.add(false);
+          return;
+        }
         if (served == behindAfter) {
           socket.refuseRest();
         }
@@ -575,6 +613,7 @@ void main() {
               if (taken.isNotEmpty) {
                 work(turn);
               }
+              serveLine();
               run();
             });
           },
@@ -593,6 +632,9 @@ void main() {
       turns = 0;
       atFirstRefusal = null;
       isServedAgain = false;
+      inLine = [];
+      servedOfLine = 0;
+      atFirstTaken = null;
     });
 
     test('is served, the oldest first, until half of the time is over; then '
@@ -718,6 +760,62 @@ void main() {
         expect(clock.elapsed, lessThan(const Duration(seconds: 4)));
       },
     );
+
+    test('is served after those that wait in line', () async {
+      final all = await stop(
+        300,
+        line: 100,
+        within: const Duration(seconds: 5),
+      );
+      expect(atFirstTaken, 100);
+      expect(served, 300);
+      expect(taken, all);
+      expect(socket.isLate, isFalse);
+    });
+
+    test('is refused in time where their requests are read sooner than they '
+        'are served', () async {
+      final all = await stop(
+        2500,
+        line: 0,
+        within: const Duration(seconds: 5),
+        accepted: 0.25,
+        refused: 1.1,
+      );
+      // As where each is served as it is read, but for who is in line.
+      expect(served, inInclusiveRange(320, 332));
+      expect(taken, all);
+      expect(inLine, isEmpty);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('is refused in time where those in line take all of it', () async {
+      final all = await stop(
+        1000,
+        line: 2000,
+        within: const Duration(seconds: 5),
+        accepted: 0.25,
+        refused: 1.1,
+      );
+      expect(served, 0);
+      // 270 ms to accept them, for four were served meanwhile, and 3,000 to
+      // refuse at 1.35 ms: from 950 ms on, and a little later for each that was
+      // served until then.
+      expect(servedOfLine, inInclusiveRange(140, 200));
+      expect(taken, all);
+      expect(inLine, isEmpty);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('is nobody, but others wait in line: those have the same '
+        'time', () async {
+      await stop(0, line: 1000, within: const Duration(seconds: 4), refused: 1);
+      // Half of what the last call has left: that is a few turns, of 20 ms.
+      expect(servedOfLine, inInclusiveRange(402, 412));
+      expect(inLine, isEmpty);
+      expect(socket.isLate, isTrue);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 4)));
+    });
 
     test('is let go when the time is over, however many are left', () async {
       final all = await stop(

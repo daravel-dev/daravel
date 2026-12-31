@@ -40,7 +40,9 @@ steps, with no wall-clock measurement.
 * StopNow cancels timers, requests drain and aborts pending readiness.
   Second covers both another delivered notification and the default
   process exit after the handlers have been cancelled. Accept and Answer
-  delimit a request's slot. Drained waits for that slot to be released.
+  delimit a request's slot. A request that waits in the event loop's line for
+  its turn counts as held from its arrival: it is let in later or refused, and
+  the drain waits for the line too. Drained waits for that slot to be released.
   A hung worker need never answer. Cut is a worker that gives its request up
   at the limit of its own drain and says so, a process by the exit code 13, an
   isolate by its census. Exit can instead lose a request to a crash. Finish

@@ -28,7 +28,10 @@ import 'stop_census.dart';
 abstract interface class ServerTransport {
   /// Starts listening on [options] (`host`, `port`, `shared`,
   /// `idleTimeout`) and hands every request to [onExchange], in the zone
-  /// this is called in.
+  /// this is called in. Those it has read in one go it hands over one right
+  /// after another, with no `await` in between: by that the engine knows what
+  /// came together, and begins no more of it in one turn of the event loop
+  /// than a turn should last.
   ///
   /// Throws [ServerTransportUnavailable] when it cannot serve in this
   /// process (no library for the platform, a CPU or C library it does not
