@@ -116,6 +116,9 @@ void main() {
       final watch = Stopwatch()..start();
       while (watch.elapsed < const Duration(milliseconds: 5500)) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
+        // That worker is in another process, and this one stood still alone if it
+        // did: the extension that is due by now goes before it asks.
+        await pumpEventQueue();
         if (await Queue.connection().pop('default') != null) {
           _log.add('taken');
         }
