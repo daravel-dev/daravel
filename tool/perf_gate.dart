@@ -13,7 +13,9 @@ import 'dart:io';
 ///
 /// The workload is `bench/bin/perf_gate.dart`: a Chirper-like application
 /// with four routes and, through a database client, two that write (a row
-/// created, a row updated by its key). Its parts: on SQLite in process,
+/// created, a row updated by its key); two more, a rate limited route and one
+/// with a token, a rate limit and a cached value, run on SQLite in process and
+/// on the native engine only. Its parts: on SQLite in process,
 /// through the clients of PostgreSQL and MySQL against a server that answers
 /// from a recording, served by `dart:io` and by the native engine on a socket
 /// (one route with a new connection for each request as well), and the routes
