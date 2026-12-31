@@ -282,6 +282,34 @@ void main() {
     }
   });
 
+  // Dart's own client sends an empty body with a length of 0.
+  for (final (what, read) in <(String, Future<void> Function(Request))>[
+    ('a stream', (request) => request.bodyStream().drain<void>()),
+    ('a form', (request) => request.all()),
+  ]) {
+    test('a chunked body without a byte that a middleware read as $what goes '
+        'on: nothing is lost', () async {
+      before = (request) async {
+        try {
+          await read(request);
+        } on BadRequestHttpException {
+          // No form at all: Laravel is to say what it makes of it.
+        }
+      };
+      final socket = await Socket.connect('127.0.0.1', base.port);
+      socket.write(
+        'POST /legacy HTTP/1.1\r\nhost: a\r\nconnection: close\r\n'
+        'content-type: multipart/form-data; boundary=b\r\n'
+        'transfer-encoding: chunked\r\n\r\n0\r\n\r\n',
+      );
+      final answer = await utf8.decoder.bind(socket).join();
+      socket.destroy();
+      expect(answer, startsWith('HTTP/1.1 200'));
+      expect(seen.single.body, isEmpty);
+      expect(logged, isEmpty);
+    });
+  }
+
   test('a _method override reaches Laravel as the POST the client sent, '
       'body intact', () async {
     // PHP parses a multipart body only for a POST: forwarding the PUT that

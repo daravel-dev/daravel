@@ -1176,7 +1176,10 @@ final class Request {
             onDone: () {
               _ofBody.abortRead = null;
               if (total == 0) {
-                _ofBody.isStreamedAway = false; // There was none.
+                // There was none.
+                _ofBody
+                  ..isStreamedAway = false
+                  ..isFormSpent = false;
               }
               handOn();
               unawaited(controller.close());
