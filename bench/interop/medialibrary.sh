@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Laravel 12 with spatie/laravel-medialibrary 11.23 and Daravel with
+# Laravel 12 with spatie/laravel-medialibrary 11 and Daravel with
 # daravel_medialibrary on one SQLite database and one public disk (Linux and
 # Docker): Spatie's migration creates the table; each reads, serves and
 # deletes the media the other added, conversions included.
@@ -10,6 +10,8 @@ set -uo pipefail
 WORK=${WORK:-$HOME/daravel-bench}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/medialibrary >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache" "$WORK/medialibrary/public"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
@@ -20,7 +22,7 @@ docker build --network=host -q -t daravel-bench-laravel "$REPO/bench/laravel" >/
 docker build --network=host -q -t daravel-interop-laravel-medialibrary - >/dev/null <<'DOCKER'
 FROM daravel-bench-laravel
 RUN install-php-extensions gd exif \
- && composer require spatie/laravel-medialibrary:11.23.11 --no-interaction -q \
+ && composer require spatie/laravel-medialibrary:^11.23 --no-interaction -q \
  && php artisan vendor:publish --provider="Spatie\MediaLibrary\MediaLibraryServiceProvider" --tag=medialibrary-migrations -q \
  && php -r '$f = "app/Models/User.php"; file_put_contents($f, str_replace("class User extends Authenticatable\n{", "class User extends Authenticatable implements \Spatie\MediaLibrary\HasMedia\n{\n    use \Spatie\MediaLibrary\InteractsWithMedia;\n    public function registerMediaConversions(?\Spatie\MediaLibrary\MediaCollections\Models\Media \$media = null): void { \$this->addMediaConversion(\"thumb\")->fit(\Spatie\Image\Enums\Fit::Crop, 100, 100)->nonQueued(); \$this->addMediaConversion(\"preview\")->width(300)->nonQueued(); }\n", file_get_contents($f)));'
 DOCKER
