@@ -1119,17 +1119,21 @@ final class Scope {
     _ => null,
   };
 
-  void _put(BindingKey key, Object value) {
+  void _put(BindingKey key, Object value, {bool isKept = false}) {
     _ensureActive();
     if (_many case final many?) {
-      many[key] = value;
+      if (!isKept || !many.containsKey(key)) {
+        many[key] = value;
+      }
       return;
     }
     final hash = key.hashCode;
     var count = 0;
     for (var one = _held; one != null; one = one.next) {
       if (one.hash == hash && one.key == key) {
-        one.value = value;
+        if (!isKept) {
+          one.value = value;
+        }
         return;
       }
       count++;
@@ -1182,6 +1186,11 @@ final class Scope {
   /// [put], for what [record] reads.
   @internal
   void putRecord<T extends Object>(T instance) => _put(BindingKey(T), instance);
+
+  /// [putRecord] under [key], unless there is one: that one stays.
+  @internal
+  void putFirstRecord(BindingKey key, Object instance) =>
+      _put(key, instance, isKept: true);
 
   /// Registers a callback executed (LIFO) when the scope is disposed. Not in
   /// the factory of a singleton, as [get]: it would end what later requests

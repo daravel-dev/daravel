@@ -812,17 +812,21 @@ final class HttpKernel {
     }
   }
 
+  static const BindingKey _logContext = BindingKey(LogContext);
+
+  /// One that is there already stays: of a request handled inside another.
   static void _bindLogContext(Request request) {
     // Null without a container (a bare kernel in unit tests).
     final scope = Scope.current;
-    if (scope == null || scope.disposed || scope.record<LogContext>() != null) {
+    if (scope == null || scope.disposed) {
       return;
     }
     // Read now, also for the application: the request may have other headers
     // by the time it asks.
     final id = request.id;
     final trace = request.traceContext;
-    scope.putRecord<LogContext>(
+    scope.putFirstRecord(
+      _logContext,
       LogContext.lazy(
         () => <String, Object?>{
           'request_id': id,
