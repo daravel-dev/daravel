@@ -93,6 +93,44 @@ void main() {
       expect(r.lookup('GET', '/users/me')!.params, isEmpty);
     });
 
+    test('a request finds the route that its method, path and host find', () {
+      void plain(Router router) => router
+        ..get('/a', (_) => null).name('a')
+        ..get('/{x}', (_) => null).where('x', '[0-9]+').name('number')
+        ..post('/a', (_) => null).name('post');
+      void domains(Router router) {
+        plain(router);
+        router.group((router) {
+          router
+            ..get('/a', (_) => null).name('admin')
+            ..fallback((_) => null).name('fallback');
+        }, domain: 'admin.test');
+      }
+
+      final found = <String?>{};
+      for (final add in [plain, domains]) {
+        final r = routes(add);
+        for (final method in ['GET', 'HEAD', 'POST', 'PUT']) {
+          for (final path in ['/a', '/7', '/b', '/']) {
+            for (final host in ['admin.test', 'ADMIN.test:80', 'other.test']) {
+              final request = Request.fake(
+                method: method,
+                path: path,
+                headers: {'host': host},
+              );
+              final match = r.lookupFor(request);
+              final expected = r.lookup(method, path, host: request.host);
+              final reason = '$method $host$path';
+              expect(match?.value, same(expected?.value), reason: reason);
+              expect(match?.params, expected?.params, reason: reason);
+              found.add(match?.value.routeName);
+            }
+          }
+        }
+      }
+      expect(found, {null, 'a', 'number', 'post', 'admin', 'fallback'});
+    });
+
     test('a static path that does not answer the method leaves it to the '
         'parameter, and 405 lists both', () {
       final r = routes((router) {

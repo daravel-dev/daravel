@@ -347,7 +347,7 @@ final class RadixTree<T extends Object> {
     if (node == null) {
       return null;
     }
-    final params = <String, String>{};
+    const params = <String, String>{};
     for (final leaf in node.values) {
       if (accept(leaf.value, params)) {
         return RouteMatch<T>(leaf.value, params);

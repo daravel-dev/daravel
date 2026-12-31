@@ -321,11 +321,7 @@ final class HttpKernel {
 
   FutureOr<Response> _dispatch(Request request) {
     try {
-      final match = router.lookup(
-        request.method,
-        request.path,
-        host: request.host,
-      );
+      final match = router.lookupFor(request);
       // BodyLimitsMiddleware as global middleware saw a body over its limit
       // and left the answer to the route's bodyLimit.
       final overLimit = bodyRefusalDeferred(request);
