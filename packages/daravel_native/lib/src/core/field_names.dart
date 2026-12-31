@@ -93,7 +93,8 @@ final class FieldNames {
     'x-xss-protection',
   ];
 
-  /// What `package:daravel` sets by itself.
+  /// What `package:daravel` sets by itself. No field that the core writes:
+  /// [FirstFields] takes these without asking.
   static const Map<String, List<String>> _constants = {
     'cache-control': ['no-store'],
     'content-type': [
@@ -122,4 +123,62 @@ final class FieldNames {
 
   static Uint8List _line(String name, [String rest = '']) =>
       Uint8List.fromList('$name: $rest'.codeUnits);
+}
+
+/// The lines that answers begin with, together: most begin with the same
+/// constants of the framework ([FieldName.line]), which then are one copy, and
+/// no name is looked up.
+final class FirstFields {
+  FirstFields(this._names);
+
+  final FieldNames _names;
+
+  /// How many lines are kept.
+  static const int most = 16;
+
+  final List<String> _fields = List.filled(most, '');
+  final List<String> _values = List.filled(most, '');
+  final Int32List _ends = Int32List(most + 1);
+  int _kept = 0;
+
+  /// The lines of this answer are the first [length] of these.
+  Uint8List get bytes => _bytes;
+  Uint8List _bytes = Uint8List(256);
+  int get length => _ends[_at];
+
+  /// How many fields of this answer are among them.
+  int _at = 0;
+
+  /// Another answer.
+  void begin() => _at = 0;
+
+  /// Takes the next field, unless its line is no constant. Those behind one
+  /// that was not taken are not for this.
+  bool takes(String name, String value) {
+    final at = _at;
+    if (at < _kept &&
+        identical(_fields[at], name) &&
+        identical(_values[at], value)) {
+      _at = at + 1;
+      return true;
+    }
+    return _learns(at, name, value);
+  }
+
+  bool _learns(int at, String name, String value) {
+    if (at == most) return false;
+    final line = _names[name]?.line(value);
+    if (line == null) return false;
+    final start = _ends[at];
+    final end = start + line.length;
+    if (end > _bytes.length) {
+      _bytes = Uint8List(2 * end)..setRange(0, start, _bytes);
+    }
+    _bytes.setRange(start, end, line);
+    _fields[at] = name;
+    _values[at] = value;
+    _ends[at + 1] = end;
+    _kept = _at = at + 1;
+    return true;
+  }
 }
