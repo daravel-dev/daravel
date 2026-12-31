@@ -158,21 +158,28 @@ void main() {
 
     test('the last entries of a file: only its end is read, however large '
         'it is', () async {
-      final line = '${jsonLine(1, context: {'pad': 'x' * 400})}\n';
+      // All of one length, whichever number they have.
+      String line(int i) =>
+          '${jsonLine(100000 + i, context: {'pad': 'x' * 400})}\n';
       Future<int> bytesRead(int lines) async {
-        final file = write('big.log', line * lines);
+        final file = write(
+          'big.log',
+          [for (var i = 1; i <= lines; i++) line(i)].join(),
+        );
         final counted = _CountedFile(file);
         final page = await IOOverrides.runZoned(
           () => ReverseLogReader(file.path).page(limit: 50),
           createFile: (_) => counted,
         );
-        expect(page.entries, hasLength(50));
+        expect(page.entries.map((entry) => entry.message), [
+          for (var i = lines; i > lines - 50; i--) 'message ${100000 + i}',
+        ]);
         return counted.bytesRead;
       }
 
       const block = 64 * 1024;
       final small = await bytesRead(500);
-      expect(small, inInclusiveRange(50 * line.length, 2 * block));
+      expect(small, inInclusiveRange(50 * line(1).length, 2 * block));
       expect(await bytesRead(20000), small);
     });
 
