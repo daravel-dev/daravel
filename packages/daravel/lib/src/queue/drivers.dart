@@ -52,7 +52,66 @@ final class JobPayload {
     this.debounceOwner,
     this.tags = const <String>[],
     this.context,
-  });
+  }) : _written = null;
+
+  /// The job of another framework in [_written], a JSON object: only its names
+  /// are read, and [encode] gives the text as it is.
+  const JobPayload._foreign(
+    String this._written, {
+    required this.uuid,
+    required this.jobName,
+  }) : displayName = jobName,
+       data = const {},
+       maxTries = 0,
+       maxExceptions = null,
+       failOnTimeout = false,
+       backoffSeconds = const [],
+       timeout = const Duration(minutes: 1),
+       pushedAt = 0,
+       retryUntil = null,
+       uniqueKey = null,
+       uniqueOwner = null,
+       debounceOwner = null,
+       tags = const [],
+       context = null;
+
+  /// The seconds a job of Laravel's may be tried in, which [laravelRetry] adds.
+  static const String _retryWindow = 'daravel:retryWindow';
+
+  /// A failed job of Laravel's, [raw], to push again: every member stays as
+  /// Laravel wrote it, but for what its `queue:retry` changes too
+  /// (`RetryCommand`): `attempts` starts again, and so does a retry window
+  /// whose length can be told (`createdAt`, from Laravel 12 on). That length
+  /// goes with the job, for the next retry. Throws a [FormatException] when
+  /// [raw] is no JSON object.
+  @internal
+  factory JobPayload.laravelRetry(String raw) {
+    final json = jsonDecode(raw);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('The payload is no JSON object.');
+    }
+    final window = switch ((
+      json[_retryWindow],
+      json['retryUntil'],
+      json['createdAt'],
+    )) {
+      (final int known, int(), _) => known,
+      (_, final int until, final int created) => until - created,
+      _ => null,
+    };
+    final changed = <String, Object?>{
+      if (json['attempts'] != null) 'attempts': 0,
+      if (window != null) ...{
+        'retryUntil': Clock.now().millisecondsSinceEpoch ~/ 1000 + window,
+        _retryWindow: window,
+      },
+    };
+    return JobPayload._foreign(
+      changed.isEmpty ? raw : jsonEncode({...json, ...changed}),
+      uuid: '${json['uuid']}',
+      jobName: '${json['job']}',
+    );
+  }
 
   /// The payload of [job], with its retry settings and a new UUID.
   factory JobPayload.forJob(
@@ -91,7 +150,12 @@ final class JobPayload {
     uuid: json['uuid'] as String,
     jobName: json['job'] as String,
     displayName: json['displayName'] as String? ?? json['job'] as String,
-    data: (json['data'] as Map<String, Object?>?) ?? const {},
+    data: switch (json['data']) {
+      // PHP writes an empty object so: Laravel's `queue:retry` stores the
+      // payload again.
+      [] => const {},
+      final data => (data as Map<String, Object?>?) ?? const {},
+    },
     maxTries: (json['maxTries'] as num?)?.toInt() ?? 1,
     maxExceptions: (json['maxExceptions'] as num?)?.toInt(),
     failOnTimeout: json['failOnTimeout'] as bool? ?? false,
@@ -131,6 +195,9 @@ final class JobPayload {
   /// Parses the stored JSON string.
   factory JobPayload.decode(String raw) =>
       JobPayload.fromJson(jsonDecode(raw) as Map<String, Object?>);
+
+  /// What another framework wrote, when the job is its own.
+  final String? _written;
 
   /// A unique id of this dispatch, kept across retries.
   final String uuid;
@@ -208,7 +275,7 @@ final class JobPayload {
   };
 
   /// The payload as a JSON string.
-  String encode() => jsonEncode(toJson());
+  String encode() => _written ?? jsonEncode(toJson());
 }
 
 /// A reserved job handed to the worker.
@@ -638,6 +705,25 @@ final class JobStillQueuedException extends DaravelException {
 
   /// The queue it is in.
   final String queue;
+}
+
+/// Thrown for a failed job of Laravel's that this application cannot give back
+/// to it: only a queue in the `jobs` table is one that both work. Its record
+/// in `failed_jobs` stays, for Laravel's own `queue:retry`.
+final class ForeignJobException extends DaravelException {
+  /// The job [uuid] of Laravel's failed on [connection].
+  ForeignJobException(this.uuid, this.connection)
+    : super(
+        'The job [$uuid] is Laravel\'s, and the queue connection '
+        '[$connection] is not one that both applications work. Retry it with '
+        '`php artisan queue:retry $uuid`.',
+      );
+
+  /// The uuid of the job.
+  final String uuid;
+
+  /// The connection it failed on.
+  final String connection;
 }
 
 /// Clamps a page request to sane values.
@@ -2480,7 +2566,8 @@ Future<int> _deleteInChunks(
 }
 
 /// Creates `jobs`, `job_batches` and `failed_jobs` with Laravel 11's schema
-/// and migration name.
+/// and migration name. Those that are there are kept: up to Laravel 10 its
+/// migrations of them have other names.
 final class CreateJobsTable extends Migration {
   /// The migration creating `jobs` and `failed_jobs`, as Laravel's.
   const CreateJobsTable();
@@ -2490,7 +2577,7 @@ final class CreateJobsTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.create('jobs', (table) {
+    await schema.createIfNotExists('jobs', (table) {
       table.id();
       table.string('queue').index();
       table.longText('payload');
@@ -2499,7 +2586,7 @@ final class CreateJobsTable extends Migration {
       table.unsignedInteger('available_at');
       table.unsignedInteger('created_at');
     });
-    await schema.create('job_batches', (table) {
+    await schema.createIfNotExists('job_batches', (table) {
       table.string('id').primary();
       table.string('name');
       table.integer('total_jobs');
@@ -2511,7 +2598,7 @@ final class CreateJobsTable extends Migration {
       table.integer('created_at');
       table.integer('finished_at').nullable();
     });
-    await schema.create('failed_jobs', (table) {
+    await schema.createIfNotExists('failed_jobs', (table) {
       table.id();
       table.string('uuid').unique();
       table.text('connection');
@@ -2522,11 +2609,14 @@ final class CreateJobsTable extends Migration {
     });
   }
 
+  /// Drops those without rows that no migration of Laravel's is recorded to
+  /// have made: [up] keeps the ones it finds. Its migration of `jobs` makes all
+  /// three since Laravel 11.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('failed_jobs');
-    await schema.dropIfExists('job_batches');
-    await schema.dropIfExists('jobs');
+    await schema.dropUnlessFilled('failed_jobs', by: name, madeWith: 'jobs');
+    await schema.dropUnlessFilled('job_batches', by: name, madeWith: 'jobs');
+    await schema.dropUnlessFilled('jobs', by: name);
   }
 }
 

@@ -47,10 +47,17 @@ final class SwitchedStore implements CacheStore {
   /// While true, a write fails for its caller and is kept in [late], as a
   /// command that timed out but reaches the server afterwards.
   bool timesOut = false;
+
+  /// The key that is neither written nor forgotten: the store fails for one of
+  /// two writes.
+  String? refuses;
   final List<Future<void> Function()> late = [];
 
-  Future<T> _write<T>(Future<T> Function() run) {
+  Future<T> _write<T>(Future<T> Function() run, [String? key]) {
     writes++;
+    if (key != null && key == refuses) {
+      throw const SocketException('Not this one');
+    }
     if (down) {
       throw const SocketException('The store is down');
     }
@@ -89,10 +96,10 @@ final class SwitchedStore implements CacheStore {
 
   @override
   Future<void> forever(String key, Object? value) =>
-      _write(() => _store.forever(key, value));
+      _write(() => _store.forever(key, value), key);
 
   @override
-  Future<bool> forget(String key) => _write(() => _store.forget(key));
+  Future<bool> forget(String key) => _write(() => _store.forget(key), key);
 
   @override
   Future<void> flush() => _write(_store.flush);
@@ -228,6 +235,74 @@ void main() {
       expect(await admin(b), 403);
     });
   }
+
+  test('a change drops the list that a Laravel application on the same cache '
+      'keeps for a day', () async {
+    final a = await server(cacheStore: 'database');
+    await seed(a);
+    await a.run(() async {
+      final kept = DB
+          .table('cache')
+          .where('key', '${Cache.store().prefix}spatie.permission.cache');
+      Future<void> laravelKeeps() => DB.table('cache').insert({
+        'key': '${Cache.store().prefix}spatie.permission.cache',
+        'value': 'a:0:{}',
+        'expiration': 2000000000,
+      });
+      await laravelKeeps();
+      await Permission.findOrCreate('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'a new permission');
+      await laravelKeeps();
+      await (await Role.findByName('other')).givePermissionTo('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'one given to a role');
+    });
+  });
+
+  group('of the list that Laravel keeps and the version of the others, one '
+      'that cannot be written does not hold up the other:', () {
+    late SwitchedStore shared;
+    late Application a;
+    late String list;
+
+    setUp(() async {
+      shared = SwitchedStore();
+      a = await server(shared: shared);
+      await seed(a);
+      list = await a.run(
+        () async => '${Cache.store().prefix}spatie.permission.cache',
+      );
+      await shared.forever(list, 'a:0:{}');
+    });
+
+    test('the list, which goes later without anybody asking', () async {
+      final b = await server(shared: shared);
+      expect(await admin(b), 200);
+      shared.refuses = list;
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      await nextRead();
+      expect(await admin(b), 403, reason: 'the other server was told');
+      expect(await shared.get(list), isNotNull);
+
+      shared.refuses = null;
+      // Tried again after 1 second, and after 3.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(await shared.get(list), isNull);
+    });
+
+    test('the version', () async {
+      final before = await version(a);
+      shared.refuses = await a.run(
+        () async => '${Cache.store().prefix}$versionKey',
+      );
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      expect(await shared.get(list), isNull);
+
+      shared.refuses = null;
+      await nextRead();
+      expect(await admin(a), 403);
+      expect(await version(a), isNot(before));
+    });
+  });
 
   test('a COMMIT without an answer while the store is down too leaves no '
       'uncaught error, and is told once the store is back', () async {

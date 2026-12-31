@@ -81,6 +81,22 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | Routes | `apiResource` names, URIs and parameters |
 | Signed URLs | relative ones (`absolute: false`, `signed:relative`): HMAC-SHA256 of the path and query keyed with `APP_KEY` as written; `APP_PREVIOUS_KEYS` verify ([Routing](routing.md#signed-urls)) |
 
+**Adding a Laravel to a Daravel project.** `dartisan new` makes `users` in a
+migration with the name of Laravel's, so `php artisan migrate` takes its own for
+done, and `password_reset_tokens` and `sessions`, which that one makes as well,
+are missing. Give the Laravel application a migration that makes them, with the
+`Schema::create` calls of its `0001_01_01_000000_create_users_table`, before it
+resets a password or keeps sessions in the database (its default). Let it ask
+`Schema::hasTable` for each of the two first, and let its `down()` drop nothing:
+on an empty database Laravel's own migration has made them already, and
+`sessions` may be the one of `CreateSessionsTable`.
+
+**Rolling back.** `dartisan migrate:rollback` and `migrate:reset` pass over the
+migrations of Laravel's, as `php artisan` does with Daravel's, and those stay
+recorded. When a table goes that one of them has added a column to, that column
+does not come back with the table: `php artisan migrate` takes its migration for
+done. So roll back Laravel's migrations first.
+
 ## Deliberate differences
 
 | Laravel | Daravel | Why |
@@ -158,6 +174,11 @@ the newest, until they are upgraded too, and a burst dispatched by both can
 run once for each; in rare cases, on a lock store other than `database`, only
 the older of two dispatches made at once runs.
 
+**Rate limits.** The `throttle` middleware and `RateLimiter` of each application
+keep their own counts, also on one cache store: a limit of 5 logins a minute is
+5 in each while both answer that endpoint. Let one of them answer it, or count
+with [`Redis.throttle`](redis.md), which both share.
+
 **Queues.** Both frameworks can use one `jobs` table, but each runs only its
 own jobs: Laravel's payloads carry a PHP-serialized command and Daravel's a
 registered Dart job. Daravel workers recognise Laravel jobs and skip them
@@ -166,6 +187,16 @@ a Laravel worker still processes them. Laravel workers cannot do the same for
 Daravel jobs, so give Daravel its own queue names, for example
 `Queue.dispatch(job).onQueue('daravel')` with `dartisan queue:work
 --queue=daravel`, and keep Laravel's `queue:work` on its own queues.
+Both can also use one `failed_jobs` table: `queue:retry` on either side puts a
+job of the other back on its queue. Daravel keeps the payload that Laravel
+wrote, but for the attempts and the retry window, which start again as with
+Laravel's own `queue:retry`; it adds the length of the window as
+`daravel:retryWindow`. Laravel writes the payload of a Daravel job anew from PHP
+arrays, where an empty object in the job's data (`{"options": {}}`) becomes an
+empty list, so let `fromJson` take both. Daravel puts back only a job whose
+connection is a `jobs` table here; retry one of Laravel's on Redis or SQS with
+`php artisan queue:retry`.
+
 The [parity table](parity.md) lists every mapped API and what is missing.
 **Model events.** An observer or listener runs in the application that writes.
 What one application does on `created` or `deleted` does not happen for a row

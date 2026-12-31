@@ -221,12 +221,21 @@ final class DatabaseNotification {
     : id = '${row['id']}',
       type = '${row['type']}',
       data = switch (row['data']) {
-        final String text => (jsonDecode(text) as Map).cast<String, Object?>(),
-        final Map<Object?, Object?> map => map.cast<String, Object?>(),
-        _ => const <String, Object?>{},
+        final String text => _data(jsonDecode(text)),
+        final value => _data(value),
       },
       readAt = _date(row['read_at']),
       createdAt = _date(row['created_at']);
+
+  /// Laravel writes an array without keys as a list, an empty one as `[]`:
+  /// its numbers are the names here. Anything but these is no data.
+  static Map<String, Object?> _data(Object? value) => switch (value) {
+    final List<Object?> list => {
+      for (final (index, item) in list.indexed) '$index': item,
+    },
+    final Map<Object?, Object?> map => map.cast<String, Object?>(),
+    _ => const {},
+  };
 
   /// The notification's UUID.
   final String id;
@@ -646,5 +655,5 @@ final class CreateNotificationsTable extends Migration {
   /// made, so the notifications in it need not be this application's.
   @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropUnlessFilled(NotificationManager.table);
+      schema.dropUnlessFilled(NotificationManager.table, by: name);
 }

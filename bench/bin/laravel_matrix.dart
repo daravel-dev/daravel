@@ -74,6 +74,7 @@ final class Post extends Model {
         pivotTable: 'label_post',
         foreignPivotKey: 'post_id',
         relatedPivotKey: 'label_id',
+        withPivot: const ['rank'],
       ),
     },
   );
@@ -200,6 +201,80 @@ final class PostResource extends JsonApiResource<Post> {
   Map<String, Object?> toMeta(Request? request) => {'views': 3};
 }
 
+final class RankedLabelResource extends JsonApiResource<Label> {
+  RankedLabelResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'labels';
+
+  @override
+  Map<String, Object?> toAttributes(Request? request) => {
+    'name': resource.getAttr<String>('name'),
+  };
+
+  @override
+  Map<String, Object?> toMeta(Request? request) => {
+    'rank': resource.pivot?['rank'],
+  };
+}
+
+final class RankedResource extends JsonApiResource<Post> {
+  RankedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'posts';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'labels': JsonApiRelationship<Label>(RankedLabelResource.new),
+  };
+}
+
+/// Laravel's default `toArray`: the array of the model.
+final class WholeResource extends JsonApiResource<Post> {
+  WholeResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'posts';
+
+  @override
+  Map<String, Object?> toArray(Request? request) => resource.toJson();
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(AuthorResource.new),
+    'comments': JsonApiRelationship<Comment>(CommentResource.new),
+  };
+}
+
+/// Resolvers that give resources, not models.
+final class ResolvedResource extends JsonApiResource<Post> {
+  ResolvedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'posts';
+
+  @override
+  Map<String, Object?> toAttributes(Request? request) => {
+    'title': resource.getAttr<String>('title'),
+  };
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(
+      AuthorResource.new,
+      resolver: (post) => AuthorResource(post.relations['author']! as Author),
+    ),
+    'comments': JsonApiRelationship<Comment>(
+      CommentResource.new,
+      resolver: (post) => JsonApiResource.collection<Comment>(
+        (post.relations['comments']! as Iterable<Object?>).cast<Comment>(),
+        CommentResource.new,
+      ),
+    ),
+  };
+}
+
 Author author(int id, String name) =>
     Author()..forceFill({'id': id, 'name': name});
 
@@ -248,6 +323,15 @@ Future<void> main(List<String> args) async {
             r
                 .get('/whoami', (request) async => {'user': await guard().id()})
                 .middleware(['auth:web']);
+            r.get(
+              '/form',
+              (_) => Response.text('form').withCookie(
+                'theme',
+                'dark é',
+                maxAge: const Duration(minutes: 10),
+              ),
+            );
+            r.post('/form', (request) => {'theme': request.cookies['theme']});
             r.get('/invalid', (request) {
               throw ValidationException({
                 'title': ['Title is required.'],
@@ -300,7 +384,41 @@ Future<void> main(List<String> args) async {
             ..forceFill({'id': id, 'body': 'n$id'})
             ..setRelation('subject', subject);
           final notes = [note(1, one), note(2, ana), note(3, two)];
+          Future<List<Post>> stored() async =>
+              (await Post.definition.query().orderBy('id').get()).toList();
           router
+            ..get(
+              '/jsonapi/ranked',
+              (_) async => JsonApiResource.collection<Post>(
+                await stored(),
+                RankedResource.new,
+              ),
+            )
+            ..get(
+              '/jsonapi/stored',
+              (_) async => PostResource((await stored()).first),
+            )
+            ..get(
+              '/jsonapi/whole',
+              (_) async => WholeResource((await stored()).first),
+            )
+            ..get(
+              '/jsonapi/whole-loaded',
+              (_) async => WholeResource(
+                (await Post.definition.query().with_(['author']).find(1))!,
+              ),
+            )
+            ..get(
+              '/jsonapi/wholes',
+              (_) async => JsonApiResource.collection<Post>(
+                await stored(),
+                WholeResource.new,
+              ),
+            )
+            ..get(
+              '/jsonapi/resolved',
+              (_) async => ResolvedResource((await stored()).first),
+            )
             ..get(
               '/jsonapi/notes',
               (_) => JsonApiResource.collection<Note>(notes, NoteResource.new),
@@ -402,6 +520,27 @@ Future<void> main(List<String> args) async {
         return jsonEncode({'status': response.status});
       case 'errors': // <cookie>
         return (await client.get('/errors', headers: cookie(args))).body;
+      case 'form': // [cookies]: the page of a form, or with them the post.
+        final cookies = args.length > 1 ? args[1] : '';
+        final token = RegExp('XSRF-TOKEN=([^;]*)').firstMatch(cookies)?[1];
+        final response = token == null
+            ? await client.get('/form', headers: json)
+            : await client.post(
+                '/form',
+                headers: {
+                  ...json,
+                  'cookie': cookies,
+                  'x-xsrf-token': Uri.decodeComponent(token),
+                },
+              );
+        return jsonEncode({
+          'status': response.status,
+          'body': token == null ? response.body : response.jsonMap,
+          'cookies': [
+            for (final line in response.headers.all('set-cookie'))
+              line.split(';').first,
+          ].join('; '),
+        });
       case 'whoami': // <cookie>
         final response = await client.get(
           '/whoami',
@@ -528,6 +667,24 @@ Future<void> main(List<String> args) async {
             '/jsonapi/notes?include=subject',
             '/jsonapi/notes?include=subject.author',
             '/jsonapi/notes?include=subject&fields[authors]=name',
+            '/jsonapi/ranked?include=labels',
+            '/jsonapi/stored?include=author,comments.author,labels',
+            '/jsonapi/whole',
+            '/jsonapi/whole?include=author,comments',
+            '/jsonapi/whole-loaded?include=author,comments',
+            '/jsonapi/wholes?include=comments.author',
+            '/jsonapi/resolved?include=author,comments',
+            '/jsonapi/resolved?include=comments.author',
+            '/jsonapi/post?fields[posts][]=title',
+            '/jsonapi/post?fields=title',
+            '/jsonapi/post?fields[posts]=title,nothing',
+            '/jsonapi/post?fields[posts]=0',
+            '/jsonapi/post?include=author&fields[authors]=',
+            '/jsonapi/post?include[]=author',
+            '/jsonapi/post?include=',
+            '/jsonapi/post?include=author,author',
+            '/jsonapi/post?include=comments,author',
+            '/jsonapi/post?include=comments.author.nothing',
             '/jsonapi/configured',
           ])
             await () async {

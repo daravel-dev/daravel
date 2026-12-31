@@ -1953,7 +1953,8 @@ final class CacheManager {
 
 /// Creates Laravel's `cache` and `cache_locks` tables (the schema and the
 /// migration name of its own `cache.stub`, `expiration` a big integer since
-/// Laravel 12.55).
+/// Laravel 12.55). Those that are there are kept: up to Laravel 10 its
+/// migration of them has another name.
 final class CreateCacheTable extends Migration {
   /// The migration creating `cache` and `cache_locks`, as Laravel's.
   const CreateCacheTable();
@@ -1963,21 +1964,22 @@ final class CreateCacheTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.create('cache', (table) {
+    await schema.createIfNotExists('cache', (table) {
       table.string('key').primary();
       table.mediumText('value');
       table.bigInteger('expiration').index();
     });
-    await schema.create('cache_locks', (table) {
+    await schema.createIfNotExists('cache_locks', (table) {
       table.string('key').primary();
       table.string('owner');
       table.bigInteger('expiration').index();
     });
   }
 
+  /// As [CreateJobsTable] does.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('cache');
-    await schema.dropIfExists('cache_locks');
+    await schema.dropUnlessFilled('cache', by: name);
+    await schema.dropUnlessFilled('cache_locks', by: name, madeWith: 'cache');
   }
 }

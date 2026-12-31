@@ -35,6 +35,20 @@ Future<void> main(List<String> args) async {
         await editor.givePermissionTo('posts.publish');
         await user.assignRole(editor);
         return 'granted';
+      case 'direct':
+        await user.givePermissionTo(
+          await Permission.findOrCreate('posts.delete'),
+        );
+        return 'given';
+      case 'has-direct':
+        return 'delete=${await user.hasDirectPermission('posts.delete')} '
+            'edit=${await user.hasDirectPermission('posts.edit')}';
+      case 'take': // the role Laravel gave
+        await user.removeRole('writer');
+        return 'taken';
+      case 'delete-role':
+        await (await Role.findByName('editor')).delete();
+        return 'deleted';
     }
     return 'unknown step';
   });

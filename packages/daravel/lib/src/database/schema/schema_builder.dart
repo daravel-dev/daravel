@@ -6,6 +6,7 @@ import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import '../run_at_once.dart';
 import 'blueprint.dart';
+import 'migration.dart';
 import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
 import 'sqlite_ddl.dart';
@@ -265,6 +266,10 @@ final class SchemaBuilder {
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
+  /// So does one that another migration than [by] is recorded to have made, or
+  /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
+  /// some releases of Laravel make in the migration of another): Laravel would
+  /// not make it again, and an empty table left behind does no harm.
   ///
   /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
   /// is seen, but not at REPEATABLE READ or above, where the transaction of the
@@ -273,8 +278,20 @@ final class SchemaBuilder {
   /// writers out. On MySQL and MariaDB, whose DDL ends a transaction, a row that
   /// comes between the look and the drop goes with the table.
   @internal
-  Future<void> dropUnlessFilled(String table) async {
+  Future<void> dropUnlessFilled(
+    String table, {
+    required String by,
+    String? madeWith,
+  }) async {
     if (!await hasTable(table)) {
+      return;
+    }
+    if (await _otherMaker({table, ?madeWith}, by) case final other?) {
+      stderr.writeln(
+        'The rollback left the table [$table], because the migration [$other] '
+        'is recorded, which may have made it. To drop it, run: '
+        '${grammar.compileDrop(table)}',
+      );
       return;
     }
     final name = grammar.wrap(table);
@@ -305,6 +322,25 @@ final class SchemaBuilder {
         'it with them, run: ${grammar.compileDrop(table)}',
       );
     }
+  }
+
+  /// The recorded migration, not [by], whose name says that it makes one of
+  /// [tables].
+  Future<String?> _otherMaker(Set<String> tables, String by) async {
+    if (!await hasTable(Migrator.table)) {
+      return null;
+    }
+    final rows = await _executor.select(
+      'SELECT ${grammar.wrap('migration')} FROM ${grammar.wrap(Migrator.table)}',
+    );
+    for (final row in rows) {
+      final name = '${row['migration']}';
+      if (name != by &&
+          tables.any((table) => name.endsWith('_create_${table}_table'))) {
+        return name;
+      }
+    }
+    return null;
   }
 
   /// Renames the table [from] to [to].

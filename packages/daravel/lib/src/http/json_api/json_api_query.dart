@@ -21,6 +21,12 @@ final class JsonApiQuery {
   final JsonApiRequest _query;
   final Map<String, Set<String>> _fields = {};
 
+  /// What the relationships of a resource gave below which something was
+  /// loaded, by name, until the resource is written: a resolver may make its
+  /// models anew each time it is asked. Here and not on the resource, which
+  /// may outlive the request.
+  final Map<Object, Map<String, Object?>> given = Map.identity();
+
   /// The request whose query it is.
   Request? get request => _query.request;
 

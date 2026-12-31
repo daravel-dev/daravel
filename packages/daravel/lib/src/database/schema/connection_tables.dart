@@ -34,6 +34,11 @@ mixin ConnectionTables on Migration {
   @internal
   bool get laravelTables => false;
 
+  /// The table in whose migration Laravel makes [laravelTables], when that is
+  /// not their own.
+  @internal
+  String? get laravelTablesMadeWith => null;
+
   /// Makes [connectionTables] on [schema], only those not there yet: on a connection of
   /// their own, `migrate:fresh` (which empties the default connection) leaves
   /// them, and runs this again.
@@ -66,7 +71,11 @@ mixin ConnectionTables on Migration {
     for (final table in connectionTables.reversed) {
       if (identical(on, schema)) {
         await (laravelTables
-            ? on.dropUnlessFilled(table)
+            ? on.dropUnlessFilled(
+                table,
+                by: name,
+                madeWith: laravelTablesMadeWith,
+              )
             : on.dropIfExists(table));
       } else if (on.grammar.dialect.isMySqlFamily) {
         // Its DDL ends a transaction.
@@ -84,7 +93,11 @@ mixin ConnectionTables on Migration {
 
   Future<void> _dropIfEmpty(SchemaBuilder on, String table) async {
     if (await _isEmpty(on, table)) {
-      await on.dropUnlessFilled(table);
+      await on.dropUnlessFilled(
+        table,
+        by: name,
+        madeWith: laravelTablesMadeWith,
+      );
     }
   }
 

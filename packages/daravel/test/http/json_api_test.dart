@@ -136,6 +136,136 @@ final class ArticleResource extends JsonApiResource<Article> {
   Map<String, Object?> toMeta(Request? request) => {'views': 3};
 }
 
+/// [LabelResource] with the article of its pivot row in `meta`.
+final class RankedLabelResource extends JsonApiResource<Label> {
+  RankedLabelResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'labels';
+
+  @override
+  Map<String, Object?> toMeta(Request? request) => {
+    'article': resource.pivot?['article_id'],
+  };
+}
+
+final class RankedResource extends JsonApiResource<Article> {
+  RankedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'labels': JsonApiRelationship<Label>(RankedLabelResource.new),
+  };
+}
+
+/// Laravel's default `toArray`: the JSON of the model.
+final class WholeResource extends JsonApiResource<Article> {
+  WholeResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, Object?> toArray(Request? request) => resource.toJson();
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(AuthorResource.new),
+  };
+}
+
+/// Resolvers that give resources, not models.
+final class ResolvedResource extends JsonApiResource<Article> {
+  ResolvedResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(
+      AuthorResource.new,
+      resolver: (article) =>
+          AuthorResource(article.relations['author']! as Author),
+    ),
+    'comments': JsonApiRelationship<Note>(
+      NoteResource.new,
+      resolver: (article) => JsonApiResource.collection<Note>(
+        (article.relations['comments']! as Iterable<Object?>).cast<Note>(),
+        NoteResource.new,
+      ),
+    ),
+  };
+}
+
+/// What [MadeResource] gives for the comments of its article.
+late Object? Function(Article article) _made;
+
+/// Its resolver asks the resource it is of, not the model it is given.
+final class MadeResource extends JsonApiResource<Article> {
+  MadeResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'comments': JsonApiRelationship<Note>(
+      NoteResource.new,
+      resolver: (_) => _made(resource),
+    ),
+    'author': JsonApiRelationship<Author>(AuthorResource.new),
+  };
+}
+
+/// What the author of a [MadeNoteResource] is.
+late Object? Function() _madeAuthor;
+
+final class MadeNoteResource extends JsonApiResource<Note> {
+  MadeNoteResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'notes';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(
+      AuthorResource.new,
+      resolver: (_) => _madeAuthor(),
+    ),
+  };
+}
+
+/// Its declaration holds the author that is loaded when it is made.
+final class HoldingResource extends JsonApiResource<Article> {
+  HoldingResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) {
+    final author = resource.relations['author'];
+    return {
+      'author': JsonApiRelationship<Author>(
+        AuthorResource.new,
+        resolver: (_) => author,
+      ),
+    };
+  }
+}
+
+/// A note that names nobody.
+final class BriefNoteResource extends JsonApiResource<Note> {
+  BriefNoteResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'notes';
+}
+
 final class PlainResource extends JsonApiResource<Map<String, Object?>> {
   PlainResource(super.resource);
 
@@ -192,6 +322,53 @@ void main() {
                   ArticleResource.new,
                 );
               })
+              ..get(
+                '/ranked',
+                (Request request) async => JsonApiResource.collection<Article>(
+                  (await Article.definition.query().orderBy('id').get())
+                      .toList(),
+                  RankedResource.new,
+                ),
+              )
+              ..get(
+                '/whole',
+                (Request request) async =>
+                    WholeResource((await Article.definition.query().find(1))!),
+              )
+              ..get('/whole-loaded', (Request request) async {
+                final article = await Article.definition
+                    .query()
+                    .with_(['author'])
+                    .find(1);
+                return WholeResource(article!);
+              })
+              ..get('/resolved', (Request request) async {
+                final article = await Article.definition
+                    .query()
+                    .with_(['author', 'comments'])
+                    .find(1);
+                return ResolvedResource(article!);
+              })
+              ..get(
+                '/made',
+                (Request request) async => JsonApiResource.collection<Article>(
+                  (await Article.definition.query().orderBy('id').get())
+                      .toList(),
+                  MadeResource.new,
+                ),
+              )
+              ..get(
+                '/holding',
+                (Request request) async => HoldingResource(
+                  (await Article.definition.query().find(1))!,
+                ),
+              )
+              ..get(
+                '/resolved-later',
+                (Request request) async => ResolvedResource(
+                  (await Article.definition.query().find(1))!,
+                ),
+              )
               ..get('/one', (Request request) async {
                 final article = await Article.definition.query().find(1);
                 return ArticleResource(article!);
@@ -323,9 +500,181 @@ void main() {
     expect(data, hasLength(2));
   });
 
-  test('BelongsToMany rows stay, for their pivot data', () async {
+  test('BelongsToMany rows with the same content are included once', () async {
     final body = await get('/articles?include=labels');
-    expect((body['included']! as List).length, 2);
+    expect(body['included'], [
+      {
+        'id': '1',
+        'type': 'labels',
+        'attributes': {'name': 'dart'},
+      },
+    ]);
+  });
+
+  test('BelongsToMany rows stay when their pivot data differs', () async {
+    final body = await get('/ranked?include=labels');
+    expect(
+      [
+        for (final label in body['included']! as List)
+          ((label as Map)['meta']! as Map)['article'],
+      ],
+      [1, 2],
+    );
+  });
+
+  test('a relation loaded for include is no attribute of a resource made from '
+      'the JSON of its model', () async {
+    final body = await get('/whole?include=author');
+    expect((body['data']! as Map)['attributes'], {
+      'id': 1,
+      'title': 'One',
+      'body': 'b1',
+      'author_id': 1,
+    });
+    expect(body['included'], hasLength(1));
+  });
+
+  test('a relation the route loaded itself stays an attribute', () async {
+    final body = await get('/whole-loaded?include=author');
+    expect(((body['data']! as Map)['attributes']! as Map)['author'], {
+      'id': 1,
+      'name': 'Ana',
+    });
+  });
+
+  test('a resolver gives a resource or a collection of resources', () async {
+    final body = await get('/resolved?include=author,comments');
+    expect((body['data']! as Map)['relationships'], {
+      'author': {
+        'data': {'id': '1', 'type': 'authors'},
+      },
+      'comments': {
+        'data': [
+          {'id': '1', 'type': 'notes'},
+          {'id': '2', 'type': 'notes'},
+        ],
+      },
+    });
+    expect(body['included'], hasLength(3));
+  });
+
+  test('what a resolver takes from its relation is loaded first, and what is '
+      'asked for below it as well', () async {
+    final body = await get('/resolved-later?include=author,comments.author');
+    expect(
+      [
+        for (final object in body['included']! as List)
+          '${(object as Map)['type']}:${object['id']}',
+      ],
+      ['authors:1', 'notes:1', 'notes:2', 'authors:2'],
+    );
+  });
+
+  group('what is asked for below a resolver is loaded', () {
+    Note note(int id, int author) =>
+        Note()..forceFill({'id': id, 'body': 'n$id', 'author_id': author});
+
+    Future<List<String>> included() async => [
+      for (final object
+          in (await get('/made?include=comments.author'))['included']! as List)
+        '${(object as Map)['type']}:${object['id']}',
+    ];
+
+    test('when it makes its models anew, and it is asked once', () async {
+      var asked = 0;
+      _made = (article) {
+        asked++;
+        return article.key == 1 ? NoteResource(note(7, 2)) : null;
+      };
+      expect(await included(), ['notes:7', 'authors:2']);
+      expect(asked, 2, reason: 'once for each article');
+    });
+
+    test('for each resource by its own resolver', () async {
+      final notes = {1: note(1, 2), 2: note(2, 1)};
+      _made = (article) => NoteResource(notes[article.key]!);
+      expect(
+        await included(),
+        unorderedEquals(['notes:1', 'authors:2', 'notes:2', 'authors:1']),
+      );
+    });
+
+    test('for resources of two classes', () async {
+      final notes = [BriefNoteResource(note(1, 2)), NoteResource(note(2, 1))];
+      _made = (article) => article.key == 1 ? notes : null;
+      expect(await included(), ['notes:1', 'notes:2', 'authors:1']);
+    });
+
+    test('and null is an answer too', () async {
+      final shared = MadeNoteResource(note(1, 2));
+      _made = (_) => shared;
+      var asked = 0;
+      _madeAuthor = () {
+        asked++;
+        return null;
+      };
+      await get('/made?include=comments.author.articles');
+      expect(asked, 1, reason: 'one resource, of two articles');
+    });
+  });
+
+  test('the relations of a resource are all loaded before a resolver of it '
+      'runs, in whatever order they are asked for', () async {
+    _made = (article) => [
+      for (final note in [
+        Note()..forceFill({'id': 7, 'body': 'n', 'author_id': 2}),
+      ])
+        if (article.relations['author']! case Author()) note,
+    ];
+    for (final include in [
+      'author,comments.author',
+      'comments.author,author',
+    ]) {
+      final body = await get('/made?include=$include');
+      expect(
+        [
+          for (final object in body['included']! as List)
+            '${(object as Map)['type']}:${object['id']}',
+        ],
+        unorderedEquals(['authors:1', 'notes:7', 'authors:2']),
+        reason: include,
+      );
+    }
+  });
+
+  test('what a resource declares is asked again once its relations are '
+      'loaded', () async {
+    for (final include in ['author', 'author.articles']) {
+      final body = await get('/holding?include=$include');
+      expect((body['data']! as Map)['relationships'], {
+        'author': {
+          'data': {'id': '1', 'type': 'authors'},
+        },
+      }, reason: include);
+    }
+  });
+
+  test('a resource that is kept holds nothing of a request whose answer '
+      'could not be prepared', () async {
+    final kept = MadeResource(Article()..forceFill({'id': 1, 'author_id': 1}));
+    _made = (_) => throw StateError('no comments');
+    Future<WeakReference<Request>> failed() async {
+      final request = Request.fake(query: {'include': 'comments.author'});
+      await expectLater(app.run(() => kept.prepare(request)), throwsStateError);
+      return WeakReference(request);
+    }
+
+    final request = await failed();
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (request.target != null && DateTime.now().isBefore(deadline)) {
+      // Enough to fill the new space, and to have the old one looked at.
+      for (var i = 0; i < 200; i++) {
+        List<Object?>.filled(1 << 15, i);
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(request.target, isNull);
+    expect(kept.resource.key, 1);
   });
 
   test('a collection loads a page in one query per relation', () async {

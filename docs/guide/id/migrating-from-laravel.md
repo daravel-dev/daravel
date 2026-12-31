@@ -86,7 +86,9 @@ satu sisi memiliki skema selama keduanya berjalan:
   membangun skema untuk test dan database lokalnya sendiri, jadi cerminkan
   tabel-tabel Laravel di sana. Nama migrasi hanya cocok di tempat Daravel
   memakai nama dari Laravel (`0001_01_01_000001_create_cache_table`,
-  `..._create_jobs_table`); yang lain, seperti migrasi `users` atau migrasi
+  `..._create_jobs_table`; di Laravel 10 dan sebelumnya namanya lain, tetapi
+  migrasi ini membiarkan tabel yang sudah ada); yang lain, seperti migrasi
+  `users` atau migrasi
   Sanctum yang dipublikasikan `php artisan install:api` dengan timestamp
   baru, akan dianggap belum dijalankan dan gagal karena tabelnya sudah ada.
   Jangan pernah menjalankan `dartisan migrate:fresh` atau `migrate:reset` di

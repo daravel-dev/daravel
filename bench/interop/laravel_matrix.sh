@@ -5,9 +5,7 @@
 #   bash bench/interop/laravel_matrix.sh
 #   VERSIONS="8 13" bash bench/interop/laravel_matrix.sh
 #
-# Each laravel/laravel skeleton comes from Composer, on a PHP it supports.
-# audit.block-insecure is off because Composer refuses every release of the
-# end-of-life versions; these images only run this test.
+# The images are those of laravel_image.sh.
 #
 # A. Sessions, in php and json (Laravel 9 added json) and with and without
 #    SESSION_ENCRYPT: Laravel's Store writes one, Daravel reads and updates
@@ -18,6 +16,8 @@
 #    expires_at. tymon/jwt-auth JWTs both ways with lock_subject's prv,
 #    on every version tymon ^2.2 installs on.
 #    The `web` guard both ways: logged in on one side, logged in on the other.
+#    A form's page from one side and its post to the other: XSRF-TOKEN and an
+#    encrypted cookie of the application, through both `web` groups.
 # C. Byte for byte, with COMPAT_LARAVEL_VERSION: the 422, 404 and 405 bodies,
 #    accepted and declined messages, model JSON (snake_case relations,
 #    decimal:N), paginator JSON and the 401 a guest gets before bindings run.
@@ -47,32 +47,7 @@ timeout 600 docker run --rm --network host -v "$WORK/src:/src" \
   exit 1
 }
 
-php_for() { case $1 in 8 | 9 | 10) echo 8.1 ;; 11 | 12) echo 8.2 ;; *) echo 8.3 ;; esac; }
-
-image_for() { # major
-  local image="daravel-interop-laravel-$1"
-  timeout 900 docker build --network=host -q -t "$image" - >/dev/null <<DOCKER
-FROM php:$(php_for "$1")-cli
-RUN apt-get update -qq && apt-get install -qq -y git unzip >/dev/null
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-RUN composer config --global audit.block-insecure false \
- && composer create-project laravel/laravel:^$1.0 /app --no-interaction --prefer-dist --no-scripts -q \
- && cd /app && (composer show laravel/sanctum >/dev/null 2>&1 || composer require laravel/sanctum --no-scripts -q) \
- && (composer require tymon/jwt-auth:^2.2 --no-scripts -q || true) \
- && cp /app/.env.example /app/.env
-DOCKER
-}
-
-status=0
-check() { # name expected actual
-  if [[ "$3" == *"$2"* ]]; then
-    echo "  PASS $1"
-  else
-    echo "  FAIL $1: expected [$2] in [$3]"
-    status=1
-  fi
-}
-field() { sed -E "s/.*\"$1\":\"?([^\",}]*)\"?.*/\1/"; }
+. "$REPO/bench/interop/laravel_image.sh"
 
 for major in $VERSIONS; do
   image="daravel-interop-laravel-$major"
@@ -172,6 +147,16 @@ for major in $VERSIONS; do
   written=$(daravel -- remember)
   check "Laravel logs in from Daravel's cookie" '"user":7' \
     "$(laravel -- recall "$(name_of "$written")" "$(cookie_of "$written")")"
+
+  echo " cookies and CSRF"
+  sent=$(field cookies <<<"$(laravel -- form)")
+  check "Daravel takes the post of Laravel's page, and its cookie" '"status":200,"body":{"theme":"dark é"}' \
+    "$(daravel -- form "$sent")"
+  sent=$(field cookies <<<"$(daravel -- form)")
+  check "Laravel takes the post of Daravel's page, and its cookie" '"status":200,"body":{"theme":"dark é"}' \
+    "$(laravel -- form "$sent")"
+  check "Daravel refuses it without the session" '"status":419' \
+    "$(daravel -- form "${sent//interop_session=/other=}")"
 
   echo " Sanctum tokens"
   plain_of() { sed -E 's/.*"plain":"([^"]*)".*/\1/' <<<"$1"; }

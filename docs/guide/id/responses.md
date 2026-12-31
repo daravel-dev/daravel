@@ -132,6 +132,12 @@ dan nama yang tidak dikenal diabaikan, seperti di Laravel. Untuk resource yang
 dikembalikan route, kernel memuat yang diminta query sebelum menulis response, per
 halaman. Kalau dipanggil di tempat lain, yang belum dimuat tidak disertakan.
 
+`included` memuat satu objek sekali saja, berapa pun induk yang menyebutnya.
+Relasi many-to-many adalah pengecualian, seperti di Laravel: objek yang sama
+dengan isi berbeda untuk induk lain, misalnya data pivot di `meta`, muncul lagi.
+`resolver:` sebuah relationship memberikan modelnya, sebuah `JsonApiResource`,
+atau sebuah `JsonApiCollection`.
+
 `toType` tidak punya default, karena menamainya dari nama class butuh reflection.
 `toId` default-nya primary key model. `toLinks` dan `toMeta` menambahkan member itu,
 dan `JsonApiResource.configure(version: '1.1')` menambahkan `jsonapi`.
