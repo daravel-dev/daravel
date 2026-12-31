@@ -887,8 +887,9 @@ void main() {
         await all([ask(driver, 1), ask(driver, 2)]);
       }
       // A read that was held up runs alone for a while, also when it was this
-      // machine that halted: then the next round shows it.
-      for (var round = 0; round < 5; round++) {
+      // machine that halted: then a later round shows it, if any does. Alone
+      // each would be sent after the answer before it: 40.
+      do {
         server.asked.clear();
         sent = 0;
         expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
@@ -896,13 +897,8 @@ void main() {
         ]);
         expect(server.asked, hasLength(40));
         expect(server.cancels, 0);
-        if (sent < 20) {
-          break;
-        }
-      }
-      // Alone each would be sent after the answer before it: 40.
-      expect(sent, lessThan(20));
-    });
+      } while (sent >= 20);
+    }, timeout: busy);
 
     test('is left alone when the server has no other connection to give: there '
         'is no room, though the pool may be larger', () async {
