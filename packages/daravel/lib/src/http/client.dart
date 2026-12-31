@@ -2505,29 +2505,48 @@ final class _Unzipped implements EventSink<List<int>> {
 
   final EventSink<List<int>> _out;
   final io.RawZLibFilter _filter = io.RawZLibFilter.inflateFilter(gzip: true);
-  bool _isEmpty = true;
+
+  /// The length of the body so far, and of what it became.
+  int _length = 0;
+  int _given = 0;
+
+  /// The flags of its first header, and its last four bytes as a number: at
+  /// the end of a part, the length of what that part became.
+  int _flags = 0;
+  int _last = 0;
 
   /// One byte, compressed. zlib does not say whether it is at an end; behind a
   /// whole body it reads this as one more part, and only then gives that byte.
-  /// In a body cut in its header it reads this as what is left of that one, and
-  /// an extra field as long as the header here would leave just the byte: the
-  /// header has the longest extra field there can be, and so is longer.
-  static final Uint8List _mark = Uint8List.fromList([
+  static final Uint8List _mark = Uint8List.fromList(io.gzip.encode([_marked]));
+
+  /// The same where the body may end in an extra field of a header. zlib reads
+  /// the mark as what is left of that, and a field that misses just the length
+  /// of the header above would leave the byte. The header here has the longest
+  /// field there can be, and so is longer. That takes zlib a few microseconds
+  /// more.
+  static final Uint8List _longMark = Uint8List.fromList([
     ...[0x1f, 0x8b, 8, 4], // gzip, deflate, an extra field
     ...[0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // Read by nobody.
     ...[0xff, 0xff], ...Uint8List(0xffff),
-    ...io.gzip.encode([_marked]).skip(10),
+    ..._mark.skip(10),
   ]);
   static const int _marked = 0x78;
 
   @override
   void add(List<int> event) {
     if (event.isEmpty) return;
-    _isEmpty = false;
+    if (_length <= 3 && _length + event.length > 3) {
+      _flags = event[3 - _length];
+    }
+    _length += event.length;
+    for (final byte in event.skip(math.max(0, event.length - 4))) {
+      _last = _last >> 8 | byte << 24;
+    }
     _filter.process(event, 0, event.length);
     List<int>? bytes;
     while ((bytes = _filter.processed()) != null) {
-      _out.add(bytes!);
+      _given += bytes!.length;
+      _out.add(bytes);
     }
   }
 
@@ -2538,7 +2557,7 @@ final class _Unzipped implements EventSink<List<int>> {
   @override
   void close() {
     // Without a body, as the answer to a HEAD.
-    if (!_isEmpty && !_isWhole()) {
+    if (_length > 0 && !_isWhole()) {
       _out.addError(
         const io.HttpException('The compressed body was cut short'),
         StackTrace.current,
@@ -2549,8 +2568,11 @@ final class _Unzipped implements EventSink<List<int>> {
 
   bool _isWhole() {
     var isMarked = false;
+    // One part that is whole, as nearly every body: no header but the first.
+    final isOne = _flags & 4 == 0 && _last == _given & 0xffffffff;
+    final mark = isOne ? _mark : _longMark;
     try {
-      _filter.process(_mark, 0, _mark.length);
+      _filter.process(mark, 0, mark.length);
       List<int>? bytes;
       while ((bytes = _filter.processed(end: true)) != null) {
         // Not all of it is read: what was cut in its data can make a lot of
