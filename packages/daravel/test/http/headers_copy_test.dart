@@ -17,9 +17,28 @@ final class _Model {
 void main() {
   test('copies share nothing that shows, whatever is done to them', () {
     final random = Random(1331);
-    const names = ['a', 'B', 'content-type', 'Set-Cookie', 'x-1'];
+    const few = ['a', 'B', 'content-type', 'Set-Cookie', 'x-1'];
+    // Past sixteen names they are kept in another way.
+    final many = [
+      ...few,
+      for (var i = 2; i < 25; i++) i.isOdd ? 'x-$i' : 'Y$i',
+    ];
     for (var round = 0; round < 500; round++) {
-      final all = <(Headers, _Model)>[(Headers(), _Model({}))];
+      final names = round.isEven ? few : many;
+      final initial = {
+        // On the edge from the start, or past it.
+        if (round % 4 == 1)
+          for (final name in names.take(14 + round % 5))
+            name.toLowerCase(): '0',
+      };
+      final all = <(Headers, _Model)>[
+        (
+          Headers(initial),
+          _Model({
+            for (final key in initial.keys) key: ['0'],
+          }),
+        ),
+      ];
       for (var step = 0; step < 40; step++) {
         final (headers, model) = all[random.nextInt(all.length)];
         final name = names[random.nextInt(names.length)];
@@ -52,6 +71,8 @@ void main() {
         }
         for (final (headers, model) in all) {
           expect('$headers', '${model.values}', reason: 'round $round');
+          expect(headers.names, model.values.keys, reason: 'round $round');
+          expect(headers.isEmpty, model.values.isEmpty);
         }
       }
     }
