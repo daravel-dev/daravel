@@ -126,6 +126,7 @@ void main() {
             case final why?) {
           return markTestSkipped(why);
         }
+        work.used = Duration.zero; // Not the start of the server.
         expect(await get('/x${'/' * 32000}y'), 'HTTP/1.1 404 Not Found');
         expect(work.used, greaterThan(Duration.zero));
         expect(work.used, lessThan(const Duration(seconds: 2)));
