@@ -31,6 +31,10 @@ void main() {
   late Completer<void> release;
   late Stream<List<int>> streamed;
 
+  /// The `n` of each request of `/turn`, as its handler began.
+  final turns = <String>[];
+  setUp(turns.clear);
+
   Future<(ServerEngine, _FakeTransport)> serve({
     String? engine = 'fake',
     _FakeTransport? transport,
@@ -55,6 +59,21 @@ void main() {
               reached = true;
               await release.future;
               return {'slow': true};
+            });
+            // As a query of SQLite, which is there when it is awaited.
+            router.get('/turn', (request) async {
+              if (request.query['n'] case final n?) {
+                turns.add(n);
+              }
+              for (var n = 0; n < 5; n++) {
+                await null;
+              }
+              return {'turn': true};
+            });
+            router.get('/work', (request) {
+              final watch = Stopwatch()..start();
+              while (watch.elapsedMilliseconds < 10) {}
+              return {'work': true};
             });
             router.get(
               '/stream',
@@ -736,6 +755,214 @@ void main() {
       expect(engine.shedRequests, 1);
     });
 
+    for (final path in ['/ok', '/turn']) {
+      test('HTTP_MAX_IN_FLIGHT: requests that came together and finish '
+          'without waiting for anything are never in flight next to each '
+          'other: $path', () async {
+        final (engine, fake) = await serve(options: limited(maxInFlight: 2));
+        // As a transport hands over what it has read in one turn.
+        final answers = [
+          for (var n = 0; n < 10; n++) fake.send(_FakeExchange('GET', path)),
+        ];
+        expect([
+          for (final response in await Future.wait(answers)) response.status,
+        ], List.filled(10, 200));
+        expect(engine.shedRequests, 0);
+      });
+    }
+
+    test('HTTP_MAX_IN_FLIGHT: those that wait for something are in flight, '
+        'and who came with them is refused', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 2));
+      release = Completer<void>();
+      final statuses = <int>[];
+      for (var n = 0; n < 5; n++) {
+        unawaited(
+          fake
+              .send(_FakeExchange('GET', '/slow'))
+              .then((response) => statuses.add(response.status)),
+        );
+      }
+      await pumpEventQueue();
+      expect(statuses, [503, 503, 503]);
+      expect(engine.inFlight, 2);
+      expect(engine.shedRequests, 3);
+      expect(
+        warnings().single,
+        'Load shedding: 2 requests in flight (HTTP_MAX_IN_FLIGHT=2); '
+        'refused GET /slow with 503 (1 refused so far).',
+      );
+      release.complete();
+      await pumpEventQueue();
+      expect(statuses, [503, 503, 503, 200, 200]);
+    });
+
+    test('HTTP_MAX_IN_FLIGHT: a request that came as another one ends has '
+        'its place', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      // As a transport hands over the reply of a database and a request
+      // that it has read in one turn.
+      release.complete();
+      final next = fake.send(_FakeExchange('GET', '/turn'));
+      expect((await slow).status, 200);
+      expect((await next).status, 200);
+      expect(engine.shedRequests, 0);
+    });
+
+    test('HTTP_MAX_IN_FLIGHT: requests are taken in the order they came, '
+        'also those of a later turn', () async {
+      final (_, fake) = await serve(options: limited(maxInFlight: 2));
+      final answers = <Future<ServerTransportResponse>>[
+        for (var n = 0; n < 7; n++)
+          fake.send(_FakeExchange('GET', '/turn?n=$n')),
+      ];
+      // Those that are left have their turn after this event: what comes in
+      // it is behind them, although nothing is in flight in it.
+      await Future<void>.delayed(Duration.zero);
+      for (var n = 7; n < 10; n++) {
+        answers.add(fake.send(_FakeExchange('GET', '/turn?n=$n')));
+      }
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(10, 200));
+      expect(turns, [for (var n = 0; n < 10; n++) '$n']);
+    });
+
+    test('HTTP_MAX_IN_FLIGHT: the health probes are answered before those '
+        'that have to wait for a turn', () async {
+      final (_, fake) = await serve(options: limited(maxInFlight: 1));
+      final order = <String>[];
+      final answers = [
+        for (final path in ['/turn?n=1', '/turn?n=2', '/turn?n=3', '/up'])
+          fake.send(_FakeExchange('GET', path)).then((response) {
+            order.add('$path ${response.status}');
+          }),
+      ];
+      await Future.wait(answers);
+      expect(order, hasLength(4));
+      expect(
+        order.indexOf('/up 200'),
+        lessThan(order.indexOf('/turn?n=2 200')),
+      );
+      expect(turns, ['1', '2', '3']);
+    });
+
+    test('HTTP_MAX_QUEUE_DELAY also counts the turns a request has waited '
+        'for', () async {
+      final (_, fake) = await serve(
+        options: limited(
+          maxInFlight: 1,
+          maxQueueDelay: const Duration(milliseconds: 60),
+        ),
+      );
+      // Each takes 10 ms of the worker: it is never behind by more than two
+      // of them, and the last of 20 would wait for 190 ms.
+      final statuses = [
+        for (final response in await Future.wait([
+          for (var n = 0; n < 20; n++) fake.send(_FakeExchange('GET', '/work')),
+        ]))
+          response.status,
+      ];
+      expect(statuses.first, 200);
+      expect(statuses.last, 503);
+      expect(
+        warnings().first,
+        matches(
+          RegExp(
+            r'^Load shedding: a request has waited \d+ms for its turn '
+            r'\(HTTP_MAX_QUEUE_DELAY=60ms\); refused GET /work with 503',
+          ),
+        ),
+      );
+    });
+
+    test('HTTP_MAX_IN_FLIGHT: refused at once where the server is behind as '
+        'well', () async {
+      final (engine, fake) = await serve(
+        options: limited(
+          maxInFlight: 1,
+          maxQueueDelay: const Duration(milliseconds: 60),
+        ),
+      );
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      expect(engine.lagTimerActive, isTrue);
+      await pumpEventQueue();
+      final watch = Stopwatch()..start();
+      while (watch.elapsedMilliseconds < 300) {}
+      final refused = _FakeExchange('GET', '/ok');
+      unawaited(fake.send(refused));
+      expect(refused.response.isCompleted, isTrue);
+      expect((await refused.response.future).status, 503);
+      release.complete();
+      expect((await slow).status, 200);
+    });
+
+    test('a stop answers those that wait for a turn', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      fake.closeUntilAnswered = true;
+      final answers = [
+        for (var n = 0; n < 5; n++) fake.send(_FakeExchange('GET', '/turn')),
+      ];
+      final stopping = engine.stop();
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(5, 200));
+      await stopping;
+    });
+
+    test('a stop with force refuses those that wait for a turn', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      final answers = [
+        for (var n = 0; n < 3; n++) fake.send(_FakeExchange('GET', '/turn')),
+      ];
+      await engine.stop(force: true);
+      expect(
+        [for (final response in await Future.wait(answers)) response.status],
+        [200, 503, 503],
+      );
+      await pumpEventQueue();
+      expect(engine.inFlight, 0);
+    });
+
+    test(
+      'one that fails in its turn is ended, and the others have theirs',
+      () async {
+        final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+        final failed = _FakeExchange('GET', '/ok');
+        final answers = [
+          fake.send(_FakeExchange('GET', '/turn')),
+          fake.send(failed),
+          fake.send(_FakeExchange('GET', '/turn')),
+        ];
+        failed.failMethod = true;
+        expect((await answers.first).status, 200);
+        expect((await answers.last).status, 200);
+        expect(failed.aborted, isTrue);
+        expect(failed.response.isCompleted, isFalse);
+        expect(engine.uncaughtErrors, 1);
+      },
+    );
+
+    test('HTTP_MAX_IN_FLIGHT: once a stop is forced nobody waits for a turn, '
+        'which may not come', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      await pumpEventQueue();
+      final stopping = engine.stop(force: true);
+      final late = _FakeExchange('GET', '/ok');
+      unawaited(fake.send(late));
+      expect(late.response.isCompleted, isTrue);
+      expect((await late.response.future).status, 503);
+      release.complete();
+      await slow;
+      await stopping;
+    });
+
     test('during the drain WebSocket handshakes are let in beyond '
         'HTTP_MAX_IN_FLIGHT, 256 of them, and nothing that only looks like '
         'one', () async {
@@ -1390,7 +1617,7 @@ final class _FakeListener implements ServerTransportListener {
 
 final class _FakeExchange implements ServerTransportExchange {
   _FakeExchange(
-    this.method,
+    this._method,
     String target, {
     Map<String, String> headers = const {'host': 'localhost'},
     this.body,
@@ -1399,8 +1626,8 @@ final class _FakeExchange implements ServerTransportExchange {
   }) : _target = Uri.parse(target),
        _headers = Headers({'host': 'localhost', ...headers});
 
-  @override
-  final String method;
+  final String _method;
+  bool failMethod = false;
   final Uri _target;
   final Headers _headers;
   final Object? unreadable;
@@ -1411,6 +1638,9 @@ final class _FakeExchange implements ServerTransportExchange {
   bool readsBody = false;
   bool aborted = false;
   final Completer<ServerTransportResponse> response = Completer();
+
+  @override
+  String get method => failMethod ? throw StateError('no method') : _method;
 
   @override
   Uri get target {

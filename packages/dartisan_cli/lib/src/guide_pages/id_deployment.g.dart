@@ -1096,7 +1096,10 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   layanan lain. Ia tidak melihat kerja sinkron: handler yang hanya menyentuh
   SQLite atau CPU selesai dalam satu putaran event loop, sehingga request
   kedua tidak pernah in-flight di sampingnya, seberapa pun panjang antrean
-  di depan worker.
+  di depan worker. [Engine native](#engine-http-native-eksperimental)
+  menyerahkan banyak request dalam satu putaran: yang melebihi batas
+  menunggu putaran berikutnya, dan ditolak hanya jika saat itu masih
+  sebanyak itu yang in-flight.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
   request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
   timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan

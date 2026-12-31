@@ -187,8 +187,47 @@ extension _TransportServing on ServerEngine {
     timer.cancel();
   }
 
-  /// [ServerEngine._handle] for a request a transport read.
-  void _handleExchange(ServerTransportExchange exchange) {
+  /// Looks at [exchange], which came at [since], in a later turn.
+  void _hold(ServerTransportExchange exchange, int since) {
+    _held.add((exchange, since));
+    _lookAtHeldSoon();
+  }
+
+  void _lookAtHeldSoon() {
+    if (_held.isNotEmpty && !_looksAtHeld) {
+      _looksAtHeld = true;
+      // Behind whatever has come by now: a reply that ends one of those in
+      // flight may be in it.
+      _zone.run(() => Timer.run(_takeHeld));
+    }
+  }
+
+  /// Everything that began in the last turn and waits for nothing has ended.
+  /// Where as many are in flight all the same, all that are held are refused.
+  /// Else they are taken until it is as many again: whoever is left has these
+  /// to wait for, and the next turn.
+  void _takeHeld() {
+    _looksAtHeld = false;
+    final isFull = _isFull;
+    try {
+      while (_held.isNotEmpty && (isFull || !_isFull)) {
+        final (exchange, since) = _held.removeFirst();
+        try {
+          _handleExchange(exchange, since);
+        } catch (_) {
+          // As for one that fails as a transport hands it over.
+          _abort(exchange);
+          rethrow;
+        }
+      }
+    } finally {
+      _lookAtHeldSoon();
+    }
+  }
+
+  /// [ServerEngine._handle] for a request a transport read; [since] is when it
+  /// came, for one that was held ([_hold]).
+  void _handleExchange(ServerTransportExchange exchange, [int? since]) {
     final arrived = ServeClock.read();
     final Uri target;
     final Headers headers;
@@ -233,10 +272,19 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
+    if (since == null &&
+        !exempt &&
+        (_isFull || _held.isNotEmpty) &&
+        !_isOver &&
+        !_isBehindAt(arrived)) {
+      _hold(exchange, arrived);
+      return;
+    }
+    final heldUs = since == null ? 0 : arrived - since;
     // Nor is a WebSocket handshake while the server stops: see [_mustShed].
     if (_isOver ||
         !exempt &&
-            _overloadedAt(arrived) &&
+            _overloadedAt(arrived, heldUs) &&
             !(_stopping &&
                 isWebSocketHandshake(
                   exchange.method,
@@ -244,7 +292,7 @@ extension _TransportServing on ServerEngine {
                   headers,
                 ) &&
                 _takesLateHandshake())) {
-      _countShed(exchange.method, path);
+      _countShed(exchange.method, path, heldUs: heldUs);
       _answerEarly(
         exchange,
         HttpStatus.serviceUnavailable,

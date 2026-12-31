@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -1160,6 +1161,17 @@ final class ServerEngine {
   bool _stopping = false;
   int _inFlight = 0;
 
+  /// The requests of a [ServerTransport] that came while as many were in
+  /// flight as [ServeOptions.maxInFlight] lets in, each with when it came.
+  ///
+  /// A transport hands over all it has read in one turn of the event loop,
+  /// where `dart:io` takes a turn for each. A handler that waits for nothing
+  /// ends within its turn, but not before the others of its batch have come:
+  /// so these are looked at in the next, in the order they came. Who then
+  /// finds as many in flight is refused.
+  final Queue<(ServerTransportExchange, int)> _held = Queue();
+  bool _looksAtHeld = false;
+
   /// What the drain of [stop] waits on while requests are in flight:
   /// completed when the last of them is released, or by a forced stop.
   Completer<void>? _idle;
@@ -1755,7 +1767,9 @@ final class ServerEngine {
   /// It is asked before anybody knows what was read: that may be half a
   /// request, or one that is never refused. What follows from a refusal is for
   /// [_countShed].
-  bool _overloadedAt(int nowUs) {
+  ///
+  /// [heldUs] is how long a request has waited for a turn ([_held]).
+  bool _overloadedAt(int nowUs, [int heldUs = 0]) {
     if (_isOver) {
       _endOverdue();
       return true;
@@ -1763,16 +1777,27 @@ final class ServerEngine {
     if (_socket?.isLate ?? false) {
       return true;
     }
+    return _isFull || _isBehindAt(nowUs, heldUs);
+  }
+
+  /// Whether as many requests are in flight as [ServeOptions.maxInFlight]
+  /// lets in.
+  bool get _isFull {
     final limit = options.maxInFlight;
-    if (limit != null && _inFlight >= limit) {
-      return true;
-    }
+    return limit != null && _inFlight >= limit;
+  }
+
+  /// Whether a request that has waited for [heldUs] has waited for longer than
+  /// [ServeOptions.maxQueueDelay], or the next one would.
+  bool _isBehindAt(int nowUs, [int heldUs = 0]) {
     final delay = options.maxQueueDelay;
     if (delay == null) {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs(nowUs) > delayUs;
+    return heldUs > delayUs ||
+        _loopOrPoolUs(nowUs) > delayUs ||
+        _lineWaitUs(nowUs) > delayUs;
   }
 
   /// Closes all connections of a stop whose time is over, whose own timer is
@@ -2255,7 +2280,9 @@ final class ServerEngine {
   /// In a stop [ServeOptions.maxQueueDelay] refuses once and for good: see
   /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] does not: it
   /// says how many are served at once, and not that the server is behind.
-  void _countShed(String method, String path) {
+  ///
+  /// [heldUs] is how long the request has waited for a turn ([_held]).
+  void _countShed(String method, String path, {int heldUs = 0}) {
     _shed++;
     _stir();
     final wasLate = _socket?.isLate ?? false;
@@ -2295,8 +2322,12 @@ final class ServerEngine {
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final gate = _gate;
-        final cause =
-            waited > lag && waited > pooled && gate != null && _door!.knowsPace
+        final cause = heldUs > max(lag, max(waited, pooled))
+            ? 'a request has waited ${ms(heldUs)}ms for its turn'
+            : waited > lag &&
+                  waited > pooled &&
+                  gate != null &&
+                  _door!.knowsPace
             ? 'one more request would wait ${ms(waited)}ms for a handler, '
                   'behind ${gate.before} others '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
