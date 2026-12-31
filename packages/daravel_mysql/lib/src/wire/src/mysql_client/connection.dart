@@ -233,6 +233,9 @@ class MySQLConnection {
   final int _autoPreparedStmtCacheCapacity;
   final LinkedHashMap<_StmtKey, PreparedStmt> _autoPreparedStmtCache =
       LinkedHashMap();
+
+  /// Daravel: how often one of them was asked for ([PreparedStmt._used]).
+  int _stmtUses = 0;
   final ListQueue<int> _deferredStmtCloseIds = ListQueue<int>();
   int _autoPreparedCacheHits = 0;
   int _autoPreparedCacheMisses = 0;
@@ -2419,10 +2422,17 @@ class MySQLConnection {
 
     _autoPreparedCacheMisses++;
     final stmt = await _prepareMakingRoom(query, iterable);
-    _autoPreparedStmtCache[key] = stmt;
+    _autoPreparedStmtCache[key] = stmt.._used = ++_stmtUses;
 
     if (_autoPreparedStmtCache.length > _autoPreparedStmtCacheCapacity) {
-      final oldestKey = _autoPreparedStmtCache.keys.first;
+      var oldestKey = key;
+      var used = stmt._used;
+      _autoPreparedStmtCache.forEach((other, kept) {
+        if (kept._used < used) {
+          oldestKey = other;
+          used = kept._used;
+        }
+      });
       final oldestStmt = _autoPreparedStmtCache.remove(oldestKey);
       if (oldestStmt != null) {
         _autoPreparedCacheEvictions++;
@@ -2434,9 +2444,7 @@ class MySQLConnection {
   }
 
   /// Daravel: the auto-prepared statement of [key], which becomes the most
-  /// recently used once the cache is half full: with more room than that
-  /// nothing is about to be dropped, and each statement would be taken out and
-  /// put back. Null as well when it is to be prepared again for its age
+  /// recently used; null as well when it is to be prepared again for its age
   /// ([PreparedStmt._isOld]), as of [at], or now.
   PreparedStmt? _knownStmt(_StmtKey key, {int? at}) {
     final known = _autoPreparedStmtCache[key];
@@ -2449,10 +2457,7 @@ class MySQLConnection {
       return null;
     }
     _autoPreparedCacheHits++;
-    if (_autoPreparedStmtCache.length * 2 >= _autoPreparedStmtCacheCapacity) {
-      _autoPreparedStmtCache.remove(key);
-      _autoPreparedStmtCache[key] = known;
-    }
+    known._used = ++_stmtUses;
     return known;
   }
 
@@ -2828,10 +2833,9 @@ class MySQLConnection {
           _autoPreparedStmtCache.isEmpty) {
         rethrow;
       }
-      final keys = _autoPreparedStmtCache.keys
-          .take((_autoPreparedStmtCache.length + 1) ~/ 2)
-          .toList(growable: false);
-      for (final key in keys) {
+      final kept = _autoPreparedStmtCache.entries.toList(growable: false)
+        ..sort((a, b) => a.value._used.compareTo(b.value._used));
+      for (final MapEntry(:key) in kept.take((kept.length + 1) ~/ 2)) {
         final stmt = _autoPreparedStmtCache.remove(key)!;
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
@@ -3786,6 +3790,10 @@ class PreparedStmt {
   /// [ReadBatch]. What the server says when it prepares a
   /// statement can be different: it does not know the values yet.
   ResultColumns? _columns;
+
+  /// Daravel: the number of its last use among those of all that its
+  /// connection keeps: the lowest is dropped when there is no more room.
+  int _used = 0;
 
   /// Daravel: when it was prepared, by [ReadBatch.now].
   final int _since = ReadBatch.now;

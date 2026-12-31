@@ -418,6 +418,26 @@ void main() {
       expect(small.autoPreparedStatementCacheStats.misses, 6);
     });
 
+    test('also when it was used again long before the cache was full',
+        () async {
+      final small = await _open(autoPreparedStatementCacheCapacity: 6);
+      addTearDown(small.close);
+      Future<void> run(String name) async {
+        final r = await small.execute('select ? as $name', [1]);
+        expect(r.rows.single.colAt(0), '1');
+      }
+
+      for (final name in ['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g']) {
+        await run(name);
+      }
+      expect(small.autoPreparedStatementCacheStats.misses, 7);
+      expect(small.autoPreparedStatementCacheStats.evictions, 1);
+      await run('a');
+      expect(small.autoPreparedStatementCacheStats.misses, 7);
+      await run('b');
+      expect(small.autoPreparedStatementCacheStats.misses, 8);
+    });
+
     test('values and NULLs alternate on one cached statement', () async {
       final values = <Object?>[1, null, 'a', 2.5, true, null, -7, 'ção'];
       for (final v in values) {
