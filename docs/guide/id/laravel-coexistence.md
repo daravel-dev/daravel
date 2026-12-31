@@ -95,8 +95,16 @@ menganggap migrasinya sendiri sudah dijalankan, dan `password_reset_tokens`
 serta `sessions`, yang juga dibuat migrasi itu, tidak ada. Beri aplikasi Laravel
 sebuah migrasi yang membuat keduanya, dengan panggilan `Schema::create` dari
 `0001_01_01_000000_create_users_table` miliknya, sebelum ia me-reset password
-atau menyimpan session di database (default-nya). Lewati `sessions` bila
-`CreateSessionsTable` sudah membuatnya di sini.
+atau menyimpan session di database (default-nya). Biarkan migrasi itu bertanya
+ke `Schema::hasTable` dulu untuk masing-masing tabel, dan biarkan `down()`-nya
+tidak menghapus apa pun: di database kosong migrasi Laravel sendiri sudah
+membuat keduanya, dan `sessions` bisa jadi buatan `CreateSessionsTable`.
+
+**Rollback.** `dartisan migrate:rollback` dan `migrate:reset` melewati migrasi
+milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu
+tetap tercatat. Bila sebuah tabel hilang padahal salah satunya menambahkan kolom
+ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
+menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
 
 ## Perbedaan yang disengaja
 <!-- sha256:4530ace2be11 -->
@@ -198,8 +206,10 @@ queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
 Keduanya juga bisa memakai satu tabel `failed_jobs`: `queue:retry` di sisi mana
-pun mengembalikan job milik sisi lain ke queue-nya. Daravel membiarkan payload-nya
-seperti yang ditulis Laravel. Laravel menulis ulang payload job Daravel dari array
+pun mengembalikan job milik sisi lain ke queue-nya. Daravel mempertahankan payload
+yang ditulis Laravel, kecuali jumlah percobaan dan jendela retry, yang dimulai lagi
+seperti pada `queue:retry` milik Laravel; panjang jendelanya ditambahkan sebagai
+`daravel:retryWindow`. Laravel menulis ulang payload job Daravel dari array
 PHP, sehingga objek kosong di data job (`{"options": {}}`) menjadi list kosong;
 jadi buat `fromJson` menerima keduanya. Daravel hanya mengembalikan job yang
 koneksinya adalah tabel `jobs` di sini; job Laravel di Redis atau SQS diulang
