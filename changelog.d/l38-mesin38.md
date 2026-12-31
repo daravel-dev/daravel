@@ -11,3 +11,4 @@
 
 - `Http`: a gzip answer that was cut short went unnoticed when the connection ended in order, or when the length that was announced was that of the cut body: status 200, a part of the body and no error, also for a download with `sink` or `sinkToFile`, which left half a file. It is a `ConnectionException` that says so now, and the file is removed.
 - `daravel_native`: a connection of a client, such as that of a database driver, or a server that was opened in the moment between a failure of the native core and the turn in which this isolate hears of it was on the core that works again, and was told all the same that its connection was reset, with those of the core that had failed. The failure is told before either is opened now.
+- `Http`: a redirect whose own page was compressed badly (its `Content-Encoding` says `gzip` and the body is none) failed with a `ConnectionException`, though nobody reads that page. It is followed now.

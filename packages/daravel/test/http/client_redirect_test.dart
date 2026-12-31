@@ -105,6 +105,34 @@ void main() {
   String? header(HttpRequest request, String name) =>
       request.headers.value(name);
 
+  test('a redirect is followed whatever its compressed body is, which nobody '
+      'reads', () async {
+    final page = gzip.encode(List<int>.filled(1000, 0x61));
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((r) {
+      final body = switch (r.uri.path) {
+        '/cut' => page.sublist(0, page.length ~/ 2),
+        '/damaged' => [1, 2, 3],
+        _ => page,
+      };
+      r.response
+        ..statusCode = r.uri.path == '/end' ? 200 : 302
+        ..headers.set('location', '/end')
+        ..headers.set('content-encoding', 'gzip')
+        ..add(body)
+        ..close();
+    });
+    await app.run(() async {
+      for (final path in ['whole', 'cut', 'damaged']) {
+        final url = 'http://127.0.0.1:${server.port}/$path';
+        final response = await Http.get(url);
+        expect(response.status, 200, reason: path);
+        expect(response.body, 'a' * 1000, reason: path);
+      }
+    });
+  });
+
   test('a redirect on the same origin takes the headers along, on the same '
       'connection', () async {
     final (base, got) = await redirecting({

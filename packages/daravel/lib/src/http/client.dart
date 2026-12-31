@@ -564,9 +564,10 @@ final class HttpClientFactory {
       final followed = <(Uri, bool)>[];
       while (followRedirects && incoming.isRedirect) {
         redirected?.call();
-        // To its end, so that the connection can be used again.
+        // To its end, so that the connection can be used again. What it says is
+        // of no interest.
         await _readBody(
-          _decoded(incoming),
+          _unzips ? incoming : _decoded(incoming),
           restFor(incoming),
           null,
           request.url,
