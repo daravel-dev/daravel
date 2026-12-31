@@ -35,6 +35,9 @@ final class _Entry {
 
   /// The time under which [MemoryStore._dues] has it, [expiresAt] or before.
   int? dueAt;
+
+  /// Whether [MemoryStore._oldest] has it and it was not used since.
+  bool isOldest = false;
 }
 
 /// Bounded LRU store in this isolate's memory (scope `isolate`).
@@ -85,6 +88,11 @@ final class MemoryStore
   final DateTime Function() _clock;
   final LinkedHashMap<String, _Entry> _entries =
       LinkedHashMap<String, _Entry>();
+
+  /// Keys of the entries to evict next, the first one last. Many are taken at
+  /// a time: the first key of a [LinkedHashMap] is found only past the places
+  /// of all those removed before it, as many as the store has entries.
+  List<String> _oldest = const [];
   final Map<String, ({String owner, int expiresAt})> _locks = {};
 
   @override
@@ -116,6 +124,7 @@ final class MemoryStore
       return null;
     }
     _entries[key] = entry; // most recently used
+    entry.isOldest = false;
     return entry;
   }
 
@@ -142,11 +151,27 @@ final class MemoryStore
     }
     _removeDue();
     while (_entries.length > maxEntries) {
-      final key = _entries.keys.first;
+      final key = _leastRecentlyUsed();
       _entries.remove(key);
       _liveEvictions++;
       onLiveEviction?.call(key);
     }
+  }
+
+  String _leastRecentlyUsed() {
+    while (_oldest.isNotEmpty) {
+      final key = _oldest.removeLast();
+      if (_entries[key]?.isOldest ?? false) {
+        return key;
+      }
+    }
+    final oldest = <String>[];
+    for (final MapEntry(:key, value: entry) in _entries.entries.take(256)) {
+      entry.isOldest = true;
+      oldest.add(key);
+    }
+    _oldest = oldest.reversed.toList();
+    return _oldest.removeLast();
   }
 
   void _addDue(String key, _Entry entry) {
@@ -276,6 +301,7 @@ final class MemoryStore
   @override
   Future<void> flush() async {
     _entries.clear();
+    _oldest = const [];
     _dues = null;
   }
 
