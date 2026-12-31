@@ -158,6 +158,11 @@ final class _JsonPlan {
 
   final Map<String, Cast> casts;
   final Set<String> accessors;
+
+  // The same as lists, which are gone through for every response.
+  late final List<String> _castNames = List.of(casts.keys, growable: false);
+  late final List<Cast> _castValues = List.of(casts.values, growable: false);
+  late final List<String> _accessorNames = List.of(accessors, growable: false);
   final List<String> hidden;
   final List<String> visible;
 
@@ -189,13 +194,14 @@ final class _JsonPlan {
         !_same(definition.visible, visible)) {
       return false;
     }
-    for (final MapEntry(:key, :value) in definition.casts.entries) {
-      if (!identical(casts[key], value)) {
+    // As many as there were, and each of those: no other can be among them.
+    for (var i = 0; i < _castNames.length; i++) {
+      if (!identical(definition.casts[_castNames[i]], _castValues[i])) {
         return false;
       }
     }
-    for (final key in definition.accessors.keys) {
-      if (!accessors.contains(key)) {
+    for (var i = 0; i < _accessorNames.length; i++) {
+      if (!definition.accessors.containsKey(_accessorNames[i])) {
         return false;
       }
     }

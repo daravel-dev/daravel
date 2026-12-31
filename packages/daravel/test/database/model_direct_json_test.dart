@@ -287,6 +287,41 @@ void main() {
       });
     });
 
+    test('is written by the casts and accessors its definition has now', () {
+      final casts = <String, Cast>{'id': Cast.integer, 'n': Cast.integer};
+      late final ModelDefinition<GraphModel> definition;
+      definition = ModelDefinition<GraphModel>(
+        table: 'notes',
+        factory: () => GraphModel(definition),
+        casts: casts,
+        accessors: {'body': (_) => 'x'},
+        guarded: const [],
+      );
+      Object? written() {
+        final model = definition.hydrate({'id': 1, 'n': 7, 'body': 'b'});
+        final json = jsonDecode(utf8.decode(itself(model)!));
+        expect(json, jsonDecode(Response.encodeJson(model.toJson())));
+        return json;
+      }
+
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      casts['n'] = Cast.string;
+      expect(written(), {'id': 1, 'n': '7', 'body': 'x'});
+      // As many as before, under another name.
+      casts
+        ..remove('n')
+        ..['body'] = Cast.string;
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      casts
+        ..remove('body')
+        ..['n'] = Cast.integer;
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      definition.accessors
+        ..clear()
+        ..['n'] = (_) => 'y';
+      expect(written(), {'id': 1, 'n': 'y', 'body': 'b'});
+    });
+
     test('whose accessor loads another relation has what it has then', () {
       Model model() => notes(
         accessors: {
