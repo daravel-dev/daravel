@@ -171,6 +171,25 @@ void main() {
     });
   });
 
+  test('one whose connection is not in the configuration any more stays, and '
+      'the others are retried', () async {
+    await app.run(() async {
+      String own(String uuid) => jsonEncode({
+        'uuid': uuid,
+        'job': 'plain',
+        'data': <String, Object?>{},
+      });
+      await fail(own('d1'), connection: 'renamed');
+      await fail(own('d2'));
+      final result = await manager().retryAllFailed();
+      expect(result.retried, ['d2']);
+      expect(result.skipped.single.uuid, 'd1');
+      expect(result.skipped.single.reason, contains('renamed'));
+      expect(await payloads('jobs'), hasLength(1));
+      expect(await payloads('failed_jobs'), [own('d1')]);
+    });
+  });
+
   test("a job without data runs after Laravel's queue:retry, which writes its "
       '{} as []', () async {
     await app.run(() async {
