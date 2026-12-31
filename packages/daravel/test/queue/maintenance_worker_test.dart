@@ -22,6 +22,9 @@ final class _Shared implements CacheStore {
   bool broken = false;
   int looks = 0;
 
+  /// The next read has its value at once and tells it only after this.
+  Completer<void>? late;
+
   @override
   StateScope get scope => StateScope.cluster;
   @override
@@ -30,7 +33,11 @@ final class _Shared implements CacheStore {
     if (broken) {
       throw const SocketException('the store is gone');
     }
-    return _inner.get(key);
+    final value = await _inner.get(key);
+    final late = this.late;
+    this.late = null;
+    await late?.future;
+    return value;
   }
 
   @override
@@ -212,6 +219,56 @@ void main() {
     worker.stop();
     await run;
   });
+
+  test('an answer that comes late does not bring up what is down', () async {
+    final app = await boot(cacheDriver);
+    final isDown = app.container.make<QueueManager>().isDownForMaintenance!;
+    final late = shared.late = Completer<void>();
+    final answers = <bool>[];
+    final first = isDown().then(answers.add);
+    await until(() => shared.looks == 1, 'the first read');
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    final second = isDown().then(answers.add);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    late.complete();
+    await Future.wait([first, second]);
+    answers.add(await isDown());
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    answers.add(await isDown());
+    expect(answers.last, isTrue);
+    expect(
+      answers.skipWhile((down) => !down),
+      everyElement(isTrue),
+      reason: 'down, then up again: $answers',
+    );
+  });
+
+  test('all who ask at once share one read', () async {
+    final app = await boot(cacheDriver);
+    final isDown = app.container.make<QueueManager>().isDownForMaintenance!;
+    expect(await Future.wait([for (var i = 0; i < 5; i++) isDown()]), [
+      for (var i = 0; i < 5; i++) false,
+    ]);
+    expect(shared.looks, 1);
+  });
+
+  for (final broken in [false, true]) {
+    test(
+      'a store is asked once a second at most while '
+      '${broken ? 'it cannot be read' : 'the application is down'}',
+      () async {
+        final app = await boot(cacheDriver);
+        await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+        shared.broken = broken;
+        final isDown = app.container.make<QueueManager>().isDownForMaintenance!;
+        final watch = Stopwatch()..start();
+        for (var i = 0; i < 50; i++) {
+          expect(await isDown(), isTrue);
+        }
+        expect(shared.looks, inInclusiveRange(1, 1 + watch.elapsed.inSeconds));
+      },
+    );
+  }
 
   test('a store is not asked for each job', () async {
     final app = await boot(cacheDriver);

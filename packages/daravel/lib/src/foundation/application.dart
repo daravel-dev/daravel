@@ -5807,11 +5807,14 @@ final class _GateAbilities implements AbilityChecker {
 /// queue workers before each job, the scheduler before each task.
 ///
 /// The `down` file is looked at every time. A store is asked at most once a
-/// second while the application is up, so a busy worker does not ask it for
-/// each job. One that cannot be read, or does not answer in time, keeps the
-/// state read last, as `PreventRequestsDuringMaintenance` does: an outage
-/// must not send the workers into the migration they were held for. Before
-/// any read has succeeded the application counts as down.
+/// second, whatever it said and also when it said nothing: a busy worker
+/// does not ask it for each job, nor a scheduler that waits five seconds for
+/// it for each task. All who ask during a read get the answer of that one, so
+/// none that began earlier comes after it. A store that cannot be read, or
+/// does not answer in time, keeps the state read last, as
+/// `PreventRequestsDuringMaintenance` does: an outage must not send the
+/// workers into the migration they were held for. Before any read has
+/// succeeded the application counts as down.
 final class _MaintenanceWatch {
   _MaintenanceWatch(this._driver, this._logger);
 
@@ -5825,15 +5828,23 @@ final class _MaintenanceWatch {
   bool? _down;
   final Stopwatch _sinceRead = Stopwatch();
   bool _failing = false;
+  Future<bool>? _reading;
 
   Future<bool> isDown() async {
     final driver = _driver();
     if (driver is FileBasedMaintenanceMode) {
       return driver.file.active;
     }
-    if (_down == false && _sinceRead.elapsed < _interval) {
-      return false;
+    if (_reading case final reading?) {
+      return reading;
     }
+    if (_sinceRead.isRunning && _sinceRead.elapsed < _interval) {
+      return _down ?? true;
+    }
+    return _reading = _read(driver).whenComplete(() => _reading = null);
+  }
+
+  Future<bool> _read(MaintenanceModeDriver driver) async {
     try {
       final down = _down = await driver.active().timeout(_readTimeout);
       if (_failing) {
