@@ -328,6 +328,32 @@ void main() {
     );
   });
 
+  test('a read that never ends is given up, and what it says after that '
+      'counts for nothing', () async {
+    final app = await boot(cacheDriver);
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    Future<void> work() => QueueWorker(manager)
+        .run(
+          const WorkerOptions(
+            sleep: Duration(milliseconds: 20),
+            stopWhenEmpty: true,
+          ),
+        )
+        .timeout(const Duration(seconds: 40));
+    // It has read that the application is up, and does not say so.
+    final late = shared.late = Completer<void>();
+    await work();
+    expect(_Ping.handled, 0, reason: 'nobody knows whether it is down');
+
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    shared.broken = true;
+    late.complete();
+    await pumpEventQueue();
+    await work();
+    expect(_Ping.handled, 0, reason: 'it was up before `down`');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('all who ask at once share one read', () async {
     final app = await boot(cacheDriver);
     final isDown = app.container.make<QueueManager>().isDownForMaintenance!;

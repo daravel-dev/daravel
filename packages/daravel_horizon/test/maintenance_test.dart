@@ -20,8 +20,8 @@ final class _Mark extends Job {
   Map<String, Object?> toJson() => const {};
   @override
   Future<void> handle(JobContext ctx) async {
-    // The jobs of this queue stay until the test has seen its workers.
-    while (ctx.queue == 'scaled' &&
+    // The jobs of these queues stay until the test has seen its workers.
+    while (ctx.queue.startsWith('scaled') &&
         !File(p.join(_base, 'enough')).existsSync()) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
@@ -117,6 +117,43 @@ void main() {
     }
   }
 
+  HorizonMaster masterOf(
+    List<SupervisorPlan> plans, {
+    required void Function(String name, Map<String, Object?> data) onEvent,
+    Future<bool> Function()? isDown,
+  }) {
+    final queues = app.container.make<QueueManager>();
+    final master = HorizonMaster(
+      downApp,
+      HorizonConfig(
+        heartbeat: const Duration(milliseconds: 500),
+        jobsPerProcess: 1,
+        plans: plans,
+      ),
+      defaultConnection: 'main',
+      driver: queues.connection,
+      logger: Logger(minimumLevel: LogLevel.error),
+      coordinator: coordinator.listen(),
+      store: LocalCoordinatorChannel(coordinator),
+      failedJobs: queues.processor.failedJobs,
+      isDownForMaintenance: isDown ?? queues.isDownForMaintenance,
+      onEvent: onEvent,
+    );
+    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
+    return master;
+  }
+
+  SupervisorPlan scaled(String queue, {bool force = false}) => SupervisorPlan(
+    name: SupervisorName(queue),
+    queues: [QueueName(queue)],
+    autoScalingStrategy: AutoScalingStrategy.size,
+    maxProcesses: 3,
+    balanceMaxShift: 3,
+    balanceCooldown: const Duration(milliseconds: 200),
+    sleep: const Duration(milliseconds: 50),
+    force: force,
+  );
+
   test('while the application is down only a supervisor with force works, '
       'and the others go on once it is up', () async {
     await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
@@ -128,52 +165,28 @@ void main() {
       await Queue.push(const _Mark(), queue: 'forced');
     });
     var evaluated = 0;
-    final master = HorizonMaster(
-      downApp,
-      const HorizonConfig(
-        heartbeat: Duration(milliseconds: 500),
-        jobsPerProcess: 1,
-        plans: [
-          SupervisorPlan(
-            name: SupervisorName('held'),
-            queues: [QueueName('held')],
-            balance: BalanceStrategy.off,
-            sleep: Duration(milliseconds: 50),
-          ),
-          SupervisorPlan(
-            name: SupervisorName('scaled'),
-            queues: [QueueName('scaled')],
-            autoScalingStrategy: AutoScalingStrategy.size,
-            maxProcesses: 3,
-            balanceMaxShift: 3,
-            balanceCooldown: Duration(milliseconds: 200),
-            sleep: Duration(milliseconds: 50),
-          ),
-          SupervisorPlan(
-            name: SupervisorName('forced'),
-            queues: [QueueName('forced')],
-            sleep: Duration(milliseconds: 50),
-            force: true,
-          ),
-        ],
-      ),
-      defaultConnection: 'main',
-      driver: (connection) =>
-          app.container.make<QueueManager>().connection(connection),
-      logger: Logger(minimumLevel: LogLevel.error),
-      coordinator: coordinator.listen(),
-      store: LocalCoordinatorChannel(coordinator),
-      failedJobs: app.container.make<QueueManager>().processor.failedJobs,
-      isDownForMaintenance: app.container
-          .make<QueueManager>()
-          .isDownForMaintenance,
+    final master = masterOf(
+      [
+        const SupervisorPlan(
+          name: SupervisorName('held'),
+          queues: [QueueName('held')],
+          balance: BalanceStrategy.off,
+          sleep: Duration(milliseconds: 50),
+        ),
+        scaled('scaled'),
+        const SupervisorPlan(
+          name: SupervisorName('forced'),
+          queues: [QueueName('forced')],
+          sleep: Duration(milliseconds: 50),
+          force: true,
+        ),
+      ],
       onEvent: (name, data) {
         if (name == 'SupervisorLooped' && data['plan'] == 'scaled') {
           evaluated++;
         }
       },
     );
-    addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
     await master.start();
     await until(() => ran('forced'), 'the job of the forced supervisor');
     final before = evaluated;
@@ -188,6 +201,65 @@ void main() {
     await until(() => workers('scaled') > 1, 'more workers after `up`');
     File(p.join(_base, 'enough')).writeAsStringSync('');
     await until(() => ran('scaled'), 'a job of theirs');
+    await master.stop(timeout: const Duration(seconds: 20));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a supervisor with force gets more workers while the application is '
+      'down and the others do not', () async {
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    var isKnown = false;
+    final given = <Object?>[];
+    final master = masterOf(
+      [scaled('scaled'), scaled('scaled-forced', force: true)],
+      onEvent: (name, data) {
+        if (name != 'SupervisorLooped') {
+          return;
+        }
+        isKnown |= data['plan'] == 'scaled' && data['reason'] == 'down';
+        if (data['plan'] == 'scaled-forced') {
+          given.add(data['after']);
+        }
+      },
+    );
+    await master.start();
+    await until(() => isKnown, 'an evaluation that finds it down');
+    await app.run(() async {
+      for (var i = 0; i < 40; i++) {
+        await Queue.push(const _Mark(), queue: 'scaled-forced');
+      }
+    });
+    final before = given.length;
+    // The first of them may have counted the jobs before they were there.
+    await until(() => given.length >= before + 4, 'four evaluations');
+    expect(given.last, 3);
+    File(p.join(_base, 'enough')).writeAsStringSync('');
+    await master.stop(timeout: const Duration(seconds: 20));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a look that fails does not bring it up: no more workers', () async {
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    await app.run(() async {
+      for (var i = 0; i < 40; i++) {
+        await Queue.push(const _Mark(), queue: 'scaled');
+      }
+    });
+    var looks = 0;
+    final given = <Object?>[];
+    final master = masterOf(
+      [scaled('scaled')],
+      isDown: () async =>
+          looks++ == 0 || (throw const SocketException('no store')),
+      onEvent: (name, data) {
+        if (name == 'SupervisorLooped') {
+          given.add(data['after']);
+        }
+      },
+    );
+    await master.start();
+    await until(() => given.length >= 4, 'four evaluations');
+    expect(looks, greaterThan(1));
+    expect(given, everyElement(1));
+    File(p.join(_base, 'enough')).writeAsStringSync('');
     await master.stop(timeout: const Duration(seconds: 20));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
