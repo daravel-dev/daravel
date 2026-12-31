@@ -121,10 +121,13 @@ switch ($step) {
     case 'artisan': // <command and its arguments>: its exit code and output.
         // The options of the command line are read again by some commands.
         $_SERVER['argv'] = array_merge(['artisan'], array_slice($argv, 2));
-        $app->bind(PreventRequestsDuringMaintenance::class, fn () => new class($app) extends PreventRequestsDuringMaintenance
+        $open = fn () => new class($app) extends PreventRequestsDuringMaintenance
         {
             protected $except = ['/free/*'];
-        });
+        };
+        // Up to Laravel 10 the command asks the application's own.
+        $app->bind(PreventRequestsDuringMaintenance::class, $open);
+        $app->bind('App\Http\Middleware\PreventRequestsDuringMaintenance', $open);
         $output = new Symfony\Component\Console\Output\BufferedOutput;
         $code = $kernel->handle(new Symfony\Component\Console\Input\ArgvInput($_SERVER['argv']), $output);
         echo "exit=$code ", preg_replace('/\s+/', ' ', $output->fetch()), "\n";
