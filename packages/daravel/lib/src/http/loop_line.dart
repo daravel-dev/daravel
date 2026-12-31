@@ -50,9 +50,9 @@ enum TurnSize {
 /// something. The time until then says how large the next one may be, so that
 /// a turn lasts as long as its [size] says, or a little longer: longer once, by
 /// those that were begun by then, when what comes takes more than what came
-/// before. They are not begun one by one: a turn costs something, the processor does the
-/// same step for many of them faster than all the steps for each, and what they
-/// ask of a database in one turn is sent together.
+/// before. They are not begun one by one: a turn costs something, the
+/// processor does the same step for many of them faster than all the steps for
+/// each, and what they ask of a database in one turn is sent together.
 @internal
 final class LoopLine<T> {
   /// [begin] begins an item, or refuses it: [isLost] tells whether it does if
