@@ -79,19 +79,30 @@ void main() {
     },
   );
 
-  testThen(
-    'Http.fake() of a test is gone after it',
-    body: () async {
-      Http.fake({'*': Http.response('faked')});
-      Http.preventStrayRequests();
-      expect((await Http.get('http://127.0.0.1:1/')).body, 'faked');
-    },
-    // Nobody listens there.
-    after: () => expectLater(
-      Http.get('http://127.0.0.1:1/'),
-      throwsA(isA<ConnectionException>()),
-    ),
-  );
+  group('a server', () {
+    late HttpServer server;
+    Future<String> asked() async =>
+        (await Http.get('http://127.0.0.1:${server.port}/')).body;
+
+    setUpAll(() async {
+      server = await HttpServer.bind('127.0.0.1', 0);
+      server.listen((request) async {
+        request.response.write('real');
+        await request.response.close();
+      });
+    });
+    tearDownAll(() => server.close(force: true));
+
+    testThen(
+      'Http.fake() of a test is gone after it',
+      body: () async {
+        Http.fake({'*': Http.response('faked')});
+        Http.preventStrayRequests();
+        expect(await asked(), 'faked');
+      },
+      after: () async => expect(await asked(), 'real'),
+    );
+  });
 
   testThen(
     'Http.fake() of a setUpAll stays, without what a test added',
