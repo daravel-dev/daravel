@@ -191,6 +191,27 @@ void main() {
         });
       });
 
+      test('a job whose key is of another type does not keep the others '
+          'from it', () async {
+        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
+        addTearDown(client.close);
+        await app.run(() async {
+          await Queue.push(const _Invoice(1));
+          final id = await queue.push(
+            JobPayload.forJob(const _Plain()),
+            queue: 'default',
+          );
+          await Queue.push(const _Invoice(3));
+          final keys = await client.scan(match: '$prefix*$id').toList();
+          await client.command(['SET', keys.single, 'x']);
+
+          expect(await queue.clear('default'), 3);
+          expect(await goes(1), isTrue);
+          expect(await goes(3), isTrue);
+          expect(await client.command(['EXISTS', keys.single]), 0);
+        });
+      });
+
       test('one of which nobody can say whether a worker has it keeps its '
           'lock', () async {
         final client = RedisClient(RedisConnectionConfig.fromUrl(url!));

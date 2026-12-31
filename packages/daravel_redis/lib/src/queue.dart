@@ -782,10 +782,10 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// longer than [retryAfter] (`ARGV[5]`).
   ///
   /// What it could not find out counts against giving a lock back: a job that
-  /// `XPENDING` does not answer for (an ACL without it, say). Such a lock
-  /// lives until its time is up, a year by default, and its id is skipped
-  /// until then; that is the safe side, since a lock given back too early
-  /// lets the job run twice at once.
+  /// `XPENDING` does not answer for (an ACL without it, say), and one whose
+  /// payload cannot be read. Such a lock lives until its time is up, a year
+  /// by default, and its id is skipped until then; that is the safe side,
+  /// since a lock given back too early lets the job run twice at once.
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
 local held, jobs, answer = {}, {}, {0, 0}
@@ -825,8 +825,8 @@ local gone, bytes = {0, 0, 0}, 0
 for _, job in ipairs(jobs) do
   local id, from, entry = job[1], job[2], job[3]
   if ARGV[4] and not has_worker(id, entry) then
-    local payload = redis.call('HGET', ARGV[1] .. id, 'payload')
-    if payload then
+    local payload = redis.pcall('HGET', ARGV[1] .. id, 'payload')
+    if type(payload) == 'string' then
       bytes = bytes + #payload
       if string.find(payload, '"uniqueOwner"', 1, true) then
         table.insert(answer, payload)
