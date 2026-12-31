@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/cache/cache.dart' show CacheEventSink;
 import 'package:test/test.dart';
 
 /// A value of the `process` cache whose coordinator is in this isolate, as in
@@ -103,6 +104,19 @@ void main() {
     expect(handled(), before);
   });
 
+  test('also when somebody listens to the reads', () async {
+    final heard = _Heard();
+    final listened = CacheRepository.wired(cache.store, events: heard);
+    await listened.put('n', 1);
+    final reading = listened.get<int>('n');
+    // Told before the read has waited for anything.
+    expect(heard.events.whereType<CacheHit>(), hasLength(1));
+    expect(await reading, 1);
+    expect(await listened.get<int>('none'), isNull);
+    expect(heard.events.whereType<CacheMissed>(), hasLength(1));
+    expect([listened.stats.hits, listened.stats.misses], [1, 1]);
+  });
+
   test('a hit and a miss are counted as such', () async {
     await cache.put('n', 1);
     await cache.get<int>('n');
@@ -110,4 +124,21 @@ void main() {
     await cache.remember<int>('n', const Duration(minutes: 1), computed);
     expect([cache.stats.hits, cache.stats.misses], [2, 1]);
   });
+}
+
+/// Listens to every read, and keeps what it hears.
+final class _Heard implements CacheEventSink {
+  final List<CacheEvent> events = [];
+
+  @override
+  int get revision => 1;
+
+  @override
+  bool get hitsListened => true;
+
+  @override
+  bool get missesListened => true;
+
+  @override
+  Future<void> dispatch(CacheEvent event) async => events.add(event);
 }

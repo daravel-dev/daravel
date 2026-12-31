@@ -796,7 +796,7 @@ final class CacheRepository {
   }
 
   Future<T?> _getHeard<T>(String key, T? fallback) async {
-    final value = await store.get(_key(key));
+    final value = _getHere(key) ?? await store.get(_key(key));
     if (_counted(value)) {
       await _dispatchRead(key, value);
     }
