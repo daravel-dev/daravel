@@ -414,7 +414,7 @@ final class HttpKernel {
       final response = timeout == null
           ? chain.run(request)
           : _deadlines.guard(chain, timeout, request, token);
-      if (response is Future<Response>) {
+      if (response is! Response) {
         return timeout == null
             ? _rendered(request, response, observed: true)
             : response;
@@ -935,7 +935,7 @@ final class _Deadlines {
     }
     if (token == null && short) {
       final work = chain.run(request);
-      if (work is! Future<Response>) {
+      if (work is Response) {
         return work;
       }
       return rendered(
