@@ -1328,8 +1328,38 @@ abstract base class Model extends _ModelHooks {
       if (restoring) {
         return false;
       }
-      if (await _insert() case final saved?) {
-        return saved;
+      // Before the event, as Laravel's performInsert() does.
+      _setGeneratedKey();
+      if (modelDefinition.uniqueIds.isNotEmpty) {
+        _setUniqueIds();
+      }
+      if (_unheard) {
+        await null;
+      } else if (!await _fire(ModelEvent.creating)) {
+        return false;
+      }
+      if (_inserting != null) {
+        await _awaitInsert();
+      }
+      if (!exists) {
+        // Waited for here and not in a method of its own, which would be a
+        // future more for every model that is created.
+        final insert = _sendInsert();
+        final Object? id;
+        try {
+          id = await insert.answer;
+        } on Object catch (error, stack) {
+          if (error is! QueryException) {
+            insert.failure = (error, stack);
+          }
+          rethrow;
+        } finally {
+          if (identical(_inserting, insert)) {
+            _inserting = null;
+          }
+          insert.waited?.complete();
+        }
+        return _inserted(insert, id);
       }
       // Another save() made the row: the rest is an update of it.
     }
@@ -1426,7 +1456,7 @@ abstract base class Model extends _ModelHooks {
       if (own != null && !identical(own, running.transaction)) {
         return;
       }
-      await running.done.future;
+      await (running.waited ??= Completer<void>()).future;
       // When it was refused, this one tries for itself. Any other error, such
       // as that of a listener, may stand beside a row that was made.
       if (running.failure case (final error, final stack)?) {
@@ -1435,26 +1465,8 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// The insert of [save]; null when another save of this instance made the
-  /// row since it was called.
-  Future<bool?> _insert() async {
-    // Before the event, as Laravel's performInsert() does.
-    _setGeneratedKey();
-    if (modelDefinition.uniqueIds.isNotEmpty) {
-      _setUniqueIds();
-    }
-    if (_unheard) {
-      await null;
-    } else if (!await _fire(ModelEvent.creating)) {
-      return false;
-    }
-    if (_inserting != null) {
-      await _awaitInsert();
-    }
-    if (exists) {
-      return null;
-    }
-    // No turn from here until the insert is sent.
+  /// Sends the insert of [save], within its own call.
+  _PendingInsert _sendInsert() {
     if (modelDefinition.timestamps) {
       // Each column the model did not set, as Laravel's
       // updateTimestamps() stamps it: one set, even to null, is kept.
@@ -1491,24 +1503,17 @@ abstract base class Model extends _ModelHooks {
             idColumn: modelDefinition.primaryKey,
           )
         : _query().builder.insert(row);
-    final running = _inserting = _PendingInsert(
+    return _inserting = _PendingInsert(
       database.transactionOn(modelDefinition.connection),
+      values,
+      insert,
     );
-    final Object? id;
-    try {
-      id = await insert;
-    } on Object catch (error, stack) {
-      if (error is! QueryException) {
-        running.failure = (error, stack);
-      }
-      rethrow;
-    } finally {
-      if (identical(_inserting, running)) {
-        _inserting = null;
-      }
-      running.done.complete();
-    }
-    if (isCounted && id != null) {
+  }
+
+  /// The rest of a [save] whose [insert] gave [id].
+  FutureOr<bool> _inserted(_PendingInsert insert, Object? id) {
+    final values = insert.values;
+    if (id != null && modelDefinition.keyType == .autoInt) {
       _writableAttributes[modelDefinition.primaryKey] = id;
       values[modelDefinition.primaryKey] = id;
     }
@@ -3175,14 +3180,21 @@ final class _Writes {
 
 /// An insert that a [Model.save] has sent.
 final class _PendingInsert {
-  _PendingInsert(this.transaction);
+  _PendingInsert(this.transaction, this.values, this.answer);
 
   /// The level it is part of ([DatabaseManager.transactionOn]).
   final Object? transaction;
 
-  /// Completed once it has ended, also when it was refused: its error belongs
-  /// to the save that sent it, and would not reach one in another error zone.
-  final Completer<void> done = Completer<void>();
+  /// What the row holds once it is there, but for the key the database makes.
+  final Map<String, Object?> values;
+
+  /// The key the database made, or the rows inserted when it makes none.
+  final Future<Object?> answer;
+
+  /// Made by another save that waits for it, and completed once it has ended,
+  /// also when it was refused: its error belongs to the save that sent it, and
+  /// would not reach one in another error zone.
+  Completer<void>? waited;
 
   /// Its error, unless the database refused it.
   (Object, StackTrace)? failure;

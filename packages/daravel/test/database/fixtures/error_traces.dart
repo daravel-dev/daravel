@@ -7,6 +7,19 @@ import 'package:daravel/daravel.dart';
 import '../support/fake_postgres.dart';
 
 const _query = 'SELECT x FROM missing';
+const _insert = r'INSERT INTO "notes" ("text") VALUES ($1) RETURNING "id"';
+const _update = r'UPDATE "notes" SET "text" = $1 WHERE "notes"."id" = $2';
+
+final class _Note extends Model {
+  static final definition = ModelDefinition<_Note>(
+    table: 'notes',
+    factory: _Note.new,
+    guarded: [],
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<_Note> get modelDefinition => definition;
+}
 
 /// Prints [errorTraces]: also run as a native binary.
 Future<void> main() async {
@@ -17,7 +30,10 @@ Future<void> main() async {
 /// The traces of queries that fail, as the code that ran them gets them.
 Future<Map<String, String>> errorTraces() async {
   final database = FakeTransactions(
-    errors: {_query: () => Reply.error('42P01', 'no such table')},
+    errors: {
+      for (final sql in [_query, _insert, _update])
+        sql: () => Reply.error('42P01', 'no such table'),
+    },
   );
   final server = await FakePostgres.start(
     onBatch: (session, last) => last == ''
@@ -31,12 +47,29 @@ Future<Map<String, String>> errorTraces() async {
     username: 'x',
     password: 'x',
   );
+  final db = DatabaseManager(
+    const DatabaseConfig(
+      defaultConnection: 'pgsql',
+      connections: {'pgsql': ConnectionConfig(driver: 'pgsql', database: 'x')},
+    ),
+    drivers: {'pgsql': (_, _) => driver},
+  );
   try {
     await driver.connect();
+    // Its connection is open from here on, as in an application.
+    await db.executor();
     return {
-      'the PostgreSQL driver': await _itsCaller(driver),
+      'the PostgreSQL driver': await _itsCaller(() => driver.select(_query)),
       'an executor that fails without a trace': await _itsCaller(
-        QueryExceptionExecutor(_Failing(), 'other', null),
+        () => QueryExceptionExecutor(_Failing(), 'other', null).select(_query),
+      ),
+      'a model that is created': await _itsCaller(
+        () => _Note.definition.query(db: db).create({'text': 'a'}),
+      ),
+      'a model that is updated': await _itsCaller(
+        () => _Note.definition.hydrate({'id': 1, 'text': 'a'}, db: db).update({
+          'text': 'b',
+        }),
       ),
     };
   } finally {
@@ -45,17 +78,17 @@ Future<Map<String, String>> errorTraces() async {
   }
 }
 
-Future<String> _itsCaller(QueryExecutor executor) async {
+Future<String> _itsCaller(Future<Object?> Function() query) async {
   try {
-    await _whoRunsTheQuery(executor);
+    await _whoRunsTheQuery(query);
   } on Exception catch (_, stack) {
     return '$stack';
   }
   throw StateError('nothing failed');
 }
 
-Future<void> _whoRunsTheQuery(QueryExecutor executor) async {
-  await executor.select(_query);
+Future<void> _whoRunsTheQuery(Future<Object?> Function() query) async {
+  await query();
 }
 
 final class _Failing implements QueryExecutor {
