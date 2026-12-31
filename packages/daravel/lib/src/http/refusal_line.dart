@@ -18,23 +18,26 @@ import 'serve_clock.dart';
 /// here as before.
 ///
 /// So this has a share of the loop's time, which follows how many are here. It
-/// is all of it at first, and where those that are refused do not come back,
-/// as in a storm of clients that each want one thing, nobody waits: to be told
-/// is all that is left for them, and the sooner the better. While their number
-/// stays the same, however many are told, the share gets smaller. Who there is
-/// no time for waits, and costs nothing meanwhile.
+/// is all of it at first, and again whenever more are here than can have come
+/// back, as in a storm of clients that each want one thing: to be told is all
+/// that is left for them, and the sooner the better. While they may all be the
+/// same ones, however many are told, the share gets smaller. Who there is no
+/// time for waits, and costs nothing meanwhile.
 @internal
 final class RefusalLine {
   /// [present] tells how many requests are here that are not refused: in line,
-  /// or at work. A turn runs in the zone that [zone] gives, and [clock] tells
-  /// the microseconds of a clock that only goes on.
+  /// or at work. And [served] how many have been answered, ever. A turn runs in
+  /// the zone that [zone] gives, and [clock] tells the microseconds of a clock
+  /// that only goes on.
   RefusalLine({
     required this._present,
+    required this._served,
     required this._zone,
     this._clock = ServeClock.read,
   });
 
   final int Function() _present;
+  final int Function() _served;
   final Zone Function() _zone;
   final int Function() _clock;
 
@@ -53,6 +56,9 @@ final class RefusalLine {
   /// How long a turn lasts at most, and how much time can be saved up for one.
   static const int _turnUs = LoopLine.turnUs;
 
+  /// What a refusal costs at least.
+  static const int _leastUs = 25;
+
   final ListQueue<_Refused> _line = ListQueue<_Refused>();
   bool _isPlanned = false;
   bool _isStopping = false;
@@ -63,11 +69,24 @@ final class RefusalLine {
 
   double _share = 1;
 
+  /// How many have been told.
+  int _told = 0;
+
   /// How many were here at the last look, when that was, and how many have been
   /// refused since.
   int _here = 0;
   int _lookedUs = 0;
   int _came = 0;
+
+  /// How many had left by then, ever, and how many of them since the look
+  /// before that.
+  int _gone = 0;
+  int _left = 0;
+
+  /// How many were here when there were fewest, and how many had left in the
+  /// two looks before that, who may have come back since.
+  int _fewest = 0;
+  int _mayBeBack = 0;
 
   /// How many wait to be told.
   int get length => _line.length;
@@ -107,27 +126,40 @@ final class RefusalLine {
 
   /// What the number of those who are here says about the share.
   ///
-  /// Where it grows by a good part of those that were refused, these are
-  /// others, who did not come back: they are to be told faster. Where it
-  /// falls, there is enough time for them. Else each of them makes room for
-  /// itself only.
+  /// Nobody but who has left can come back, and may take a moment for it. So
+  /// while no more are here than when there were fewest, with those who had
+  /// left shortly before that, all of them may be the same ones: each that is
+  /// told makes room for itself only. Where there are more, others have come,
+  /// and will make this line ever longer unless they are told as fast as can
+  /// be. Where the number falls, there is enough time for them.
   void _look(int nowUs) {
     final passedUs = nowUs - _lookedUs;
     if (passedUs < _lookUs) {
       return;
     }
     final here = _present() + _line.length;
-    final grown = here - _here;
-    if (passedUs > 4 * _lookUs) {
-      _share = 1; // Nobody was refused for a while.
-    } else if (grown > _came / 4) {
-      _share = math.min(1, _share * 2);
-    } else if (_line.isEmpty || grown >= -_came / 20) {
-      _share = math.max(least, _share * .9);
+    final gone = _served() + _told;
+    var left = gone - _gone;
+    var mayBeBack = _left + left;
+    final wasQuiet = passedUs > 4 * _lookUs; // Nobody was refused for a while.
+    if (wasQuiet) {
+      left = mayBeBack = 0;
+    }
+    final isMore = wasQuiet || here > _fewest + _mayBeBack;
+    if (isMore) {
+      _share = 1;
+    } else if (_line.isEmpty || here - _here >= -_came / 20) {
+      _share = math.max(least, _share * .8);
+    }
+    if (isMore || here <= _fewest) {
+      _fewest = here;
+      _mayBeBack = mayBeBack;
     }
     _here = here;
     _came = 0;
     _lookedUs = nowUs;
+    _gone = gone;
+    _left = left;
   }
 
   bool _hasTime(int nowUs) {
@@ -141,15 +173,18 @@ final class RefusalLine {
 
   /// Tells one, and gives the time after it.
   ///
-  /// It counts twice: to read the request, and what the system does for both,
-  /// takes about as long again. But for no longer than a turn, as then
-  /// something else held up the worker.
+  /// That is only a part of what a refusal costs: its request was read, often
+  /// on a connection of its own, and the system works for all of it. So the
+  /// time it takes counts three times. And for [_leastUs] at least, as next to
+  /// nothing is seen here of an engine that does all of that itself. But for no
+  /// longer than a turn, as then something else held up the worker.
   int _tell(void Function() tell, int nowUs) {
+    _told++;
     tell();
     final toldUs = _clock();
     _allowedUs = math.max(
       -_turnUs.toDouble(),
-      _allowedUs - 2 * (toldUs - nowUs),
+      _allowedUs - math.max(_leastUs, 3 * (toldUs - nowUs)),
     );
     return toldUs;
   }

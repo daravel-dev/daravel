@@ -1164,6 +1164,9 @@ final class ServerEngine {
   bool _stopping = false;
   int _inFlight = 0;
 
+  /// How many have been, and are not any more.
+  int _served = 0;
+
   /// The requests that wait for the event loop.
   ///
   /// Those of a [ServerTransport] that are more than a handful of a batch, or
@@ -1187,6 +1190,7 @@ final class ServerEngine {
   /// Those that are refused and have not been told, for want of time.
   late final RefusalLine _refused = RefusalLine(
     present: () => _inFlight + _line.length,
+    served: () => _served,
     zone: () => _zone,
   );
 

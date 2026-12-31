@@ -23,31 +23,31 @@ void main() {
 
     test('waits once telling the others has taken what there was for it, in '
         'the order they came', () {
-      // Each costs twice the 100 µs it takes to tell, and 100 have gone by.
-      worker.refuse(60);
-      expect(worker.told, _range(0, 50));
+      // Each counts three times the 100 µs it takes, and 100 have gone by.
+      worker.refuse(35);
+      expect(worker.told, _range(0, 25));
       expect(worker.line.length, 10);
       worker.now += 100 * _ms;
       worker.refuse(1);
       expect(worker.line.length, 11);
       worker.turn();
-      expect(worker.told, _range(0, 61));
+      expect(worker.told, _range(0, 36));
       expect(worker.line.length, 0);
       expect(worker.turns, isEmpty);
     });
 
     test('is told in turns of the event loop of their own, as there is time '
         'for it again', () {
-      worker.refuse(85);
-      expect(worker.told, hasLength(50));
+      worker.refuse(43);
+      expect(worker.told, hasLength(25));
       final told = <int>[];
       while (worker.turns.isNotEmpty) {
         expect(worker.turns, hasLength(1));
         worker.turn();
         told.add(worker.told.length);
       }
-      // A millisecond is enough for ten.
-      expect(told, [60, 70, 80, 85]);
+      // A millisecond is enough for five.
+      expect(told, [30, 35, 40, 43]);
     });
 
     test('finds no more than 5 ms saved up', () {
@@ -55,7 +55,16 @@ void main() {
         ..refuse(1)
         ..now += 10000 * _ms
         ..refuse(60);
-      expect(worker.told, hasLength(1 + 50));
+      expect(worker.told, hasLength(1 + 25));
+    });
+
+    test('counts for 25 µs at least, whatever is seen here of what it '
+        'costs', () {
+      worker
+        ..cost = 2
+        ..refuse(300);
+      // Of which 2 have gone by.
+      expect(worker.told, hasLength((5 * _ms / 23).ceil()));
     });
 
     test('does not pay for what held up the worker while another was '
@@ -87,11 +96,11 @@ void main() {
           inTime = worker.told.length;
         }
       }
-      // A sixth of the time, half of it for telling them.
-      expect(inTime, inInclusiveRange(1250, 1330));
+      // A sixth of the time, a third of it for telling them.
+      expect(inTime, inInclusiveRange(830, 900));
       expect(
         worker.now - since,
-        inInclusiveRange(1500 * _ms, 1500 * _ms + 1800 * 6 * _ms ~/ 50),
+        inInclusiveRange(1500 * _ms, 1500 * _ms + 2200 * 6 * _ms ~/ 50),
       );
     });
   });
@@ -102,12 +111,12 @@ void main() {
 
     test('is all of it at first', () => expect(worker.line.share, 1));
 
-    test('is a tenth less every 100 ms while as many are here as before, '
+    test('is a fifth less every 100 ms while as many are here as before, '
         'down to a sixth', () {
       worker.look(refused: 100);
-      expect(worker.line.share, closeTo(.9, 1e-9));
+      expect(worker.line.share, closeTo(.8, 1e-9));
       worker.look(refused: 100);
-      expect(worker.line.share, closeTo(.81, 1e-9));
+      expect(worker.line.share, closeTo(.64, 1e-9));
       worker.fall();
       expect(worker.line.share, 1 / 6);
     });
@@ -121,21 +130,46 @@ void main() {
       worker
         ..now += 1
         ..refuse(1);
-      expect(worker.line.share, closeTo(.9, 1e-9));
+      expect(worker.line.share, closeTo(.8, 1e-9));
     });
 
-    test('is doubled when the number grows by more than a quarter of those '
-        'that were refused meanwhile', () {
+    test('is all of it when more are here than can have come back: than there '
+        'were, and those who had left in the 200 ms before that', () {
       worker
         ..fall()
-        ..look(refused: 100, grown: 25);
+        ..look(refused: 100, served: 30)
+        ..look(refused: 100, served: 5)
+        // 100 were told each time, too.
+        ..look(refused: 100, grown: 235);
       expect(worker.line.share, 1 / 6);
-      worker.look(refused: 100, grown: 26);
-      expect(worker.line.share, 1 / 3);
-      worker.look(refused: 100, grown: 100);
-      expect(worker.line.share, 2 / 3);
-      worker.look(refused: 100, grown: 100);
+      worker.look(refused: 100, grown: 1);
       expect(worker.line.share, 1);
+    });
+
+    test('is so again only with as many more', () {
+      worker
+        ..fall()
+        ..look(refused: 100, grown: 201);
+      expect(worker.line.share, 1);
+      worker
+        ..fall()
+        ..look(refused: 100, grown: 200);
+      expect(worker.line.share, 1 / 6);
+      worker.look(refused: 100, grown: 1);
+      expect(worker.line.share, 1);
+    });
+
+    test('is not while they come and go together, as clients do that wait for '
+        'a moment before they come again', () {
+      worker
+        ..look(refused: 150, grown: 1000)
+        ..fall();
+      for (var n = 0; n < 10; n++) {
+        worker
+          ..look(refused: 150, served: 20, grown: -170)
+          ..look(refused: 70, grown: 170);
+        expect(worker.line.share, 1 / 6);
+      }
     });
 
     test('stays as it is while the number falls by more than a twentieth of '
@@ -144,19 +178,19 @@ void main() {
         ..fall()
         ..hold(10)
         ..look(refused: 100, grown: 1000);
-      expect(worker.line.share, 1 / 3);
+      expect(worker.line.share, 1);
       worker.look(refused: 100, grown: -6);
-      expect(worker.line.share, 1 / 3);
+      expect(worker.line.share, 1);
       worker.look(refused: 100, grown: -5);
-      expect(worker.line.share, closeTo(.3, 1e-9));
+      expect(worker.line.share, closeTo(.8, 1e-9));
     });
 
     test('is less while the number falls and nobody waits', () {
       worker
         ..fall()
-        ..look(refused: 100, grown: 100)
+        ..look(refused: 100, grown: 1000)
         ..look(refused: 100, grown: -50);
-      expect(worker.line.share, closeTo(.3, 1e-9));
+      expect(worker.line.share, closeTo(.8, 1e-9));
     });
 
     test('is all of it again when nobody was refused for a while', () {
@@ -176,10 +210,10 @@ void main() {
         'is looked at in their turns too', () {
       worker
         ..fall()
-        ..hold(30)
+        ..hold(201)
         ..now += 100 * _ms
         ..turn();
-      expect(worker.line.share, 1 / 3);
+      expect(worker.line.share, 1);
     });
   });
 
@@ -208,6 +242,7 @@ void main() {
 
     test('all that are left can be told at once', () {
       worker.refuse(70);
+      expect(worker.told, hasLength(25));
       worker.line
         ..stop()
         ..tellAll();
@@ -219,7 +254,7 @@ void main() {
   });
 
   test('one that cannot be told keeps nobody else waiting', () {
-    worker.refuse(50);
+    worker.refuse(25);
     worker.line.add(() => throw StateError('gone'));
     worker
       ..refuse(5)
@@ -227,7 +262,7 @@ void main() {
     worker.turn();
     expect(worker.errors, [isStateError]);
     worker.turn();
-    expect(worker.told, _range(0, 55));
+    expect(worker.told, _range(0, 30));
   });
 }
 
@@ -241,8 +276,9 @@ final class _Worker {
   /// How long it takes to tell one.
   int cost = 100;
 
-  /// How many are here that are not refused.
+  /// How many are here that are not refused, and how many were answered.
   int _present = 0;
+  int _served = 0;
 
   /// The numbers of those that were told, and the turns asked for.
   final List<int> told = [];
@@ -256,6 +292,7 @@ final class _Worker {
 
   late final RefusalLine line = RefusalLine(
     present: () => _present,
+    served: () => _served,
     zone: () => _zone,
     clock: () => now,
   );
@@ -287,8 +324,10 @@ final class _Worker {
   }
 
   /// Looks at how many are here 100 ms after the last time: [refused] more
-  /// have been, which takes no time, and [grown] more are here.
-  void look({required int refused, int grown = 0}) {
+  /// have been, which takes no time, and [grown] more are here. [served] were
+  /// answered.
+  void look({required int refused, int grown = 0, int served = 0}) {
+    _served += served;
     final before = cost;
     cost = 0;
     refuse(refused - 1);
