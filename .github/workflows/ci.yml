@@ -240,8 +240,9 @@ jobs:
             # says nothing about the tests: once more, and only then.
             for _ in 1 2; do
               # shellcheck disable=SC2086 # one argument per file
-              # (`shell: bash` sets pipefail.)
-              if (cd "$1" && dart test --reporter=expanded $files) | tee "$RUNNER_TEMP/test.log"; then return 0; fi
+              # (`shell: bash` sets pipefail.) What Dart says of such an end
+              # goes to the error output.
+              if (cd "$1" && dart test --reporter=expanded $files) 2>&1 | tee "$RUNNER_TEMP/test.log"; then return 0; fi
               grep -q 'dart::bin::Directory::List' "$RUNNER_TEMP/test.log" || break
               echo "::warning title=$1::dart-lang/sdk#65361 ended the test process"
             done
