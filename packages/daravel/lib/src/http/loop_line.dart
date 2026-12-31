@@ -152,14 +152,7 @@ final class LoopLine<T> {
   /// is full of have had a turn, and wait for something. Of the ones that came
   /// with them that is not known yet.
   bool holds(int atWork, int nowUs) {
-    if (!_isTurn) {
-      _isTurn = true;
-      _cameUs = nowUs;
-      _before = atWork;
-      _wasFull = _isFull();
-      _forget(nowUs);
-      Zone.root.scheduleMicrotask(_endTurn);
-    }
+    arrives(atWork, nowUs);
     if (_wasFull) {
       return false;
     }
@@ -174,6 +167,20 @@ final class LoopLine<T> {
       _plan(); // To see how long they take, also if nobody is held.
     }
     return isHeld;
+  }
+
+  /// Somebody comes at [nowUs], while [atWork] are at work. That is for those
+  /// whom nobody asks whether they wait ([holds]): what follows in this turn
+  /// has come with them, and it is not full by them.
+  void arrives(int atWork, int nowUs) {
+    if (!_isTurn) {
+      _isTurn = true;
+      _cameUs = nowUs;
+      _before = atWork;
+      _wasFull = _isFull();
+      _forget(nowUs);
+      Zone.root.scheduleMicrotask(_endTurn);
+    }
   }
 
   /// Puts [item] in line: [holds] has told to, or it comes while the event

@@ -3676,9 +3676,9 @@ final class ServerEngine {
   /// do, or it lay behind some that took longer than [_behindUs], by the tick
   /// of the lag timer that has not run since ([_lagExpectedUs]).
   ///
-  /// So a request costs nothing more while the loop is on time. Without
-  /// [ServeOptions.maxQueueDelay] nobody looks at that, and each is begun as it
-  /// comes.
+  /// So a request costs nothing more while the loop is on time. That timer runs
+  /// with [ServeOptions.maxQueueDelay], or where the number of handlers follows
+  /// the pool ([HandlerConcurrency.auto]); without it each is begun as it comes.
   bool _isBehindLoop(int nowUs) =>
       _lagTimer != null &&
       !_isOver &&

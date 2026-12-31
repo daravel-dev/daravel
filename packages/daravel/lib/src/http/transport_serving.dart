@@ -114,7 +114,7 @@ extension _TransportServing on ServerEngine {
               await closing;
               // The transport knows of the responses only: the work after
               // them (terminate(), deferred work) is in flight here too.
-              if (!_forced && _inFlight > 0) {
+              if (!_forced && (_inFlight > 0 || _line.isNotEmpty)) {
                 await (_idle ??= Completer<void>()).future;
               }
             }),
@@ -281,8 +281,9 @@ extension _TransportServing on ServerEngine {
         _doctorAskedOf(exchange, path, headers);
     // It lay behind whatever the event loop is late for.
     final waitedUs = _currentLagUs(arrived);
-    if (!exempt &&
-        _line.holds(_inFlight, arrived) &&
+    if (exempt) {
+      _line.arrives(_inFlight, arrived);
+    } else if (_line.holds(_inFlight, arrived) &&
         !_isOver &&
         !_isBehindAt(arrived, waitedUs) &&
         !_isLateUpgrade(exchange, headers)) {

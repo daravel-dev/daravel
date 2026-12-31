@@ -813,6 +813,9 @@ void main() {
 
     test('HTTP_MAX_IN_FLIGHT: who comes in a later turn is refused at once '
         'while those are in flight', () async {
+      // There is time to tell all of them, however slow this machine is.
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
       final (engine, fake) = await serve(options: limited(maxInFlight: 2));
       release = Completer<void>();
       final slow = [
@@ -851,6 +854,19 @@ void main() {
         for (final response in await Future.wait(answers)) response.status,
       ], List.filled(10, 200));
       expect(turns, [for (var n = 0; n < 10; n++) '$n']);
+    });
+
+    test('HTTP_MAX_IN_FLIGHT: who follows a health probe in the same turn is '
+        'not refused for that', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      final answers = [
+        for (final path in ['/up', '/turn', '/up/ready', '/turn'])
+          fake.send(_FakeExchange('GET', path)),
+      ];
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(4, 200));
+      expect(engine.shedRequests, 0);
     });
 
     test('HTTP_MAX_IN_FLIGHT: the health probes are answered before those '
@@ -1196,7 +1212,14 @@ void main() {
 
     test('a stop is over once the last that waited for a turn is '
         'refused', () async {
-      final (engine, fake) = await serve(options: limited(maxInFlight: 2));
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      final (engine, fake) = await serve(
+        options: limited(
+          maxInFlight: 2,
+          maxQueueDelay: const Duration(milliseconds: 100),
+        ),
+      );
       release = Completer<void>();
       final slow = fake.send(_FakeExchange('GET', '/slow'));
       final stopping = engine.stop();
@@ -1209,15 +1232,39 @@ void main() {
       release.complete();
       final watch = Stopwatch()..start();
       final next = fake.send(_FakeExchange('GET', '/turn'));
-      final refused = fake.send(
-        _FakeExchange('GET', '/turn', headers: {'x-long': 'x' * 100000}),
-      );
+      final refused = fake.send(_FakeExchange('GET', '/turn'));
+      // That comes after ten seconds.
+      ServeClock.heldAt = ServeClock.heldAt! + 10000000;
       expect((await slow).status, 200);
       expect((await next).status, 200);
-      expect((await refused).status, 431);
+      expect((await refused).status, 503);
+      expect(engine.inFlight, 0);
       await stopping;
       expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
-      expect(warnings(), [contains('431')]);
+      expect(warnings(), [
+        contains('a request has waited 10000ms for the event loop'),
+      ]);
+    });
+
+    test('a stop waits for those in line, also of a transport that has closed '
+        'before they are answered', () async {
+      final (engine, fake) = await serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          maxInFlight: 1,
+          drainGrace: Duration.zero,
+        ),
+      );
+      final came = [for (var n = 0; n < 5; n++) _FakeExchange('GET', '/turn')];
+      final answers = [for (final exchange in came) fake.send(exchange)];
+      await engine.stop();
+      expect(came.where((one) => !one.response.isCompleted), isEmpty);
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(5, 200));
     });
 
     test('a stop with force refuses those that wait for a turn', () async {
