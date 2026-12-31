@@ -225,9 +225,7 @@ final class SqliteSelect {
           continue;
         }
         // The text first: only then its length is that of UTF-8.
-        final text = kind == CellKind.text
-            ? _columnText(statement, i)
-            : nullptr;
+        final text = kind == CellKind.text ? _columnText(statement, i) : 0;
         final length = kind == CellKind.text || kind == CellKind.bytes
             ? _columnBytes(statement, i)
             : 8;
@@ -339,15 +337,15 @@ final class SqliteSelect {
     };
   }
 
-  /// Copies the [length] bytes at [from] behind the first [at] of [to];
+  /// Copies the [length] bytes at the address [from] behind the first [at] of [to];
   /// whether they are all ASCII.
-  static bool _copyAscii(Pointer<Uint8> from, int length, ByteData to, int at) {
+  static bool _copyAscii(int from, int length, ByteData to, int at) {
     var seen = 0;
     var i = 0;
     if (_loadsAnywhere && length >= 8) {
       // The last eight bytes overlap those before them, unless they fit.
       for (final last = length - 8; ; i = min(i + 8, last)) {
-        final word = (from + i).cast<Uint64>().value;
+        final word = Pointer<Uint64>.fromAddress(from + i).value;
         seen |= word;
         to.setUint64(at + i, word, Endian.host);
         if (i == last) {
@@ -356,7 +354,7 @@ final class SqliteSelect {
       }
     }
     for (; i < length; i++) {
-      final byte = from[i];
+      final byte = Pointer<Uint8>.fromAddress(from + i).value;
       seen |= byte;
       to.setUint8(at + i, byte);
     }
@@ -385,8 +383,8 @@ final class SqliteSelect {
       Native.addressOf<NativeFunction<Int64 Function(Pointer<Void>, Int)>>(
         _columnInt64,
       );
-      Native.addressOf<NativeFunction<_TextOfColumn>>(_columnText);
-      Native.addressOf<NativeFunction<_TextOfColumn>>(_columnName);
+      Native.addressOf<NativeFunction<_AddressOfColumn>>(_columnText);
+      Native.addressOf<NativeFunction<_NameOfColumn>>(_columnName);
       return true;
     } on ArgumentError {
       return false;
@@ -401,7 +399,8 @@ final class SqliteSelect {
 const _library = 'package:sqlite3/src/ffi/libsqlite3.g.dart';
 
 typedef _OfColumn = Int Function(Pointer<Void>, Int);
-typedef _TextOfColumn = Pointer<Uint8> Function(Pointer<Void>, Int);
+typedef _AddressOfColumn = IntPtr Function(Pointer<Void>, Int);
+typedef _NameOfColumn = Pointer<Uint8> Function(Pointer<Void>, Int);
 
 @Native<_OfColumn>(
   symbol: 'sqlite3_column_type',
@@ -424,14 +423,15 @@ external int _columnBytes(Pointer<Void> statement, int column);
 )
 external int _columnInt64(Pointer<Void> statement, int column);
 
-@Native<_TextOfColumn>(
+// The address as a number: as a pointer it is an object for each text.
+@Native<_AddressOfColumn>(
   symbol: 'sqlite3_column_text',
   assetId: _library,
   isLeaf: true,
 )
-external Pointer<Uint8> _columnText(Pointer<Void> statement, int column);
+external int _columnText(Pointer<Void> statement, int column);
 
-@Native<_TextOfColumn>(
+@Native<_NameOfColumn>(
   symbol: 'sqlite3_column_name',
   assetId: _library,
   isLeaf: true,
