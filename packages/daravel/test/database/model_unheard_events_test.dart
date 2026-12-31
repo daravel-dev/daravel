@@ -104,6 +104,8 @@ final class _Power extends ModelObserver<Loud> {
   @override
   FutureOr<bool?> creating(Loud model) => _at('creating');
   @override
+  FutureOr<bool?> created(Loud model) => _at('created');
+  @override
   FutureOr<bool?> updating(Loud model) => _at('updating');
   @override
   FutureOr<bool?> deleting(Loud model) => _at('deleting');
@@ -390,6 +392,78 @@ void main() {
         expect((await row())!['deleted_at'], isNull, reason: reason);
       }
     });
+  });
+
+  test('after an insert whose listener threw, the next save writes all of the '
+      'row again, the key that the database made too', () async {
+    final model = Loud.definition.query(db: db).make({'text': 'a'});
+    Loud.ears
+      ..clear()
+      ..add(
+        _Power('created', () {
+          model.syncOriginal();
+          throw StateError('refused');
+        }),
+      );
+    await expectLater(model.save(), throwsStateError);
+    Loud.ears.clear();
+    await model.save();
+    expect(model.getChanges().keys, unorderedEquals(model.attributes.keys));
+    expect(model.getChanges()['id'], model.key);
+    await model.save();
+    expect(model.isDirty(), isFalse);
+  });
+
+  test('what is set at any moment of an update is saved by it or is still to '
+      'be saved', () async {
+    var later = 0;
+    for (var turns = 0; turns < 12; turns++) {
+      for (final made in <Model>[
+        Loud.definition.query(db: db).make({'text': 'a'}),
+        Quiet.definition.query(db: db).make({'text': 'a'}),
+      ]) {
+        await made.save();
+        made.setAttr('text', 'b');
+        final saving = made.save();
+        for (var turn = 0; turn < turns; turn++) {
+          await null;
+        }
+        made.setAttr('text', 'c');
+        await saving;
+        final reason = '${made.runtimeType} after $turns turns';
+        Future<Object?> text() async =>
+            (await db.table('notes').where('id', made.key).first())!['text'];
+        final saved = await text();
+        expect(made.original['text'], saved, reason: reason);
+        expect(made.isDirty('text'), saved != 'c', reason: reason);
+        if (saved == 'b') {
+          later++;
+        }
+        await made.save();
+        expect(await text(), 'c', reason: reason);
+      }
+    }
+    expect(later, greaterThan(2), reason: 'set while the statement ran');
+  });
+
+  test('a value that equals the one of the row but is not the same is no '
+      'part of the original after a save', () async {
+    for (final definition in <ModelDefinition<Model>>[
+      Loud.definition,
+      Quiet.definition,
+    ]) {
+      final made = await definition.query(db: db).create({'text': 'a'});
+      final read = (await definition.query(db: db).find(made.key!))!;
+      final reason = '${read.runtimeType}';
+      read
+        ..setAttr('id', '${made.key}')
+        ..setAttr('text', 'b');
+      await read.save();
+      expect(read.getChanges().keys, isNot(contains('id')), reason: reason);
+      expect(read.original['id'], made.key, reason: reason);
+      expect(read.attributes['id'], '${made.key}', reason: reason);
+      expect(read.original['text'], 'b', reason: reason);
+    }
   });
 
   test('a value set while the write runs waits for the next save', () async {

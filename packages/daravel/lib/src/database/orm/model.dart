@@ -891,21 +891,43 @@ abstract base class Model extends _ModelHooks {
 
   /// What a save has to write: the attributes that differ from the row, or
   /// that it may not hold ([_unsure]), with a copy of each list and map.
-  Map<String, Object?> _changesToRow() {
+  Map<String, Object?> _changesToRow() => _changesAndRow().$1;
+
+  /// [_changesToRow], and the attributes when the row will be they with the
+  /// changes written, each value the very same; else null. The map is lent
+  /// then: what is set while the save runs goes to another.
+  (Map<String, Object?>, Map<String, Object?>?) _changesAndRow() {
     final row = _row;
     if (_unsure.isEmpty && identical(_attributes, row)) {
-      return const {};
+      return (const {}, null);
     }
     final definition = modelDefinition;
     final unsure = _unsure;
     final changes = <String, Object?>{};
+    var known = 0;
+    var isWhole = true;
     // Not by its entries, each of which would be an object.
     _attributes.forEach((key, value) {
-      if (unsure.contains(key) || _differs(definition, key, row)) {
-        changes[key] = _copied(value);
+      final before = row[key];
+      final isKnown = before != null || row.containsKey(key);
+      if (isKnown) {
+        known++;
+      }
+      final isSame = isKnown && identical(value, before);
+      if (unsure.contains(key) || (!isSame && _differs(definition, key, row))) {
+        final copy = changes[key] = _copied(value);
+        if (!identical(copy, value)) {
+          isWhole = false;
+        }
+      } else if (!isSame) {
+        isWhole = false;
       }
     });
-    return changes;
+    if (!isWhole || known != row.length) {
+      return (changes, null);
+    }
+    _attributesShared = true;
+    return (changes, _attributes);
   }
 
   /// [copies] of attributes for a statement: with the list or map the
@@ -1153,6 +1175,9 @@ abstract base class Model extends _ModelHooks {
   /// a change.)
   void _takeAsOriginal(Map<String, Object?> row) {
     _original = row;
+    if (identical(row, _attributes)) {
+      return;
+    }
     // Not by its entries, each of which would be an object.
     row.forEach((key, value) {
       if (_isMutable(value) && _isTwin(_attributes[key], value)) {
@@ -1400,7 +1425,7 @@ abstract base class Model extends _ModelHooks {
             !identical(Zone.current[_untouched], this)) {
           setAttr(modelDefinition.updatedAt, _now());
         }
-        final changes = _changesToRow();
+        final (changes, row) = _changesAndRow();
         final written = _forDriver(changes);
         var key = keyForSaveQuery;
         var affected = await _updateRow(key, written);
@@ -1418,7 +1443,11 @@ abstract base class Model extends _ModelHooks {
           _keysWritten = {..._keysWritten, key, newKey};
         }
         _changes = changes;
-        return _afterWrite(changes, ModelEvent.updated);
+        return _afterWrite(
+          changes,
+          ModelEvent.updated,
+          isWhole: identical(row, _attributes),
+        );
       }
     }
     // Nothing dirty: nothing written, and the changes stay those of the
@@ -1511,15 +1540,24 @@ abstract base class Model extends _ModelHooks {
         'not generated: set it before saving.',
       );
     }
-    final values = _withoutGenerated(_attributes);
     // Text, numbers and dates only, as in nearly every row.
     var isPlain = true;
-    values.forEach((key, value) {
+    _attributes.forEach((_, value) {
       if (_isMutable(value)) {
         isPlain = false;
-        values[key] = _copied(value);
       }
     });
+    final Map<String, Object?> values;
+    if (isPlain && modelDefinition.generated.isEmpty) {
+      // Lent: what is set while the insert runs goes to another map.
+      values = _attributes;
+      _attributesShared = true;
+    } else {
+      values = _withoutGenerated(_attributes);
+      if (!isPlain) {
+        values.updateAll((_, value) => _copied(value));
+      }
+    }
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     final isCounted = modelDefinition.keyType == .autoInt;
     final answer = isCounted
@@ -1534,10 +1572,17 @@ abstract base class Model extends _ModelHooks {
 
   /// The rest of a [save] whose [insert] gave [id].
   FutureOr<bool> _inserted(_PendingInsert insert, Object? id) {
-    final values = insert.values;
+    var values = insert.values;
+    // Lent by [_sendInsert], and nothing was set since.
+    final isWhole =
+        identical(values, _attributes) &&
+        _row.keys.every(_attributes.containsKey);
     if (id != null && modelDefinition.keyType == .autoInt) {
       _writableAttributes[modelDefinition.primaryKey] = id;
-      values[modelDefinition.primaryKey] = id;
+      // Left out where nobody asks for it: a larger map.
+      if (!isWhole || _writing > 0 || _unsure.isNotEmpty) {
+        values = {...values, modelDefinition.primaryKey: id};
+      }
     }
     exists = true;
     _wasRead = false;
@@ -1547,15 +1592,26 @@ abstract base class Model extends _ModelHooks {
     // The changes stay as they were, as Laravel's insert leaves them (none
     // for a new model): getChanges() reports updates; wasRecentlyCreated
     // tells an insert.
-    return _afterWrite(values, ModelEvent.created);
+    return _afterWrite(values, ModelEvent.created, isWhole: isWhole);
   }
 
   /// The rest of a save that wrote [written]: [event], then [_finishSave]; at
-  /// once when nobody hears of it.
-  FutureOr<bool> _afterWrite(Map<String, Object?> written, ModelEvent event) {
+  /// once when nobody hears of it. With [isWhole] the attributes are the row
+  /// now, each value the very same, and stay it as those of a row read do,
+  /// until the next write to them.
+  FutureOr<bool> _afterWrite(
+    Map<String, Object?> written,
+    ModelEvent event, {
+    required bool isWhole,
+  }) {
     // Not null in a save inside an observer of another.
     final before = _written;
-    _written = _row.isEmpty ? written : {..._row, ...written};
+    if (isWhole) {
+      _written = _attributes;
+      _attributesShared = true;
+    } else {
+      _written = _row.isEmpty ? written : {..._row, ...written};
+    }
     _settle(written.keys);
     _noteInner(written.keys);
     _dropUnwrittenGenerated();
