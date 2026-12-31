@@ -48,6 +48,27 @@ void main() {
     expect(refuses(came: 501, now: 801), isTrue);
   });
 
+  test('who is asked about before their turn does not end the line', () {
+    // Twice as many come as have their turn; each is asked about as it comes.
+    for (var now = 10; now <= 300; now += 10) {
+      expect(patience.refuses(0, now, isTurn: false), isFalse);
+      expect(refuses(came: (now - 10) ~/ 2, now: now), isFalse);
+      expect(patience.refuses(0, now, isTurn: false), isFalse);
+    }
+    expect(refuses(came: 201, now: 302), isTrue);
+    expect(refuses(came: 202, now: 302), isFalse);
+  });
+
+  test('who is refused before their turn has had it with that', () {
+    // Nobody had a turn for 400.
+    expect(patience.refuses(400, 1000, isTurn: false), isTrue);
+    expect(patience.refuses(101, 1001, isTurn: false), isTrue);
+    expect(patience.refuses(100, 1001, isTurn: false), isFalse);
+    expect(refuses(came: 899, now: 1002), isTrue);
+    expect(refuses(came: 1002, now: 1002), isFalse);
+    expect(refuses(came: 1003, now: 1302), isFalse);
+  });
+
   test('those that do not wait are never refused', () {
     for (var now = 0; now < 1000; now++) {
       expect(refuses(came: now, now: now), isFalse);

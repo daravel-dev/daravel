@@ -10,11 +10,14 @@ import 'serve_clock.dart';
 /// begun a handful at a time, in the order they came, each handful in a turn
 /// of its own.
 ///
-/// A transport hands over all it has read in one turn, where `dart:io` takes
-/// a turn for each request. If all were begun as they come, that turn would
-/// last until the last of them had done what it can without waiting: no
-/// timer, no answer of a database and no health probe would have one of its
-/// own before that, and nobody knew how long it takes until it was over.
+/// A transport hands over all it has read in one turn. If all were begun as
+/// they come, that turn would last until the last of them had done what it can
+/// without waiting: no timer, no answer of a database and no health probe
+/// would have one of its own before that, and nobody knew how long it takes
+/// until it was over. `dart:io` takes a turn for each request, but they lie one
+/// behind the other in the queue of the event loop, and whatever comes later
+/// lies behind them all: while the loop is behind, they are to stand here
+/// ([add]), and what is left in that queue takes no time.
 ///
 /// When the next turn comes, all of the last handful have ended or wait for
 /// something. The time until then says how large the next one may be, so that
@@ -53,6 +56,9 @@ final class LoopLine<T> {
   final Queue<T> _line = Queue<T>();
   bool _isPlanned = false;
 
+  /// Whether anybody is in line.
+  bool get isNotEmpty => _line.isNotEmpty;
+
   /// No more than [atOnce] while nobody is in line.
   int _handful = atOnce;
 
@@ -90,7 +96,8 @@ final class LoopLine<T> {
     return true;
   }
 
-  /// Puts [item] in line, which [holds] has told to.
+  /// Puts [item] in line: [holds] has told to, or it comes while the event
+  /// loop is behind.
   void add(T item) {
     _line.add(item);
     _plan();

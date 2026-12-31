@@ -12,6 +12,10 @@ import 'package:meta/meta.dart';
 ///
 /// It knows no line and no clock: only those whose turn it is, in the order in
 /// which they came.
+///
+/// One may be asked about before it has its turn: by whom to read it costs more
+/// than to refuse it. It is refused then if it would be now, and otherwise
+/// nothing has happened.
 @internal
 final class LoopPatience {
   /// One with a limit of [limitUs] microseconds.
@@ -27,14 +31,17 @@ final class LoopPatience {
   int _sinceUs = 0;
   int _lastUs = 0;
 
-  /// Whether one that has waited for [waitedUs] is refused, whose turn it is
-  /// at [nowUs].
-  bool refuses(int waitedUs, int nowUs) {
+  /// Whether one that has waited for [waitedUs] at [nowUs] is refused, whose
+  /// turn has come if [isTurn].
+  bool refuses(int waitedUs, int nowUs, {bool isTurn = true}) {
     final cameUs = nowUs - waitedUs;
-    if (cameUs >= _lastUs) {
-      _sinceUs = cameUs; // Nobody was in line then.
+    // Nobody was in line when it came, if the last one had its turn before.
+    final sinceUs = cameUs >= _lastUs ? cameUs : _sinceUs;
+    final isRefused = waitedUs > limitUs && nowUs - sinceUs > burst * limitUs;
+    if (isTurn || isRefused) {
+      _sinceUs = sinceUs;
+      _lastUs = nowUs;
     }
-    _lastUs = nowUs;
-    return waitedUs > limitUs && nowUs - _sinceUs > burst * limitUs;
+    return isRefused;
   }
 }

@@ -1162,15 +1162,17 @@ final class ServerEngine {
   bool _stopping = false;
   int _inFlight = 0;
 
-  /// The requests of a [ServerTransport] that came while others were at work,
-  /// or as many in flight as [ServeOptions.maxInFlight] lets in: a handler
-  /// that waits for nothing ends within its turn of the event loop, but not
-  /// before the others of its batch have come. Who still finds as many in
-  /// flight in the next turn is refused.
+  /// The requests that wait for the event loop.
   ///
-  /// They are no more than the connections there are, as those are that
-  /// `dart:io` has not looked at yet, and none of them waits for longer than
-  /// [_patience] has it.
+  /// Those of a [ServerTransport] that came while others were at work, or as
+  /// many in flight as [ServeOptions.maxInFlight] lets in: a handler that waits
+  /// for nothing ends within its turn of the event loop, but not before the
+  /// others of its batch have come. Who still finds as many in flight in the
+  /// next turn is refused. Of `dart:io`, those that came while the loop was
+  /// behind ([_isBehindLoop]).
+  ///
+  /// They are no more than the connections there are, and none of them waits
+  /// for longer than [_patience] has it.
   late final LoopLine<_Held> _line = LoopLine(
     begin: _begin,
     isFull: () => _isFull,
@@ -1745,18 +1747,23 @@ final class ServerEngine {
     HttpRequest httpRequest,
     int nowUs,
     RequestFramingSocket? connection,
+    int? waitedUs,
   ) {
-    if (!_overloadedAt(nowUs, connection: connection)) {
+    if (!_overloadedAt(nowUs, waitedUs: waitedUs, connection: connection)) {
       return false;
     }
-    if (_isOver) {
-      return true;
-    }
+    return _isOver ||
+        !_isExempt(httpRequest) &&
+            !(_stopping && _isHandshake(httpRequest) && _takesLateHandshake());
+  }
+
+  /// Whether [httpRequest] is never refused and waits for nobody: the health
+  /// probes, `/metrics`, a broadcast being published and the live doctor.
+  bool _isExempt(HttpRequest httpRequest) {
     final path = httpRequest.uri.path;
-    return !_neverShed.contains(path) &&
-        !_isPublish(path) &&
-        !_doctorAsked(httpRequest) &&
-        !(_stopping && _isHandshake(httpRequest) && _takesLateHandshake());
+    return _neverShed.contains(path) ||
+        _isPublish(path) ||
+        _doctorAsked(httpRequest);
   }
 
   /// How many WebSocket handshakes a server that stops lets in beyond its
@@ -1785,11 +1792,12 @@ final class ServerEngine {
   /// [_countShed].
   ///
   /// It is the turn of one that has waited in [_line] for [waitedUs], or of one
-  /// that came on [connection].
+  /// that came on [connection]; not yet, without [isTurn].
   bool _overloadedAt(
     int nowUs, {
     int? waitedUs,
     RequestFramingSocket? connection,
+    bool isTurn = true,
   }) {
     if (_isOver) {
       _endOverdue();
@@ -1799,7 +1807,12 @@ final class ServerEngine {
       return true;
     }
     return _isFull ||
-        _isBehindAt(nowUs, waitedUs: waitedUs, connection: connection);
+        _isBehindAt(
+          nowUs,
+          waitedUs: waitedUs,
+          connection: connection,
+          isTurn: isTurn,
+        );
   }
 
   /// Whether as many requests are in flight as [ServeOptions.maxInFlight]
@@ -1809,9 +1822,8 @@ final class ServerEngine {
     return limit != null && _inFlight >= limit;
   }
 
-  /// Whether a request whose turn it is has waited for too long
-  /// ([_overloadedAt]), or the next one would wait for longer than
-  /// [ServeOptions.maxQueueDelay].
+  /// Whether a request has waited for too long ([_overloadedAt]), or the next
+  /// one would wait for longer than [ServeOptions.maxQueueDelay].
   ///
   /// How late the event loop is tells what those have waited that it has read,
   /// about, and nothing of who waits in the kernel. So the system is asked
@@ -1819,29 +1831,43 @@ final class ServerEngine {
   /// it, and of any once the loop is late by an eighth of the limit. That is
   /// the least it is when one has waited there for as long as the limit: at
   /// least half of it was before the last tick or is since, and a tick counts
-  /// for a quarter ([_lagUs]).
+  /// for a quarter ([_lagUs]). Where that is known, the loop has no more to
+  /// tell.
+  ///
+  /// In a stop on `dart:io` nobody is refused for what they have waited: who
+  /// had connected is served while there is time
+  /// ([GracefulServerSocket.isLate]).
   bool _isBehindAt(
     int nowUs, {
     int? waitedUs,
     RequestFramingSocket? connection,
+    bool isTurn = true,
   }) {
     final patience = _patience;
     if (patience == null) {
       return false;
     }
     final limitUs = patience.limitUs;
-    final lagUs = _currentLagUs(nowUs);
-    var isLate = lagUs > limitUs;
-    if (connection != null &&
-        (connection.mayHaveWaited || lagUs > limitUs ~/ 8)) {
-      waitedUs = connection.waitedUs;
-      if (waitedUs != null) {
-        _socket?.knowsWaits = true;
-        isLate = false;
+    var lagUs = _currentLagUs(nowUs);
+    if (_socket case final socket?) {
+      if (_stopping) {
+        waitedUs = null;
+      } else {
+        if (waitedUs == null &&
+            connection != null &&
+            (connection.mayHaveWaited || lagUs > limitUs ~/ 8)) {
+          waitedUs = connection.waitedUs;
+          if (waitedUs != null) {
+            socket.knowsWaits = true;
+          }
+        }
+        if (waitedUs != null) {
+          lagUs = 0;
+        }
       }
     }
-    return isLate ||
-        waitedUs != null && patience.refuses(waitedUs, nowUs) ||
+    return lagUs > limitUs ||
+        waitedUs != null && patience.refuses(waitedUs, nowUs, isTurn: isTurn) ||
         _poolStandingUs > limitUs && _lagTimer != null ||
         _lineWaitUs(nowUs) > limitUs;
   }
@@ -2164,8 +2190,9 @@ final class ServerEngine {
   void _shedRequest(
     HttpRequest httpRequest,
     RequestFramingSocket? connection,
-    int number,
-  ) {
+    int number, [
+    int? waitedUs,
+  ]) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
     }
@@ -2173,6 +2200,7 @@ final class ServerEngine {
     _countShed(
       httpRequest.method,
       httpRequest.uri.path,
+      waitedUs: waitedUs,
       connection: connection,
     );
     if (body != null) {
@@ -2545,8 +2573,11 @@ final class ServerEngine {
       wrap: (connection) => RequestFramingSocket(
         connection,
         refusal: _refuseUnread,
-        refuses: (connection) =>
-            _overloadedAt(ServeClock.read(), connection: connection),
+        refuses: (connection) => _overloadedAt(
+          ServeClock.read(),
+          connection: connection,
+          isTurn: false,
+        ),
         mayHaveWaited: socket.othersWait,
         closes: () => _stopping,
         onHeard: () => _heard++,
@@ -3074,7 +3105,7 @@ final class ServerEngine {
               // HttpServer.close ends with the listener and the idle
               // connections. The connections whose requests are being
               // handled stay open, and nothing of dart:io waits for them.
-              if (!force && !_forced && _inFlight > 0) {
+              if (!force && !_forced && (_inFlight > 0 || _line.isNotEmpty)) {
                 await (_idle ??= Completer<void>()).future;
               }
               // Nor for the answers that no such request stands for.
@@ -3576,8 +3607,41 @@ final class ServerEngine {
       );
       return;
     }
-    if (_mustShed(httpRequest, arrived, connection)) {
-      _shedRequest(httpRequest, connection, number);
+    if (_isBehindLoop(arrived) && !_isExempt(httpRequest)) {
+      final overdue = arrived - _lagExpectedUs;
+      final waited = connection?.waitedUs ?? (overdue > 0 ? overdue : 0);
+      _line.add(
+        _HeldRequest(httpRequest, connection, number, arrived - waited),
+      );
+      return;
+    }
+    _letIn(httpRequest, connection, number, arrived);
+  }
+
+  /// Whether one that `dart:io` has read at [nowUs] waits in [_line]: others
+  /// do, or it lay behind some that took longer than a turn there, by the tick
+  /// of the lag timer that has not run since ([_lagExpectedUs]). As long has it
+  /// waited itself, at least: the tick lies behind it.
+  ///
+  /// So a request costs nothing more while the loop is on time. Without
+  /// [ServeOptions.maxQueueDelay] nobody looks at that, and each is begun as it
+  /// comes.
+  bool _isBehindLoop(int nowUs) =>
+      _lagTimer != null &&
+      !_isOver &&
+      (_line.isNotEmpty || nowUs - _lagExpectedUs > LoopLine.turnUs);
+
+  /// Answers [httpRequest] of [connection], or refuses it: its turn has come
+  /// at [arrived], and it has waited in [_line] for [waitedUs], if at all.
+  void _letIn(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+    int arrived, {
+    int? waitedUs,
+  }) {
+    if (_mustShed(httpRequest, arrived, connection, waitedUs)) {
+      _shedRequest(httpRequest, connection, number, waitedUs);
       return;
     }
     if (_headersTooLarge(httpRequest) case final reason?) {
@@ -3597,12 +3661,7 @@ final class ServerEngine {
       if (!released) {
         released = true;
         _requestZones.remove(zone);
-        _inFlight--;
-        _lagStirred = true;
-        if (_inFlight == 0) {
-          _idle?.complete();
-          _idle = null;
-        }
+        _released();
       }
     }
 
@@ -3631,13 +3690,8 @@ final class ServerEngine {
       // becomes a WebSocket and receives the session's goingAway close.
       httpRequest.response.persistentConnection = false;
     }
-    // The health probes, `/metrics` and a broadcast being published never
-    // wait for a handler, as they are never refused.
-    final path = httpRequest.uri.path;
-    final exempt =
-        _neverShed.contains(path) ||
-        _isPublish(path) ||
-        _doctorAsked(httpRequest);
+    // Those that never wait for a handler, as they are never refused.
+    final exempt = _isExempt(httpRequest);
     final gate = exempt ? null : _gate;
     // The closure below lives as long as a WebSocket does: it lets go of
     // the HTTP request once the socket has taken over.

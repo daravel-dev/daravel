@@ -190,20 +190,27 @@ extension _TransportServing on ServerEngine {
   /// Begins [held], whose turn has come; whether it is at work now.
   bool _begin(_Held held, int now) {
     final inFlight = _inFlight;
-    try {
-      _admit(
-        held.exchange,
-        held.headers,
-        held.path,
-        held.target,
-        exempt: false,
-        now: now,
-        waitedUs: now - held.since,
-      );
-    } catch (_) {
-      // As for one that fails as a transport hands it over.
-      _abort(held.exchange);
-      rethrow;
+    final waitedUs = now - held.since;
+    switch (held) {
+      case _HeldRequest(:final request, :final connection, :final number):
+        _letIn(request, connection, number, now, waitedUs: waitedUs);
+        _lookIdle();
+      case _HeldExchange(:final exchange):
+        try {
+          _admit(
+            exchange,
+            held.headers,
+            held.path,
+            held.target,
+            exempt: false,
+            now: now,
+            waitedUs: waitedUs,
+          );
+        } catch (_) {
+          // As for one that fails as a transport hands it over.
+          _abort(exchange);
+          rethrow;
+        }
     }
     return _inFlight > inFlight;
   }
@@ -259,7 +266,7 @@ extension _TransportServing on ServerEngine {
         !_isOver &&
         !_isBehindAt(arrived) &&
         !_isLateHandshake(exchange, headers)) {
-      _line.add(_Held(exchange, headers, path, targetText, arrived));
+      _line.add(_HeldExchange(exchange, headers, path, targetText, arrived));
       return;
     }
     _admit(exchange, headers, path, targetText, exempt: exempt, now: arrived);
@@ -351,7 +358,13 @@ extension _TransportServing on ServerEngine {
   void _released() {
     _inFlight--;
     _lagStirred = true;
-    if (_inFlight == 0) {
+    _lookIdle();
+  }
+
+  /// Tells the drain of [stop] once nobody is left to be answered: none in
+  /// flight, and none that waits to be.
+  void _lookIdle() {
+    if (_inFlight == 0 && !_line.isNotEmpty) {
       _idle?.complete();
       _idle = null;
     }
@@ -553,16 +566,38 @@ void _abort(ServerTransportExchange exchange) {
   }
 }
 
-/// A request that waits for the event loop ([ServerEngine._line]), read as
-/// far as the limits ask, once. It came at [since], by [ServeClock].
-final class _Held {
-  _Held(this.exchange, this.headers, this.path, this.target, this.since);
+/// A request that waits for the event loop ([ServerEngine._line]). It came at
+/// [since], by [ServeClock].
+sealed class _Held {
+  _Held(this.since);
+
+  final int since;
+}
+
+/// One of a [ServerTransport], read as far as the limits ask, once.
+final class _HeldExchange extends _Held {
+  _HeldExchange(
+    this.exchange,
+    this.headers,
+    this.path,
+    this.target,
+    super.since,
+  );
 
   final ServerTransportExchange exchange;
   final Headers headers;
   final String path;
   final String target;
-  final int since;
+}
+
+/// One that `dart:io` has read: [number] of [connection], as far as that is
+/// known ([RequestFramingSocket.handing]).
+final class _HeldRequest extends _Held {
+  _HeldRequest(this.request, this.connection, this.number, super.since);
+
+  final HttpRequest request;
+  final RequestFramingSocket? connection;
+  final int number;
 }
 
 /// One request on its way through the engine, in its scope: the handler's

@@ -881,16 +881,17 @@ void main() {
       );
       final statuses = [
         for (final response in await Future.wait([
-          for (var n = 0; n < 20; n++) fake.send(_FakeExchange('GET', '/work')),
+          for (var n = 0; n < 30; n++) fake.send(_FakeExchange('GET', '/work')),
         ]))
           response.status,
       ];
-      // The seventh has waited for exactly as long as is allowed.
-      expect(statuses, [...List.filled(7, 200), ...List.filled(13, 503)]);
+      // The nineteenth had its turn when the line had stood for exactly as
+      // long as a burst may: three times what is allowed.
+      expect(statuses, [...List.filled(19, 200), ...List.filled(11, 503)]);
       expect(
         warnings().first,
         startsWith(
-          'Load shedding: a request has waited 70ms for its turn '
+          'Load shedding: a request has waited 190ms for its turn '
           '(HTTP_MAX_QUEUE_DELAY=60ms); refused GET /work with 503',
         ),
       );
