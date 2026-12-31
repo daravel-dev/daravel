@@ -198,10 +198,13 @@ void main() {
       for (var i = 0; i < 400; i++) {
         file('a/b/$i');
       }
+      // Other suites run in this process and close files of theirs meanwhile:
+      // a listing that goes behind the links would look for one that is gone.
       int open() => [
-        for (final entry in Directory('/proc/self/fd').listSync())
-          if (entry is Link || entry is File || entry is Directory)
-            if (_target(entry.path).startsWith(dir.path)) entry,
+        for (final entry in Directory(
+          '/proc/self/fd',
+        ).listSync(followLinks: false))
+          if (_target(entry.path).startsWith(dir.path)) entry,
       ].length;
       var seen = 0;
       await for (final _ in listDirectory(dir, recursive: true)) {

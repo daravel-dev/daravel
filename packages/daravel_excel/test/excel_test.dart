@@ -864,9 +864,12 @@ void main() {
       if (Platform.isLinux) {
         expect(
           [
-            for (final fd in Directory('/proc/self/fd').listSync())
-              if (fd is Link || FileSystemEntity.isLinkSync(fd.path))
-                _target(fd.path),
+            // Without what is behind the links: another suite of this process
+            // may close it meanwhile.
+            for (final fd in Directory(
+              '/proc/self/fd',
+            ).listSync(followLinks: false))
+              _target(fd.path),
           ].where((path) => path.startsWith(temp.path)),
           isEmpty,
           reason: 'no file is left open',

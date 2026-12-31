@@ -1,6 +1,0 @@
-### Changed
-
-- A request on the native engine costs the framework less: a short JSON answer takes about 18 % fewer instructions, a validated POST that creates one row on PostgreSQL about 10 % fewer. When every request of a batch is answered within its turn, no reply of a database or another client is waited for and no other turn is due already, the answers go out at once and not with the next turn of the event loop; what that brings is still handed out by the event loop. The peer's address is not written out again while it is the same, and a header name that the framework writes itself is not checked again.
-- `Request` keeps what few requests have (what a proxy forwarded, the state of a body, a CSP nonce, deferred work) in objects of their own, made with the first of it, so that the Dart VM makes a request in place, on every engine. The same holds again for a statement sent to PostgreSQL.
-- A model that is only read is smaller: what a save alone keeps of it is an object of its own, made by the first write.
-- The dates a model writes are put into text digit by digit: an update of a model with timestamps on PostgreSQL takes about 2 % fewer instructions. A save without observers and without owners to touch ends in the turn in which the database replied.
