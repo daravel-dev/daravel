@@ -47,7 +47,10 @@ Future<Application> bootRedisQueue(
   await app.boot();
   await app.run(() async {
     final schema = await Schema.builder();
-    await const CreateJobsTable().down(schema); // A database is used again.
+    // A database is used again.
+    for (final table in ['failed_jobs', 'job_batches', 'jobs']) {
+      await schema.dropIfExists(table);
+    }
     await const CreateJobsTable().up(schema);
   });
   addTearDown(() async {
