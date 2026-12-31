@@ -1,45 +1,55 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
-
-import 'support/worker_isolates.dart';
 
 /// A worker whose event loop stood still for longer than the timeout of a
 /// call, with the answer in its queue when it goes on: behind the event of a
 /// timer, which runs every timer that is over by then.
 ///
-/// Nothing here depends on how fast the machine is but that an answer comes
-/// to the gate within [timeout]. The test itself puts the events in the queue,
-/// one after the other, while the loop stands still.
+/// The test is the coordinator here, and puts the answers in the queue itself
+/// while the loop stands still. The order of the events is so the same on
+/// every machine, however long it holds a turn up.
 void main() {
-  const timeout = Duration(seconds: 1);
+  const timeout = Duration(milliseconds: 30);
   const minute = Duration(minutes: 1);
-  late Coordinator coordinator;
-  late CallGate gate;
+  late RawReceivePort coordinator;
   late RemoteCoordinatorChannel channel;
+  late SendPort worker;
+  late int lastId;
 
-  setUp(() {
-    coordinator = Coordinator(probeEvery: const Duration(hours: 1))
-      ..register(RateLimitService(MemoryRateLimitStore()));
-    gate = CallGate(coordinator.listen())..holdAnswer = (_) => true;
-    channel = RemoteCoordinatorChannel(gate.port);
+  setUp(() async {
+    // The first call tells where the answers go, and from which id it counts.
+    final asked = Completer<CoordinatorRequest>();
+    coordinator = RawReceivePort((Object? message) {
+      if (message is CoordinatorRequest && !asked.isCompleted) {
+        asked.complete(message);
+      }
+    });
+    channel = RemoteCoordinatorChannel(coordinator.sendPort);
+    final first = channel.call('test', 'first', const {}, timeout: minute);
+    final request = await asked.future;
+    worker = request.replyTo;
+    lastId = request.id;
+    worker.send(CoordinatorReply(lastId));
+    await first;
   });
   tearDown(() {
     channel.close();
     coordinator.close();
-    gate.close();
   });
 
-  Future<void> answersHeld(int count) async {
-    while (gate.answers.length < count) {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-    }
-  }
+  /// Puts [result] in the queue, as the answer to the next call without one.
+  void answerNext(Object? result) =>
+      worker.send(CoordinatorReply(++lastId, result: result));
 
-  /// Lets the loop stand still until [watch] shows more than [time].
-  void standStill(Stopwatch watch, Duration time) {
+  /// Lets the loop stand still until a call made just now is over, and a
+  /// sweep is due.
+  void standStill() {
+    final watch = Stopwatch()..start();
+    final time = timeout + RemoteCoordinatorChannel.sweepInterval * 2;
     while (watch.elapsed <= time) {
       sleep(const Duration(milliseconds: 1));
     }
@@ -55,49 +65,50 @@ void main() {
         failClosed: true,
         onError: errors.add,
       );
-      final watch = Stopwatch()..start();
-      final answer = limiter.attempt('k', limit, minute);
-      await answersHeld(1);
-      standStill(watch, timeout + const Duration(milliseconds: 20));
+      final counts = MemoryRateLimitStore();
+      final attempt = limiter.attempt('k', limit, minute);
+      expect(channel.pending, 1, reason: 'asked before the loop stands still');
+      standStill();
       Timer.run(() {}); // Its event runs every timer that is over.
-      gate.open(); // And the answer comes after it.
-      final result = await answer;
+      // And the answer comes after it.
+      answerNext(
+        name == 'leased'
+            ? counts.acquireSync('k', limit, minute, 1)
+            : counts.attemptSync('k', limit, minute),
+      );
+      final result = await attempt;
       expect(errors, isEmpty);
       expect(result.allowed, isTrue);
       expect(result.remaining, limit - 1);
     });
   }
 
-  Future<Object?> attempt(String key, Duration timeout) => channel.call(
-    RateLimitService.serviceName,
-    'attempt',
-    {'key': key, 'max': 5, 'decay_ms': minute.inMilliseconds},
-    timeout: timeout,
-  );
-
   test('a call whose time ends while the sweep looks again at another has a '
       'look of its own', () async {
-    const short = Duration(milliseconds: 100);
-    final watch = Stopwatch()..start();
-    final a = attempt('a', short);
-    final b = attempt('b', timeout);
-    final ended = expectLater(a, throwsA(isA<CoordinatorTimeoutException>()));
-    await answersHeld(2);
-    standStill(watch, short + const Duration(milliseconds: 20));
-    // The sweep finds a over and will look again; before it does, the time of
-    // b ends too, and the answer to b comes.
+    Future<Object?> call(String op) =>
+        channel.call('test', op, const {}, timeout: timeout);
+    final ended = expectLater(
+      call('a'),
+      throwsA(isA<CoordinatorTimeoutException>()),
+    );
+    lastId++; // It gets no answer.
+    standStill();
+    // The sweep that is due finds a over, and will look again. Between the
+    // two b is made, and its time ends; so the first cannot have seen it.
+    final b = Completer<Object?>();
     Timer.run(() {
-      standStill(watch, timeout + const Duration(milliseconds: 20));
-      gate.answers.removeAt(0);
-      gate.open();
+      expect(channel.pending, 1, reason: 'a waits for the second look');
+      b.complete(call('b'));
+      standStill();
+      answerNext('here');
     });
+    expect(await b.future, 'here');
     await ended;
-    expect(await b, isA<RateLimitResult>());
   });
 
   test('a call without an answer still times out', () async {
     await expectLater(
-      attempt('k', const Duration(milliseconds: 60)),
+      channel.call('test', 'none', const {}, timeout: timeout),
       throwsA(isA<CoordinatorTimeoutException>()),
     );
     expect(channel.pending, 0);
