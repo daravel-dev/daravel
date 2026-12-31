@@ -851,9 +851,14 @@ final class _Route {
         method: method,
         path: path,
         json: json,
-        headers: {
-          'accept': 'application/json',
-          if (token case final token?) 'authorization': 'Bearer $token',
+        // A constant without a token, so that such a request costs here what
+        // it did before there were routes with one.
+        headers: switch (token) {
+          null => const {'accept': 'application/json'},
+          final token => {
+            'accept': 'application/json',
+            'authorization': 'Bearer $token',
+          },
         },
         // A fixed id: the default is made from the clock, and its varying
         // digits change what is allocated, and so when the garbage
