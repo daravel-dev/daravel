@@ -711,9 +711,16 @@ void main() {
 
       test('though another start comes first, and has it until that one '
           'fails', () async {
+        final isThird = Completer<void>();
+        var takes = 0;
+        manager.takeReport = () async {
+          if (takes++ > 0) await isThird.future;
+          return open();
+        };
         await manager.start();
         await before.close();
         final third = (await open())!;
+        isThird.complete();
         addTearDown(third.close);
         // Asked again while that one has it, which does not stop.
         final tells = manager.holder!;
