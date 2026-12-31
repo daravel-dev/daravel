@@ -190,6 +190,25 @@ void main() {
           }
         });
       });
+
+      test('one of which nobody can say whether a worker has it keeps its '
+          'lock', () async {
+        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
+        addTearDown(client.close);
+        final user = 'no_pending_${Random().nextInt(1 << 32)}';
+        await client.command([
+          ...['ACL', 'SETUSER', user, 'on', '>secret', '~*', '&*', '+@all'],
+          '-xpending',
+        ]);
+        addTearDown(() => client.command(['ACL', 'DELUSER', user]));
+        await app.run(() async {
+          await Queue.push(const _Invoice(1));
+          expect(await queue.pop('default'), isNotNull);
+          final uri = Uri.parse(url).replace(userInfo: '$user:secret');
+          expect(await clearOver('$uri'), 1);
+          expect(await goes(1), isFalse, reason: 'it may be running');
+        });
+      }, skip: engine == RedisQueueEngine.list ? 'streams only' : false);
     }, skip: skip);
   }
 }

@@ -780,6 +780,12 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// with `ARGV[4]`, the time now, the payloads of those that may name the
   /// owner of a unique lock and that no worker has: not reserved, or for
   /// longer than [retryAfter] (`ARGV[5]`).
+  ///
+  /// What it could not find out counts against giving a lock back: a job that
+  /// `XPENDING` does not answer for (an ACL without it, say). Such a lock
+  /// lives until its time is up, a year by default, and its id is skipped
+  /// until then; that is the safe side, since a lock given back too early
+  /// lets the job run twice at once.
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
 local held, jobs, answer = {}, {}, {0, 0}
@@ -810,7 +816,9 @@ local function has_worker(id, entry)
     return held[id]
   end
   local pending = redis.pcall('XPENDING', KEYS[1], '$_group', entry, entry, 1)
-
+  if pending.err then
+    return not string.find(pending.err, 'NOGROUP', 1, true)
+  end
   return pending[1] and pending[1][3] < tonumber(ARGV[5])
 end
 local gone, bytes = {0, 0, 0}, 0
