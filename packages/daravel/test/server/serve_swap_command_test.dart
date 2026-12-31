@@ -65,24 +65,42 @@ void main() {
     };
   });
 
-  Future<Process> serve(
-    Map<String, String> settings, {
-    String until = 'Proxy upstream',
-  }) async {
+  /// Starts the server, which writes to [to] and is killed after the test.
+  Future<Process> start(Map<String, String> settings, StringBuffer to) async {
     final server = await Process.start(
       Platform.resolvedExecutable,
       [program],
       environment: {...environment, ...settings},
     );
     for (final stream in [server.stdout, server.stderr]) {
-      stream.transform(utf8.decoder).listen(output.write);
+      stream.transform(utf8.decoder).listen(to.write);
     }
-    int? code;
-    unawaited(server.exitCode.then((value) => code = value));
     addTearDown(() async {
       server.kill(ProcessSignal.sigkill);
       await server.exitCode.timeout(const Duration(seconds: 20));
     });
+    return server;
+  }
+
+  /// Starts the server where it is to fail, and returns what it says.
+  Future<String> refused(Map<String, String> settings) async {
+    final said = StringBuffer();
+    final server = await start(settings, said);
+    final code = await server.exitCode.timeout(
+      const Duration(minutes: 1),
+      onTimeout: () => fail('It serves:\n$said'),
+    );
+    expect(code, isNot(0), reason: '$said');
+    return '$said';
+  }
+
+  Future<Process> serve(
+    Map<String, String> settings, {
+    String until = 'Proxy upstream',
+  }) async {
+    final server = await start(settings, output);
+    int? code;
+    unawaited(server.exitCode.then((value) => code = value));
     final waited = Stopwatch()..start();
     while (!'$output'.contains(until)) {
       if (code != null || waited.elapsed > const Duration(minutes: 2)) {
@@ -91,6 +109,16 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     return server;
+  }
+
+  Future<void> until(Future<bool> Function() isSo) async {
+    final waited = Stopwatch()..start();
+    while (!await isSo()) {
+      if (waited.elapsed > const Duration(minutes: 1)) {
+        fail('It does not come to that:\n$output');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   }
 
   Future<ProcessResult> swap([List<String> options = const []]) => Process.run(
@@ -162,14 +190,8 @@ void main() {
         ).readAsStringSync(),
       );
       final {'pid': Object? pid} = report as Map<String, Object?>;
-      final second = await Process.run(
-        Platform.resolvedExecutable,
-        [program],
-        environment: {...environment, ...settings},
-      );
-      expect(second.exitCode, isNot(0));
       expect(
-        '${second.stdout}${second.stderr}',
+        await refused(settings),
         allOf(contains('pid $pid '), contains('port $port')),
       );
       expect(await served(port), '1');
@@ -183,16 +205,7 @@ void main() {
         release('2');
         final swapped = await swap();
         expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
-        final second = await Process.run(
-          Platform.resolvedExecutable,
-          [program],
-          environment: {...environment, ...settings},
-        );
-        expect(second.exitCode, isNot(0));
-        expect(
-          '${second.stdout}${second.stderr}',
-          contains('serves on port ${port + 1}'),
-        );
+        expect(await refused(settings), contains('serves on port ${port + 1}'));
         expect(await served(port + 1), '2');
       },
       testOn: '!windows', // It has no SIGHUP.
@@ -201,25 +214,20 @@ void main() {
 
     test('ends as well while the process of the first is started '
         'again', () async {
-      final first = await serve(settings);
-      // It is started again after a pause, in which nobody has the port.
+      await serve(settings);
+      // The next process of it does not listen before this file is gone.
+      final held = File(p.join(directory.path, 'held'))..createSync();
+      addTearDown(() {
+        if (held.existsSync()) held.deleteSync();
+      });
       Process.killPid(await served(port, 'pid') as int, ProcessSignal.sigkill);
-      await expectLater(() async {
-        while (true) {
-          await served(port);
-        }
-      }(), throwsA(isA<IOException>()));
-      final second = await Process.run(
-        Platform.resolvedExecutable,
-        [program],
-        environment: {...environment, ...settings},
-      ).timeout(const Duration(minutes: 1), onTimeout: () => fail('it serves'));
-      expect(second.exitCode, isNot(0));
-      expect(
-        '${second.stdout}${second.stderr}',
-        contains('serves on port $port'),
-      );
-      expect(first.kill(ProcessSignal.sigkill), isTrue);
+      Future<bool> listens() =>
+          served(port).then((_) => true, onError: (Object _) => false);
+      await until(() async => !await listens());
+      expect(await refused(settings), contains('serves on port $port'));
+      expect(await listens(), isFalse);
+      held.deleteSync();
+      await until(listens);
     }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('serves beside one with another APP_PORT, unless that has its '
@@ -237,14 +245,8 @@ void main() {
       await serve({...settings, 'APP_PORT': '$other'});
       expect(await served(port), '1');
       expect(await served(other), '1');
-      final third = await Process.run(
-        Platform.resolvedExecutable,
-        [program],
-        environment: {...environment, ...settings, 'APP_PORT': '${port + 1}'},
-      );
-      expect(third.exitCode, isNot(0));
       expect(
-        '${third.stdout}${third.stderr}',
+        await refused({...settings, 'APP_PORT': '${port + 1}'}),
         allOf(
           contains('APP_PORT=$port '),
           contains('listens on port ${port + 1}.'),
