@@ -973,7 +973,9 @@ final class Container {
 /// Per-request/job/command/test storage created by [Container.runScoped].
 final class Scope {
   Scope._(this.name, this.container)
-    : openedAt = frameworkNames.contains(name) ? null : Clock.now();
+    : openedAt = name == 'request' || frameworkNames.contains(name)
+          ? null
+          : Clock.now();
 
   /// Scope name, e.g. `request`, `job`, `command`, `test`.
   final String name;
@@ -1054,29 +1056,69 @@ final class Scope {
     }
   }
 
-  final Map<BindingKey, Object> _instances = {};
-  final List<FutureOr<void> Function()> _disposers = [];
+  /// What the scope holds, the last put first: a request has two or three of
+  /// them, found sooner so than a map is made. Null once there are [_many].
+  _Held? _held;
+
+  /// All of them, when there are more than [_few].
+  Map<BindingKey, Object>? _many;
+
+  static const int _few = 8;
+
+  List<FutureOr<void> Function()>? _disposers;
   bool _disposed = false;
 
   /// Whether [dispose] has already run.
   bool get disposed => _disposed;
 
-  /// Those of [_instances] that a [Container.scoped] binding made, which
+  /// Those it holds that a [Container.scoped] binding made, which
   /// nobody [put] there. Null until there is one: most requests have none.
   Set<BindingKey>? _made;
 
-  Object? _get(BindingKey key) => _instances[key];
+  Object? _get(BindingKey key) {
+    if (_many case final many?) {
+      return many[key];
+    }
+    final hash = key.hashCode;
+    for (var one = _held; one != null; one = one.next) {
+      if (one.hash == hash && one.key == key) {
+        return one.value;
+      }
+    }
+    return null;
+  }
 
   /// [_get], for what was [put] only: what a binding made is not nearer than
   /// the alias that took its place since.
-  Object? _given(BindingKey key) => switch (_instances[key]) {
+  Object? _given(BindingKey key) => switch (_get(key)) {
     final given? when !(_made?.contains(key) ?? false) => given,
     _ => null,
   };
 
   void _put(BindingKey key, Object value) {
     _ensureActive();
-    _instances[key] = value;
+    if (_many case final many?) {
+      many[key] = value;
+      return;
+    }
+    final hash = key.hashCode;
+    var count = 0;
+    for (var one = _held; one != null; one = one.next) {
+      if (one.hash == hash && one.key == key) {
+        one.value = value;
+        return;
+      }
+      count++;
+    }
+    if (count < _few) {
+      _held = _Held(hash, key, value, _held);
+      return;
+    }
+    final many = _many = {key: value};
+    for (var one = _held; one != null; one = one.next) {
+      many[one.key] = one.value;
+    }
+    _held = null;
   }
 
   /// Throws [ScopeRequiredException] when a singleton is being built in this
@@ -1095,7 +1137,7 @@ final class Scope {
   T? get<T extends Object>({String? name}) {
     final key = BindingKey(T, name);
     _refuseSingleton(key);
-    return _instances[key] as T?;
+    return _get(key) as T?;
   }
 
   /// Stores [instance] as the scoped instance of [T]. Not in the factory of
@@ -1111,7 +1153,7 @@ final class Scope {
   /// the time spent in queries), which go into no instance: a factory of a
   /// singleton may log and query.
   @internal
-  T? record<T extends Object>() => _instances[BindingKey(T)] as T?;
+  T? record<T extends Object>() => _get(BindingKey(T)) as T?;
 
   /// [put], for what [record] reads.
   @internal
@@ -1123,18 +1165,23 @@ final class Scope {
   void onDispose(FutureOr<void> Function() callback) {
     _refuseSingleton(const BindingKey(Scope));
     _ensureActive();
-    _disposers.add(callback);
+    (_disposers ??= []).add(callback);
   }
 
   /// [dispose], done at once: only for a scope nothing registered a
   /// callback with, else `false`.
   bool _disposeEmpty() {
-    if (_disposers.isNotEmpty) {
+    if (_disposers != null) {
       return false;
     }
     _disposed = true;
-    _instances.clear();
+    _forget();
     return true;
+  }
+
+  void _forget() {
+    _held = null;
+    _many = null;
   }
 
   /// Runs all dispose callbacks in reverse order. A failing callback does not
@@ -1146,15 +1193,15 @@ final class Scope {
     }
     _disposed = true;
     final errors = <Object>[];
-    for (final disposer in _disposers.reversed) {
+    for (final disposer in _disposers?.reversed ?? const <Never>[]) {
       try {
         await disposer();
       } catch (error) {
         errors.add(error);
       }
     }
-    _disposers.clear();
-    _instances.clear();
+    _disposers = null;
+    _forget();
     if (errors.isNotEmpty) {
       throw ScopeDisposeException(name, errors);
     }
@@ -1165,6 +1212,17 @@ final class Scope {
       throw StateError('Scope "$name" is already disposed.');
     }
   }
+}
+
+/// One thing a [Scope] holds.
+final class _Held {
+  _Held(this.hash, this.key, this.value, this.next);
+
+  /// That of [key].
+  final int hash;
+  final BindingKey key;
+  Object value;
+  final _Held? next;
 }
 
 /// The values of the zone of a scope, for [Zone.fork], which goes through them

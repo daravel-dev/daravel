@@ -148,6 +148,31 @@ void main() {
       expect(Counter.instances, 200);
     });
 
+    test('a scope finds what it holds, however much that is', () async {
+      final container = Container()
+        ..scoped<Counter>((c) => Counter(), name: 'made');
+      for (final count in [0, 1, 2, 7, 8, 9, 30]) {
+        await container.runScoped('test', (scope) {
+          final made = container.make<Counter>(name: 'made');
+          for (var i = 0; i < count; i++) {
+            scope
+              ..put<String>('first $i', name: 'n$i')
+              ..put<int>(i, name: 'n$i')
+              // Takes the place of the one before it.
+              ..put<String>('$i', name: 'n$i');
+            for (var j = 0; j <= i; j++) {
+              expect(scope.get<String>(name: 'n$j'), '$j', reason: '$count');
+              expect(scope.get<int>(name: 'n$j'), j, reason: '$count');
+            }
+            expect(scope.get<String>(name: 'n${i + 1}'), isNull);
+            expect(scope.get<double>(name: 'n$i'), isNull);
+          }
+          expect(scope.get<String>(), isNull);
+          expect(container.make<Counter>(name: 'made'), same(made));
+        });
+      }
+    });
+
     test('dispose callbacks run LIFO after the body completes', () async {
       final c = Container();
       final order = <String>[];

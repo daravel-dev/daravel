@@ -817,31 +817,29 @@ final class HttpKernel {
   }
 
   static void _bindLogContext(Request request) {
-    try {
-      final scope = Container.current.currentScope;
-      if (scope != null && scope.get<LogContext>() == null) {
-        // Read now, also for the application: the request may have other
-        // headers by the time it asks.
-        final id = request.id;
-        final trace = request.traceContext;
-        scope.put<LogContext>(
-          LogContext.lazy(
-            () => <String, Object?>{
-              'request_id': id,
-              // The W3C trace context, under OpenTelemetry's names; never
-              // the tracestate.
-              if (trace != null) ...<String, Object?>{
-                'trace_id': trace.traceId,
-                'span_id': trace.spanId,
-                'parent_span_id': trace.parentId,
-              },
-            },
-          ),
-        );
-      }
-    } on StateError {
-      // No container (bare kernel in unit tests).
+    // Null without a container (a bare kernel in unit tests).
+    final scope = Scope.current;
+    if (scope == null || scope.disposed || scope.record<LogContext>() != null) {
+      return;
     }
+    // Read now, also for the application: the request may have other headers
+    // by the time it asks.
+    final id = request.id;
+    final trace = request.traceContext;
+    scope.putRecord<LogContext>(
+      LogContext.lazy(
+        () => <String, Object?>{
+          'request_id': id,
+          // The W3C trace context, under OpenTelemetry's names; never the
+          // tracestate.
+          if (trace != null) ...<String, Object?>{
+            'trace_id': trace.traceId,
+            'span_id': trace.spanId,
+            'parent_span_id': trace.parentId,
+          },
+        },
+      ),
+    );
   }
 
   /// Converts a handler result into a [Response].
