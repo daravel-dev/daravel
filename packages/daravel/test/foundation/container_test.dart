@@ -22,6 +22,13 @@ class B {
   final A a;
 }
 
+final B _noB = B(_NoA());
+
+class _NoA implements A {
+  @override
+  B get b => throw UnimplementedError();
+}
+
 void main() {
   extraTests();
   setUp(() {
@@ -146,6 +153,54 @@ void main() {
       );
       expect(results.every((ok) => ok), isTrue);
       expect(Counter.instances, 200);
+    });
+
+    test('another container in a scope changes neither what is current there '
+        'nor the scope', () async {
+      final app = Container();
+      final other = Container();
+      final seen = <String, (Container, Scope?)>{};
+      void look(String where) =>
+          seen[where] = (Container.current, app.currentScope);
+      other
+        ..singleton<A>((c) {
+          look('its singleton');
+          return A(_noB);
+        })
+        ..singleton<B>((c) {
+          look('its singleton that keeps scoped values');
+          return _noB;
+        }, keepsScoped: true);
+      app.singleton<Counter>((c) {
+        look('a singleton');
+        other.make<B>();
+        return Counter();
+      });
+      late final Scope scope;
+      await app.runScoped('test', (own) async {
+        scope = own;
+        look('the scope');
+        other.make<A>();
+        app.make<Counter>();
+        other.runBound(() => look('bound'));
+        await other.runScoped('test', (inner) {
+          expect(Container.current, same(other));
+          expect(other.currentScope, same(inner));
+          app.runBound(() {
+            expect(Container.current, same(app));
+            expect(app.currentScope, same(inner));
+          });
+        });
+        look('after them');
+      });
+      expect(seen, {
+        'the scope': (app, scope),
+        'its singleton': (app, scope),
+        'a singleton': (app, scope),
+        'its singleton that keeps scoped values': (app, scope),
+        'bound': (other, scope),
+        'after them': (app, scope),
+      });
     });
 
     test('a scope finds what it holds, however much that is', () async {

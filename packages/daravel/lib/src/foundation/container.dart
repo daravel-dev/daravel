@@ -184,6 +184,17 @@ final class _SingletonBuild {
   }
 }
 
+/// What a zone holds of the container where it is not a [Scope], which names
+/// its container itself: [container], and what lies around the zone.
+final class _Place {
+  _Place(this.container, this.within);
+
+  final Container container;
+
+  /// The [Scope] or the [_SingletonBuild] the zone is in, if any.
+  final Object? within;
+}
+
 /// The IoC container (BLUEPRINT_V2 §7.1.1, ADR-001).
 ///
 /// Resolution order of [make]: active [Scope] → explicit instances →
@@ -197,8 +208,22 @@ final class Container {
   /// An empty container.
   Container();
 
-  static const Symbol _containerKey = #daravel.container;
-  static const Symbol _scopeKey = #daravel.scope;
+  /// Where a zone has its [Scope] or its [_Place]. One value, not one for the
+  /// container and one for the scope: every request makes such a zone, and a
+  /// zone keeps its values in a map.
+  static const Symbol _placeKey = #daravel.place;
+
+  /// The [Scope] or the [_SingletonBuild] that [zone] is in, if any.
+  static Object? _within(Zone zone) {
+    final place = zone[_placeKey];
+    return place is _Place ? place.within : place;
+  }
+
+  static Container? get _zoned => switch (Zone.current[_placeKey]) {
+    final Scope scope => scope.container,
+    final _Place place => place.container,
+    _ => null,
+  };
 
   /// The root containers of the applications booted in this isolate and
   /// not shut down, in boot order: the last one is the root.
@@ -473,7 +498,7 @@ final class Container {
         return _build(key, binding);
       case .scoped:
         if (scope == null) {
-          final late = Zone.current[_scopeKey];
+          final late = _within(Zone.current);
           if (late is _SingletonBuild) {
             // One that this work makes is the one that asks.
             _building?.refuse(key);
@@ -531,8 +556,8 @@ final class Container {
           ...?CancellationToken.uncancellableValues,
           // Where the factory of another singleton asks, the zone has no scope
           // to go on with.
-          if (scope != null && !identical(Zone.current[_scopeKey], scope))
-            _scopeKey: scope,
+          if (scope != null && !identical(_within(Zone.current), scope))
+            _placeKey: _Place(_zoned!, scope),
         };
         return values.isEmpty ? build() : runZoned(build, zoneValues: values);
       } finally {
@@ -543,7 +568,7 @@ final class Container {
     final values = <Object?, Object?>{
       ...?CancellationToken.uncancellableValues,
       // Also in what another singleton left running: this one asks from here.
-      if (Zone.current[_scopeKey] != null) _scopeKey: building,
+      if (_within(Zone.current) != null) _placeKey: _Place(_zoned!, building),
     };
     try {
       return values.isEmpty ? build() : runZoned(build, zoneValues: values);
@@ -686,8 +711,12 @@ final class Container {
   /// Runs [body] with this container as [Container.current] in a child zone,
   /// without a [Scope]: what boot uses so facades (`App`, `Config`, `env`)
   /// work while providers boot and routes register, before [setRoot].
-  R runBound<R>(R Function() body) =>
-      runZoned(body, zoneValues: <Object?, Object?>{_containerKey: this});
+  R runBound<R>(R Function() body) => runZoned(
+    body,
+    zoneValues: <Object?, Object?>{
+      _placeKey: _Place(this, _within(Zone.current)),
+    },
+  );
 
   /// Runs [body] inside a new [Scope] named [scopeName].
   ///
@@ -814,11 +843,7 @@ final class Container {
             reportUncaught(error, stackTrace);
           }
         },
-        zoneValues: <Object?, Object?>{
-          _containerKey: this,
-          _scopeKey: scope,
-          ...zoneValues,
-        },
+        zoneValues: <Object?, Object?>{_placeKey: scope, ...zoneValues},
       ),
     );
 
@@ -879,7 +904,7 @@ final class Container {
         });
       },
       onUncaughtError,
-      zoneValues: _ScopeValues(this, scope, zoneValues),
+      zoneValues: _ScopeValues(scope, zoneValues),
     );
   }
 
@@ -918,12 +943,12 @@ final class Container {
   /// whoever forks it. For [runDetached].
   Zone forkDetached(ZoneSpecification specification) => Zone.root.fork(
     specification: specification,
-    zoneValues: <Object?, Object?>{_containerKey: this},
+    zoneValues: <Object?, Object?>{_placeKey: _Place(this, null)},
   );
 
   /// The container of the current zone, falling back to the isolate root.
   static Container get current {
-    final zoned = Zone.current[_containerKey] as Container?;
+    final zoned = _zoned;
     if (zoned != null) {
       return zoned;
     }
@@ -938,8 +963,7 @@ final class Container {
   }
 
   /// [current], or `null` where no container is active.
-  static Container? get currentOrNull =>
-      Zone.current[_containerKey] as Container? ?? rootOrNull;
+  static Container? get currentOrNull => _zoned ?? rootOrNull;
 
   /// The per-isolate root container, if one has been registered.
   static Container? get rootOrNull => _roots.isEmpty ? null : _roots.last;
@@ -985,7 +1009,7 @@ final class Scope {
 
   /// The scope of the current zone, if any.
   @internal
-  static Scope? get current => switch (Zone.current[Container._scopeKey]) {
+  static Scope? get current => switch (Container._within(Zone.current)) {
     final Scope scope => scope,
     final _SingletonBuild building => building.scope,
     _ => null,
@@ -996,7 +1020,7 @@ final class Scope {
   @internal
   static Iterable<Scope> get around sync* {
     for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
-      if (zone[Container._scopeKey] case final Scope scope) {
+      if (Container._within(zone) case final Scope scope) {
         yield scope;
       }
     }
@@ -1047,7 +1071,7 @@ final class Scope {
   /// would reach every other.
   @internal
   static void ensureNotLeftBySingleton(String what) {
-    if (Zone.current[Container._scopeKey] case final _SingletonBuild build
+    if (Container._within(Zone.current) case final _SingletonBuild build
         when build.scope == null) {
       throw StateError(
         '$what belongs to one request, job or command, and this runs on after '
@@ -1229,30 +1253,23 @@ final class _Held {
 /// once and keeps a map of its own. So a scope needs no map made for that,
 /// unless its zone gets more values than the scope's: those come in one.
 final class _ScopeValues extends UnmodifiableMapBase<Object?, Object?> {
-  _ScopeValues(this._container, this._scope, this._more);
+  _ScopeValues(this._scope, this._more);
 
-  final Container _container;
   final Scope _scope;
   final Map<Object?, Object?>? _more;
 
   @override
   void forEach(void Function(Object? key, Object? value) action) {
     _more?.forEach(action);
-    action(Container._containerKey, _container);
-    action(Container._scopeKey, _scope);
+    action(Container._placeKey, _scope);
   }
 
   @override
-  Iterable<Object?> get keys => [
-    ...?_more?.keys,
-    Container._containerKey,
-    Container._scopeKey,
-  ];
+  Iterable<Object?> get keys => [...?_more?.keys, Container._placeKey];
 
   @override
   Object? operator [](Object? key) => switch (key) {
-    Container._containerKey => _container,
-    Container._scopeKey => _scope,
+    Container._placeKey => _scope,
     _ => _more?[key],
   };
 }
