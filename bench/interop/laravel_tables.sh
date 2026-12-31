@@ -99,10 +99,17 @@ for major in $VERSIONS; do
   sql "insert into failed_jobs (uuid, connection, queue, payload, exception) values ('kept', 'x', 'y', '{}', 'e')"
   artisan migrate:rollback --force >/dev/null
   check "Laravel's rollback leaves Daravel's batch" '"n":5' "$(rows "select count(*) as n from pages")"
+  sql "insert into migrations (migration, batch) values ('2030_01_01_000000_create_theirs_table', 9)"
+  check "Daravel's rollback passes over one of Laravel's" 'Migration not found: [2030_01_01_000000_create_theirs_table]' \
+    "$(dartisan migrate:rollback --force)"
+  check "which stays recorded" '"batch":9' "$(rows "select batch from migrations where migration like '%theirs%'")"
+  sql "delete from migrations where batch = 9"
   dartisan migrate:rollback --force >/dev/null
   check "Daravel's rollback takes its own table" '[]' "$(rows "select name from sqlite_master where name = 'pages'")"
   check "and none of Laravel's with rows" '"cache":1,"notifications":1,"failed":1' \
     "$(rows "select (select count(*) from cache where key = 'kept') as cache, (select count(*) from notifications) as notifications, (select count(*) from failed_jobs) as failed")"
+  check "nor an empty one" '"n":6' \
+    "$(rows "select count(*) as n from sqlite_master where name in ('jobs', 'job_batches', 'failed_jobs', 'cache', 'cache_locks', 'notifications')")"
   sql "delete from cache"; sql "delete from notifications"; sql "delete from failed_jobs"
   check "and migrates again" "exit=0" "$(dartisan migrate --force)"
 
@@ -226,13 +233,13 @@ for major in $VERSIONS; do
   same "Daravel reads Laravel's as Laravel does" "$(laravel note-read L)" "$(daravel note-read L)"
   same "Laravel reads Daravel's as Daravel does" "$(daravel note-read D)" "$(laravel note-read D)"
   check "with every cast" '"title":"D","secret":"rahasia é","secrets":{"a":1,"b":["c"]},"options":{"x":null,"y":"é/"},"done":true,"price":"12.50","due_at":"2026-03-01T08:09:10.000000Z","day":"2026-03-02T00:00:00.000000Z"' "$(laravel note-read D)"
-  check "Daravel does not see what Laravel deleted" 'null' "$(daravel note-read "L deleted")"
-  check "Laravel does not see what Daravel deleted" 'null' "$(laravel note-read "D deleted")"
+  same "Daravel does not see what Laravel deleted" 'null' "$(daravel note-read "L deleted")"
+  same "Laravel does not see what Daravel deleted" 'null' "$(laravel note-read "D deleted")"
   check "Daravel restores it" '"restored":true' "$(daravel note-restore "L deleted")"
   check "Laravel restores it" '"restored":true' "$(laravel note-restore "D deleted")"
 
-  # The hour New York has twice, the one it has not, and a day that is
-  # another one in UTC.
+  # The hour New York has twice, the first time after the one it has not, and
+  # a day that is another one in UTC.
   times=2026-11-01T05:30:00Z,2026-11-01T06:30:00Z,2026-03-08T07:30:00Z,2026-01-14T20:00:00Z
   for zone in Asia/Makassar America/New_York; do
     sql "delete from visits"
@@ -241,6 +248,8 @@ for major in $VERSIONS; do
     # A DATE of a server keeps the day alone; SQLite keeps the text it gets.
     stored="select at, date(day) as day, level from visits where side ="
     same "$zone: Daravel stores the dates and enums Laravel stores" "$(rows "$stored 'L' order by id")" "$(rows "$stored 'D' order by id")"
+    # Written by hand: a time that New York's clocks skip.
+    sql "insert into visits (side, at, day, level) values ('L', '2026-03-08 02:30:00', '2026-03-08', 'high')"
     same "and reads them as Laravel does" "$(laravel visits "$zone" L)" "$(daravel visits "$zone" L)"
     same "and Laravel reads Daravel's as Daravel does" "$(daravel visits "$zone" D)" "$(laravel visits "$zone" D)"
   done
