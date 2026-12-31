@@ -889,6 +889,7 @@ final class StorageManager {
   void extend(String name, Disk Function() factory) {
     _factories[name] = factory;
     _disks.remove(name);
+    _faked.remove(name);
   }
 
   /// The names of the registered disks.
@@ -910,12 +911,49 @@ final class StorageManager {
     return _disks[resolved] = factory();
   }
 
+  /// What [fake] has put in the place of a disk, with what was there.
+  final Map<String, (MemoryDisk, Disk Function()?, Disk?)> _faked = {};
+
+  /// The faked disks by name.
+  @internal
+  Map<String, MemoryDisk> get faked => {
+    for (final MapEntry(key: name, value: (disk, _, _)) in _faked.entries)
+      name: disk,
+  };
+
+  /// Takes out every fake that is not in [before], and puts those back
+  /// (`refreshDatabase`).
+  @internal
+  set faked(Map<String, MemoryDisk> before) {
+    for (final entry in _faked.entries.toList()) {
+      final name = entry.key;
+      final (disk, factory, made) = entry.value;
+      if (identical(disk, before[name])) {
+        continue;
+      }
+      if (before[name] case final fake?) {
+        _faked[name] = (fake, factory, made);
+        _factories[name] = () => fake;
+        _disks[name] = fake;
+        continue;
+      }
+      _faked.remove(name);
+      factory == null ? _factories.remove(name) : _factories[name] = factory;
+      made == null ? _disks.remove(name) : _disks[name] = made;
+    }
+  }
+
   /// Replaces [name] with an in-memory disk for tests.
   MemoryDisk fake([String? name]) {
     final resolved = name ?? config.defaultDisk;
     final disk = MemoryDisk(
       resolved,
       baseUrl: resolved == 'public' ? config.publicUrl : '/storage/$resolved',
+    );
+    _faked.update(
+      resolved,
+      (fake) => (disk, fake.$2, fake.$3),
+      ifAbsent: () => (disk, _factories[resolved], _disks[resolved]),
     );
     _factories[resolved] = () => disk;
     _disks[resolved] = disk;

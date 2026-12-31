@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../database/database_manager.dart';
@@ -117,6 +119,10 @@ final class BroadcastManager {
 
   /// Undoes [fake].
   void restore() => _fake = null;
+
+  /// Puts [fake] in place, one that was there before (`refreshDatabase`).
+  @internal
+  set faked(BroadcastFake? fake) => _fake = fake;
 
   /// The fake recording now, if any.
   BroadcastFake? get faked => _fake;

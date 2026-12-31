@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../queue/job.dart';
@@ -157,6 +159,14 @@ final class Mailer {
 
   /// Undoes `fake()`.
   void restore() => _fake = null;
+
+  /// The fake in place, or null.
+  @internal
+  MailFake? get faked => _fake;
+
+  /// Puts [fake] in place, one that was there before (`refreshDatabase`).
+  @internal
+  set faked(MailFake? fake) => _fake = fake;
 
   /// [recipients] as addresses: a [MailAddress], an address or
   /// `Name <address>` string, or an iterable of those.

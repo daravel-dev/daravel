@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
@@ -470,6 +472,14 @@ final class NotificationManager {
 
   /// Undoes `fake()`.
   void restore() => _fake = null;
+
+  /// The fake in place, or null.
+  @internal
+  NotificationFake? get faked => _fake;
+
+  /// Puts [fake] in place, one that was there before (`refreshDatabase`).
+  @internal
+  set faked(NotificationFake? fake) => _fake = fake;
 }
 
 /// The job that delivers a queued notification on a queueable channel
