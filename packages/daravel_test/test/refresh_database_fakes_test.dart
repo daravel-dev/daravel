@@ -119,4 +119,22 @@ void main() {
       },
     );
   });
+
+  group('a disk registered once for a group:', () {
+    MemoryDisk make() => MemoryDisk('public');
+    late Disk shared;
+
+    testThen(
+      'a test may register it again as it was',
+      before: () {
+        Storage.manager.extend('public', make);
+        shared = Storage.disk('public');
+      },
+      body: () {
+        Storage.manager.extend('public', make);
+        expect(Storage.disk('public'), isNot(same(shared)));
+      },
+      after: () => expect(Storage.disk('public'), same(shared)),
+    );
+  });
 }

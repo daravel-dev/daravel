@@ -920,10 +920,12 @@ final class StorageManager {
     return () {
       for (final name in {...factories.keys, ..._factories.keys}) {
         final factory = factories[name];
-        if (identical(_factories[name], factory)) {
+        final disk = disks[name];
+        // One that the first use has made since is of the same registration.
+        if (identical(_factories[name], factory) &&
+            (disk == null || identical(_disks[name], disk))) {
           continue;
         }
-        final disk = disks[name];
         factory == null ? _factories.remove(name) : _factories[name] = factory;
         disk == null ? _disks.remove(name) : _disks[name] = disk;
       }
