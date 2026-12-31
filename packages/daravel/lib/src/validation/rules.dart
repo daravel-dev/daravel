@@ -4064,8 +4064,8 @@ final class UniqueRule extends Rule {
     // A list or a map from the request: Laravel's `where` binds the first
     // value of it, flattened (`Builder::flattenValue`); an empty one matches
     // nothing. Binding the list itself failed (a 500).
-    var query = db.table(_table(table));
-    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(query));
+    final from = _table(table);
+    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(db));
     if (value == _noMatch) {
       return null;
     }
@@ -4076,7 +4076,9 @@ final class UniqueRule extends Rule {
     if (constraints.isEmpty &&
         _isPlain(value) &&
         (skipped == null || _isPlain(skipped))) {
-      final rows = await query.countRowsWith(
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
         _identifier(col),
         value!,
         skipped == null ? null : _identifier(idColumn),
@@ -4085,7 +4087,7 @@ final class UniqueRule extends Rule {
       return QueryBuilder.countIn(rows) > 0 ? 'unique' : null;
     }
     // The builder quotes identifiers for the connection's dialect.
-    query = query.where(_identifier(col), value);
+    var query = db.table(from).where(_identifier(col), value);
     if (skipped != null) {
       query = query.where(_identifier(idColumn), '<>', skipped);
     }
@@ -4118,7 +4120,8 @@ Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
 /// Whether a query with [value] has the same text as with any other.
 bool _isPlain(Object? value) => value is String || value is num;
 
-bool _isMySql(QueryBuilder query) => query.dialect?.isMySqlFamily ?? false;
+bool _isMySql(DatabaseManager db) =>
+    QueryBuilder.dialectIn(db)?.isMySqlFamily ?? false;
 
 /// Laravel's `Builder::flattenValue` for `where`: a list or a map gives its
 /// first value, depth first; an empty one gives [_noMatch]. Other values
@@ -4198,8 +4201,8 @@ final class ExistsRule extends Rule {
       final Map<Object?, Object?> map => map.values.toList(),
       final other => other,
     };
-    final query = db.table(_table(table));
-    final mysql = _isMySql(query);
+    final from = _table(table);
+    final mysql = _isMySql(db);
     if (value is List<Object?>) {
       // 13.x validateExists (1039-1059) and getMultiCount: every distinct
       // value (array_unique compares as text) must be found, counted with
@@ -4232,18 +4235,23 @@ final class ExistsRule extends Rule {
         return null;
       }
       final found = await _constrained(
-        query.whereIn(_identifier(col), [...distinct.values]),
+        db.table(from).whereIn(_identifier(col), [...distinct.values]),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
     final bound = _bindable(value, mysql: mysql);
     if (constraints.isEmpty && _isPlain(bound)) {
-      final rows = await query.countRowsWith(_identifier(col), bound!);
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
+        _identifier(col),
+        bound!,
+      );
       return QueryBuilder.countIn(rows) > 0 ? null : 'exists';
     }
     final count = await _constrained(
-      query.where(_identifier(col), bound),
+      db.table(from).where(_identifier(col), bound),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

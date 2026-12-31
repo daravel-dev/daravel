@@ -455,9 +455,9 @@ abstract base class Model extends _ModelHooks {
   late Map<String, Object?> _attributes = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
-  late Map<String, Object?> _original = Map<String, Object?>.of(
-    modelDefinition.attributes,
-  );
+  late Map<String, Object?> _original = modelDefinition.attributes.isEmpty
+      ? const {}
+      : Map<String, Object?>.of(modelDefinition.attributes);
   bool _attributesShared = false;
   // The same for [relations]: [_writableRelations] copies a shared map.
   Map<String, Object?> _relations = <String, Object?>{};
@@ -1578,7 +1578,13 @@ abstract base class Model extends _ModelHooks {
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     final isCounted = modelDefinition.keyType == .autoInt;
     final answer = isCounted
-        ? _table().insertGetId(row, idColumn: modelDefinition.primaryKey)
+        ? QueryBuilder.insertInto(
+            database,
+            modelDefinition.table,
+            row,
+            idColumn: modelDefinition.primaryKey,
+            connection: modelDefinition.connection,
+          )
         : _table().insert(row);
     _inserting = _PendingInsert(
       database.transactionOn(modelDefinition.connection),
