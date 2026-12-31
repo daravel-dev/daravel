@@ -276,7 +276,17 @@ final class MemoryStore
           (_entries.length > maxEntries || removed < 16);
       removed++
     ) {
-      _remove(dues.first.key);
+      _removeFirst(dues);
+    }
+  }
+
+  /// Takes the first out of [dues] whatever the map has under its key: a
+  /// clock that threw may have left it there alone, or beside a new one.
+  void _removeFirst(_Dues dues) {
+    final entry = dues.first;
+    dues.remove(entry);
+    if (identical(_entries[entry.key], entry)) {
+      _entries.remove(entry.key);
     }
   }
 
@@ -285,7 +295,7 @@ final class MemoryStore
     final before = _entries.length;
     if (_dues case final dues?) {
       while (dues.isNotEmpty && dues.first.expiresAt! <= now) {
-        _remove(dues.first.key);
+        _removeFirst(dues);
       }
     } else {
       _entries.removeWhere((_, entry) {

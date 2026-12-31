@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -147,10 +148,49 @@ void main() {
     }
   });
 
+  test('an entry that a clock which threw took out of the store alone holds '
+      'up nothing', () async {
+    var throws = false;
+    final store = MemoryStore(
+      maxEntries: 1,
+      clock: () {
+        if (throws) {
+          throws = false;
+          throw StateError('no time');
+        }
+        return now;
+      },
+    );
+    for (final (what, then) in <(String, Future<void> Function())>[
+      ('prune', () => store.pruneExpired()),
+      ('put', () => store.put('other', 1)),
+      (
+        'prune after a new one',
+        () async {
+          await store.put('x', 2);
+          await store.pruneExpired();
+          expect(await store.get('x'), 2);
+        },
+      ),
+    ]) {
+      await store.put('for good', 1);
+      await store.put('x', 1, ttl: second);
+      throws = true;
+      await expectLater(store.get('x'), throwsStateError, reason: what);
+      now = now.add(second * 2);
+      await then();
+      expect(store.size, lessThanOrEqualTo(1), reason: what);
+    }
+  });
+
+  // More of them: DARAVEL_CAPACITY_SEEDS=2000.
+  final seeds =
+      int.tryParse(Platform.environment['DARAVEL_CAPACITY_SEEDS'] ?? '') ?? 30;
   test('whatever happens to it, a live value goes only when no expired one is '
       'left', () async {
-    final random = Random(38);
-    for (var round = 0; round < 30; round++) {
+    for (var seed = 0; seed < seeds; seed++) {
+      final random = Random(seed);
+      now = DateTime.utc(2026, 12, 31);
       dropped.clear();
       final limit = 1 + random.nextInt(40);
       final store = storeOf(limit);
@@ -158,26 +198,40 @@ void main() {
       final model = <String, DateTime?>{};
       final expected = <String>[];
       for (var step = 0; step < 600; step++) {
-        now = now.add(Duration(milliseconds: random.nextInt(400)));
+        final where = 'seed $seed, step $step';
+        now = now.add(
+          Duration(
+            milliseconds: switch (random.nextInt(100)) {
+              < 30 => 0,
+              < 60 => 1,
+              < 98 => random.nextInt(400),
+              _ => 10000, // Past every deadline.
+            },
+          ),
+        );
         bool live(String key) =>
             model.containsKey(key) && (model[key]?.isAfter(now) ?? true);
         final key = 'k${random.nextInt(limit * 3)}';
         final ttl = random.nextInt(4) == 0
             ? null
-            : Duration(milliseconds: 1 + random.nextInt(8000));
+            : Duration(
+                milliseconds: random.nextBool()
+                    ? 1 + random.nextInt(4)
+                    : 1 + random.nextInt(8000),
+              );
         switch (random.nextInt(10)) {
           case 0:
-            await store.forget(key);
+            expect(await store.forget(key), anyOf(live(key), isTrue));
             model.remove(key);
           case 1 when ttl != null:
             final found = await store.touch(key, ttl);
-            expect(found, live(key));
+            expect(found, live(key), reason: where);
             model.remove(key);
             if (found) {
               model[key] = now.add(ttl);
             }
           case 2:
-            expect(await store.get(key), live(key) ? 1 : null);
+            expect(await store.get(key), live(key) ? 1 : null, reason: where);
             final until = model[key];
             if (live(key)) {
               model
@@ -187,8 +241,10 @@ void main() {
           case 3 when random.nextInt(40) == 0:
             await store.flush();
             model.clear();
-          case 4 when random.nextInt(10) == 0:
+          case 4 when random.nextInt(5) == 0:
             await store.pruneExpired();
+            model.removeWhere((key, _) => !live(key));
+            expect(store.size, model.length, reason: where);
           default:
             await store.put(key, 1, ttl: ttl);
             model
@@ -200,9 +256,13 @@ void main() {
               model.remove(alive.first);
             }
         }
-        expect(store.size, lessThanOrEqualTo(limit));
-        expect(dropped, expected, reason: 'round $round, step $step');
+        expect(store.size, lessThanOrEqualTo(limit), reason: where);
+        expect(dropped, expected, reason: where);
+      }
+      for (final key in model.keys.toList()) {
+        final live = model[key]?.isAfter(now) ?? true;
+        expect(await store.get(key), live ? 1 : null, reason: 'seed $seed');
       }
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }
