@@ -846,7 +846,9 @@ for _, job in ipairs(jobs) do
   end
 end
 -- A server does not take back what a script did before a command that it
--- refuses: this one takes nothing, and asks whether the next may.
+-- refuses: these take nothing, and ask whether those below may. No job has
+-- an empty id.
+redis.call('DEL', ARGV[1])
 if ARGV[2] == 'stream' then
   redis.call('XDEL', KEYS[1], '0-0')
 else
