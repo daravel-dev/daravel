@@ -10,6 +10,8 @@ set -uo pipefail
 WORK=${WORK:-$HOME/daravel-bench}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/activitylog >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache" "$WORK/activitylog"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
@@ -19,7 +21,7 @@ tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
 docker build --network=host -q -t daravel-bench-laravel "$REPO/bench/laravel" >/dev/null
 docker build --network=host -q -t daravel-interop-laravel-activitylog - >/dev/null <<'DOCKER'
 FROM daravel-bench-laravel
-RUN composer require spatie/laravel-activitylog:4.10.2 --no-interaction -q \
+RUN composer require spatie/laravel-activitylog:^4.10 --no-interaction -q \
  && php artisan vendor:publish --provider="Spatie\Activitylog\ActivitylogServiceProvider" --tag=activitylog-migrations -q \
  && php -r '$f = "app/Models/User.php"; file_put_contents($f, str_replace("class User extends Authenticatable\n{", "class User extends Authenticatable\n{\n    use \Spatie\Activitylog\Traits\LogsActivity;\n    use \Spatie\Activitylog\Traits\CausesActivity;\n    public function getActivitylogOptions(): \Spatie\Activitylog\LogOptions { return \Spatie\Activitylog\LogOptions::defaults()->logOnly([\"name\", \"email\", \"created_at\"])->logOnlyDirty(); }\n", file_get_contents($f)));'
 DOCKER
