@@ -41,6 +41,15 @@ class TablesJob implements ShouldQueue
     }
 }
 
+// laravel/laravel 11 and up has no HasApiTokens on its user. The morph map
+// keeps tokenable_type App\Models\User.
+class TablesTokenUser extends App\Models\User
+{
+    use Laravel\Sanctum\HasApiTokens;
+
+    protected $table = 'users';
+}
+
 class TablesNotification extends Illuminate\Notifications\Notification
 {
     public function __construct(public array $data)
@@ -134,6 +143,12 @@ switch ($step) {
         break;
 
     case 'setup': // The framework's own tables, as an application makes them.
+        // What `install:api` does, which would ask Composer for Sanctum: from
+        // Laravel 11 on the migration gets the date of today. Before, Sanctum's
+        // is migrated where it is, or the application has it already.
+        if (version_compare(app()->version(), '11', '>=')) {
+            Artisan::call('vendor:publish', ['--tag' => 'sanctum-migrations']);
+        }
         foreach (['queue:table' => 'jobs', 'queue:batches-table' => 'job_batches', 'cache:table' => 'cache', 'notifications:table' => 'notifications'] as $command => $table) {
             $made = array_filter(glob('/app/database/migrations/*.php'), fn ($file) => str_contains(file_get_contents($file), "create('$table'"));
             if (! $made) {
@@ -160,6 +175,19 @@ switch ($step) {
 
     case 'run': // <sql>
         echo $json(DB::affectingStatement($argv[2]));
+        break;
+
+    case 'token-write':
+    case 'token-read': // <plain token>
+        Illuminate\Database\Eloquent\Relations\Relation::morphMap([App\Models\User::class => TablesTokenUser::class]);
+        if ($step === 'token-write') {
+            echo $json(['plain' => TablesTokenUser::find(7)->createToken('phone', ['posts:read'])->plainTextToken]);
+            break;
+        }
+        // Sanctum's own guard, as `auth:sanctum` runs it for a bearer token.
+        $guard = new Laravel\Sanctum\Guard(app('auth'), null, null);
+        $found = $guard(Request::create('/', 'GET', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer '.$argv[2]]));
+        echo $json(['user' => $found?->id, 'can' => $found?->tokenCan('posts:read'), 'cannot' => $found?->tokenCan('posts:write')]);
         break;
 
     case 'push': // <n> [seconds it waits]

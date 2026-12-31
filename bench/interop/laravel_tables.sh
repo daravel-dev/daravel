@@ -21,6 +21,9 @@
 # H. Models: encrypted, JSON, decimal, enum and date casts, dates of a time
 #    zone, and soft deletes.
 # I. Cursors of cursorPaginate, both ways.
+# J. personal_access_tokens, made by Sanctum's own migration: Daravel migrates
+#    beside it, a token of each lets its user in on the other side, and a
+#    rollback of Daravel's leaves them.
 set -uo pipefail
 
 WORK=${WORK:-$HOME/daravel-bench}
@@ -88,6 +91,7 @@ for major in $VERSIONS; do
 
   echo " migrations"
   before=$(rows "select migration, batch from migrations order by id")
+  check "Sanctum's migration has made its table" '_create_personal_access_tokens_table","batch":1' "$before"
   check "Daravel migrates beside Laravel's tables" "exit=0" "$(dartisan migrate --force)"
   check "with a batch of its own" '"migration":"2026_01_02_000000_create_pages_table","batch":2' \
     "$(rows "select migration, batch from migrations where migration like '%pages%'")"
@@ -109,10 +113,29 @@ for major in $VERSIONS; do
   check "Daravel's rollback takes its own table" '[]' "$(rows "select name from sqlite_master where name = 'pages'")"
   check "and none of Laravel's with rows" '"cache":1,"notifications":1,"failed":1' \
     "$(rows "select (select count(*) from cache where key = 'kept') as cache, (select count(*) from notifications) as notifications, (select count(*) from failed_jobs) as failed")"
-  check "nor an empty one" '"n":6' \
-    "$(rows "select count(*) as n from sqlite_master where name in ('jobs', 'job_batches', 'failed_jobs', 'cache', 'cache_locks', 'notifications')")"
+  check "nor an empty one" '"n":7' \
+    "$(rows "select count(*) as n from sqlite_master where name in ('jobs', 'job_batches', 'failed_jobs', 'cache', 'cache_locks', 'notifications', 'personal_access_tokens')")"
   sql "delete from cache"; sql "delete from notifications"; sql "delete from failed_jobs"
   check "and migrates again" "exit=0" "$(dartisan migrate --force)"
+
+  echo " personal_access_tokens"
+  said=$(dartisan migrate --force)
+  if [[ "$(rows "select sql from sqlite_master where name = 'personal_access_tokens'")" != *expires_at* ]]; then
+    check "Daravel names the column that Sanctum 2 did not make" 'without [expires_at]' "$said"
+    sql "$(sed -E 's/.*run: (ALTER TABLE [^;]*);.*/\1/' <<<"$said")"
+    said=$(dartisan migrate --force)
+  fi
+  same "Daravel misses no column" "" "$(grep -o 'was made without.*' <<<"$said")"
+  theirs=$(field plain <<<"$(laravel token-write)")
+  ours=$(field plain <<<"$(daravel token-write)")
+  for when in "" " after the rollback"; do
+    check "Daravel lets Laravel's token in$when" '"user":7,"can":true,"cannot":false' "$(daravel token-read "$theirs")"
+    check "Laravel lets Daravel's token in$when" '"user":7,"can":true,"cannot":false' "$(laravel token-read "$ours")"
+    [ -n "$when" ] || check "Daravel rolls back" "exit=0" "$(dartisan migrate:rollback --force)"
+  done
+  check "which leaves both" '"n":2' "$(rows "select count(*) as n from personal_access_tokens")"
+  check "and Laravel has nothing to migrate" "exit=0" "$(artisan migrate --force)"
+  check "nor stops Daravel" "exit=0" "$(dartisan migrate --force)"
 
   echo " jobs"
   laravel push 1 >/dev/null

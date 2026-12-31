@@ -8,7 +8,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 
-final class User extends Model {
+final class User extends Model with AuthenticatableModel {
   static final ModelDefinition<User> definition = ModelDefinition<User>(
     table: 'users',
     factory: User.new,
@@ -150,8 +150,18 @@ Application createApp() => Application.configure(basePath: '/shared/daravel')
       CreateCacheTable(),
       CreateJobsTable(),
       CreateNotificationsTable(),
+      CreatePersonalAccessTokensTable(),
       CreatePagesTable(),
     ])
+    .withAuth(
+      (auth) => auth.token<User>(
+        'sanctum',
+        ModelUserProvider<User>(
+          User.definition,
+          morphClass: r'App\Models\User',
+        ),
+      ),
+    )
     .withJobs([
       JobDefinition('tables', TablesJob.fromJson),
       JobDefinition('empty', (_) => EmptyJob()),
@@ -165,6 +175,16 @@ Application createApp() => Application.configure(basePath: '/shared/daravel')
                   router.signer!.verify(request.uri) ? 'valid' : 'invalid',
             )
             .name('signed');
+        router
+            .get('/whoami', (_) async {
+              final guard = Auth.tokenGuard('sanctum');
+              return {
+                'user': (await guard.user())?.authIdentifier,
+                'can': await guard.tokenCan('posts:read'),
+                'cannot': await guard.tokenCan('posts:write'),
+              };
+            })
+            .middleware(['auth:sanctum']);
         router.get('/open', (_) => 'open');
         router.get('/free/{page}', (_) => 'free');
       },
@@ -203,6 +223,14 @@ Future<Object?> _step(Application app, List<String> args) async {
     case 'push-empty':
       await Queue.dispatch(EmptyJob());
       return 'pushed';
+    case 'token-write':
+      final issued = await Auth.tokenGuard('sanctum')
+          .issue(await user(), 'tablet', abilities: const ['posts:read']);
+      return {'plain': issued.plainTextToken};
+    case 'token-read': // <plain token>
+      final response = await TestClient(app)
+          .get('/whoami', headers: {'authorization': 'Bearer ${args[1]}'});
+      return response.body;
     case 'lock': // <seconds>
       final lock = Cache.lock(
         'report',
