@@ -42,10 +42,19 @@ void main() {
   });
 
   group('faked once for a group', () {
+    late void Function() putDisksBack;
     setUpAll(
       () => db.app.run(() {
+        putDisksBack = Storage.manager.hold();
         mail = Mail.fake();
         shared = Storage.fake('public');
+      }),
+    );
+    // The tests outside the group may come after it.
+    tearDownAll(
+      () => db.app.run(() {
+        Mail.restore();
+        putDisksBack();
       }),
     );
 
