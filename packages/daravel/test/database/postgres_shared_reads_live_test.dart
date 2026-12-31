@@ -904,11 +904,8 @@ void main() {
           })
           .then<Object?>((_) => null, onError: (Object e) => e);
       final backend = await pid.future;
-      await Future<void>.delayed(Duration(milliseconds: round));
-      await connection.close(force: true);
-      expect(await work, isNotNull);
-      // Until the session is gone, however busy the server is: one that goes
-      // on keeps the test from its end, and is ended then for the others.
+      // Before anything that may wait for ever: a session that goes on is ended
+      // for the others then. One that is gone is not found.
       addTearDown(
         () => admin.select(
           'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
@@ -916,6 +913,11 @@ void main() {
           [backend],
         ),
       );
+      await Future<void>.delayed(Duration(milliseconds: round));
+      await connection.close(force: true);
+      expect(await work, isNotNull);
+      // Until the session is gone, however busy the server is: one that goes
+      // on keeps the test from its end.
       while ((await admin.select(
         'SELECT 1 FROM pg_stat_activity WHERE pid = \$1::int',
         [backend],
