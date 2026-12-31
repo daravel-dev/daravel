@@ -799,20 +799,20 @@ abstract base class Model extends _ModelHooks {
   /// refused, so the attributes of another model can be given whole.
   Model fill(Map<String, Object?> attributes) {
     List<String>? discarded;
-    for (final entry in attributes.entries) {
-      if (modelDefinition.isGenerated(entry.key)) {
-        continue;
-      }
-      if (modelDefinition.isFillable(entry.key)) {
-        setAttr(entry.key, entry.value);
+    // Not by an iterator: each model that is created comes through here.
+    attributes.forEach((key, value) {
+      if (modelDefinition.isFillable(key)) {
+        setAttr(key, value);
+      } else if (modelDefinition.isGenerated(key)) {
+        return;
       } else if (preventSilentlyDiscardingAttributes ||
           modelDefinition.totallyGuarded) {
-        throw MassAssignmentException(entry.key, table);
+        throw MassAssignmentException(key, table);
       } else {
-        (discarded ??= <String>[]).add(entry.key);
+        (discarded ??= <String>[]).add(key);
       }
-    }
-    if (discarded != null) {
+    });
+    if (discarded case final discarded?) {
       DiscardedAttributes.current?.report(
         runtimeType,
         discarded,

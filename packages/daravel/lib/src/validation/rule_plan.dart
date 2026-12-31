@@ -45,20 +45,27 @@ final class RulePlan {
     RulePlan? plan;
     var place = 0;
     var i = 0;
-    for (final MapEntry(:key, :value) in rules.entries) {
+    var isKnown = true;
+    var isText = true;
+    final length = rules.length;
+    // Once, and not by an iterator: every request comes through here.
+    rules.forEach((key, value) {
       if (value is! String) {
-        return null;
+        isText = false;
+        return;
       }
       if (i == 0) {
-        place = _place(key, value, rules.length);
+        place = _place(key, value, length);
         plan = _plans[place];
       }
-      if (plan == null || !plan._has(i, key, value, rules.length)) {
-        return _another(rules, place);
-      }
+      isKnown = isKnown && (plan?._has(i, key, value, length) ?? false);
       i++;
-    }
-    return plan;
+    });
+    return !isText
+        ? null
+        : isKnown
+        ? plan
+        : _another(rules, place);
   }
 
   /// The plans by [_place], as many as it can be, each place with up to

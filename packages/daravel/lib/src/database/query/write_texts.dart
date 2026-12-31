@@ -52,23 +52,23 @@ final class WriteTexts {
         for (final kept in sort.values) kept.length,
   ].fold(0, (sum, length) => sum + length);
 
-  /// The insert of [row] into [table] returning [returning], from [compile]
+  /// The insert of [columns] into [table] returning [returning], from [compile]
   /// when it is not known; null with a JSON path among the columns, as for
   /// [update]. No value of either may be SQL itself ([bindingsOf]).
   String? insert(
     String table,
-    Map<String, Object?> row,
+    List<String> columns,
     String? returning,
     String Function() compile,
-  ) => _text(_inserts, table, row.keys, returning, null, compile);
+  ) => _text(_inserts, table, columns, returning, null, compile);
 
-  /// The update of [table] that sets the columns of [values] where [key].
+  /// The update of [table] that sets [columns] where [key].
   String? update(
     String table,
-    Map<String, Object?> values,
+    List<String> columns,
     KeyCondition key,
     String Function() compile,
-  ) => _text(_updates, table, values.keys, key.column, key.isNull, compile);
+  ) => _text(_updates, table, columns, key.column, key.isNull, compile);
 
   /// The delete from [table] where [key].
   String delete(String table, KeyCondition key, String Function() compile) =>
@@ -91,9 +91,11 @@ final class WriteTexts {
   );
 
   /// The bindings of a write of [values], with the value of [key] after them;
-  /// null when one of them is SQL itself.
+  /// null when one of them is SQL itself. Its columns go to [columns], a list
+  /// of their number made for it.
   static List<Object?>? bindingsOf(
-    Map<String, Object?> values, [
+    Map<String, Object?> values,
+    List<String> columns, [
     KeyCondition? key,
   ]) {
     final count = values.length;
@@ -105,10 +107,11 @@ final class WriteTexts {
     var isPlain = true;
     var i = 0;
     // Once, and not by an iterator: each row written comes through here.
-    values.forEach((_, value) {
+    values.forEach((column, value) {
       if (value is RawExpression) {
         isPlain = false;
       }
+      columns[i] = column;
       bindings[i++] = value;
     });
     return isPlain ? bindings : null;
@@ -117,7 +120,7 @@ final class WriteTexts {
   static String? _text(
     Map<String, List<_Kept>> sort,
     String table,
-    Iterable<String> columns,
+    List<String> columns,
     String? column,
     String? isNull,
     String Function() compile,
@@ -142,25 +145,22 @@ final class WriteTexts {
       if (kept.length >= perTable) {
         kept.clear();
       }
-      kept.add(_Kept(columns.toList(growable: false), column, isNull, sql));
+      kept.add(_Kept(columns, column, isNull, sql));
     } else {
       if (sort.length >= tables) {
         sort.clear();
       }
-      sort[table] = [
-        _Kept(columns.toList(growable: false), column, isNull, sql),
-      ];
+      sort[table] = [_Kept(columns, column, isNull, sql)];
     }
     return sql;
   }
 
-  static bool _same(List<String> kept, Iterable<String> columns) {
+  static bool _same(List<String> kept, List<String> columns) {
     if (kept.length != columns.length) {
       return false;
     }
-    var i = 0;
-    for (final column in columns) {
-      if (kept[i++] != column) {
+    for (var i = 0; i < kept.length; i++) {
+      if (kept[i] != columns[i]) {
         return false;
       }
     }
