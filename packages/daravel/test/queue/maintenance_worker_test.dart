@@ -193,6 +193,30 @@ void main() {
     expect(found, isFalse);
   });
 
+  test('a worker told to stop while it asks takes no job', () async {
+    final app = await boot(cacheDriver);
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final late = Completer<void>();
+    manager.extend(
+      'slow',
+      () => _Slow(manager.connection('memory'), () async {
+        shared.late = late;
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+      }),
+    );
+    final worker = QueueWorker(manager);
+    final run = worker.run(
+      const WorkerOptions(connection: 'slow', queues: ['high', 'default']),
+    );
+    await until(() => shared.looks == 2, 'the look before the second queue');
+    worker.stop();
+    late.complete();
+    expect(await run, 0);
+    expect(_Ping.handled, 0);
+    expect(await manager.connection('memory').size('default'), 1);
+  });
+
   test('--stop-when-empty ends while the application is down, and leaves the '
       'job', () async {
     final app = await boot();

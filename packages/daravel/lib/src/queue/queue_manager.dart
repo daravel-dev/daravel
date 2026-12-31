@@ -3342,10 +3342,6 @@ final class QueueWorker {
           _pausedQueues.add(queue);
           continue;
         }
-        if (_running && _stop) {
-          // Stopped meanwhile: a long job would be cut off with the process.
-          return false;
-        }
         // Not before each queue, only after a server that took its time: that
         // costs nothing else. As in Laravel's daemon, a worker that is asking
         // its queues when the application goes down may take one job yet.
@@ -3354,6 +3350,10 @@ final class QueueWorker {
             return false;
           }
           sinceAsked.reset();
+        }
+        if (_running && _stop) {
+          // Stopped meanwhile: a long job would be cut off with the process.
+          return false;
         }
         final job = await driver.pop(queue);
         _recovered();
