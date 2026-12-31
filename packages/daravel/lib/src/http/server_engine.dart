@@ -1164,6 +1164,9 @@ final class ServerEngine {
   bool _stopping = false;
   int _inFlight = 0;
 
+  /// How many have been, and are not any more.
+  int _served = 0;
+
   /// The requests that wait for the event loop.
   ///
   /// Those of a [ServerTransport] that are more than a handful of a batch, or
@@ -1187,6 +1190,7 @@ final class ServerEngine {
   /// Those that are refused and have not been told, for want of time.
   late final RefusalLine _refused = RefusalLine(
     present: () => _inFlight + _line.length,
+    served: () => _served,
     zone: () => _zone,
   );
 
@@ -1835,14 +1839,10 @@ final class ServerEngine {
   ///
   /// It is asked before anybody knows what was read: that may be half a
   /// request, or one that is never refused. What follows from a refusal is for
-  /// [_countShed].
-  bool _overloadedAt(int nowUs, int waitedUs) {
-    if (_isOver) {
-      _endOverdue();
-      return true;
-    }
-    return _isLate || _isFull || _isBehindAt(nowUs, waitedUs);
-  }
+  /// [_countShed], and from the end of a stop for who asks first
+  /// ([_endOverdue]): that closes the connection it is asked for.
+  bool _overloadedAt(int nowUs, int waitedUs) =>
+      _isOver || _isLate || _isFull || _isBehindAt(nowUs, waitedUs);
 
   /// Whether as many requests are in flight as [ServeOptions.maxInFlight]
   /// lets in.
@@ -2612,6 +2612,10 @@ final class ServerEngine {
         connection,
         refusal: _refuseUnread,
         refuses: () {
+          if (_isOver) {
+            _endOverdue();
+            return true;
+          }
           final nowUs = ServeClock.read();
           return _overloadedAt(nowUs, _currentLagUs(nowUs)) ||
               _isLineTooLong(nowUs);

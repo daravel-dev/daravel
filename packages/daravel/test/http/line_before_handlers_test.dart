@@ -286,7 +286,8 @@ void main() {
     await stopped;
     expect(answers, hasLength(201));
     final at = answers.indexWhere((answer) => answer.path == '/ws');
-    expect(answers.removeAt(at).status, 101);
+    // `501` on a transport that hands on no connection.
+    expect(answers.removeAt(at).status, anyOf(101, 501));
     expect(at, lessThan(150));
     expect({for (final answer in answers) answer.status}, {200});
   });

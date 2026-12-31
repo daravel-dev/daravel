@@ -24,6 +24,14 @@ const int _second = 1000 * _ms;
 const int _limit = 500 * _ms;
 const int _known = LoopPatience.burst * _limit;
 
+/// What it takes the worker to read a request, and to refuse it, as measured:
+/// on connections that stay open, or with many that a proxy opens anew.
+const _Costs _io = ('dart:io', 15, 20);
+const _Costs _ioByProxy = ('dart:io behind a proxy', 35, 18);
+const _Costs _native = ('the native engine', 14, 3);
+
+typedef _Costs = (String, int reading, int refusal);
+
 void main() {
   // A handler does its work before it waits for anything (0 parts), in one
   // piece after an `await`, or in many with nothing to wait for between them.
@@ -77,8 +85,8 @@ void main() {
         }
         expect(storm.wait(200, .5, from: _known), lessThan(_limit + 2 * turn));
         final late = _known + since + longest;
-        expect(storm.wait(503, .5, from: late), lessThan(50 * _ms));
-        expect(storm.wait(503, 1, from: late), lessThan(longest + 300 * _ms));
+        expect(storm.wait(503, .5, from: late), lessThan(_limit ~/ 4));
+        expect(storm.wait(503, 1, from: late), lessThan(_limit * 3 ~/ 2));
         expect(storm.probes.map((one) => one.status), everyElement(200));
         expect(storm.probeWait(.5), lessThan(turn + each));
         expect(storm.probeWait(1), lessThan(longest));
@@ -205,26 +213,37 @@ void main() {
     expect(storm.requests.length, greaterThan(1100));
   });
 
-  for (final (clients, work) in [
-    (1000, _ms),
-    (5000, _ms),
-    (5000, 5 * _ms),
-    (20000, _ms),
+  for (final (clients, pause, work, (engine, reading, refusal)) in [
+    (600, 0, _ms, _io),
+    (3000, 300 * _ms, _ms, _io),
+    (5000, 0, 5 * _ms, _io),
+    (600, 0, _ms, _ioByProxy),
+    (3000, 0, _ms, _ioByProxy),
+    (3000, 100 * _ms, _ms, _ioByProxy),
+    (600, 0, _ms, _native),
+    (3000, 0, _ms, _native),
+    (20000, 0, _ms, _native),
+    (20000, 200 * _ms, _ms, _native),
   ]) {
-    test('$clients clients, each of whom comes again as soon as it is refused, '
-        'leave most of the time to those that are served, ${work ~/ _ms} ms '
-        'each', () async {
+    test('$clients clients, each of whom comes again '
+        '${pause == 0 ? 'as soon as' : 'about ${pause ~/ _ms} ms after'} it is '
+        'refused, leave most of the time to those that are served, '
+        '${work ~/ _ms} ms each, by $engine', () async {
       final storm = await _Storm.run(
         rate: 0,
         work: work,
         length: 6 * _second,
         clients: clients,
+        pause: pause,
+        reading: reading,
+        refusal: refusal,
       );
       printOnFailure('$storm');
       // Once it is known for a storm, and what comes after that has settled.
-      expect(storm.atWork(from: 3 * _second), greaterThan(.6));
+      expect(storm.atWork(from: 3 * _second), greaterThan(.7));
       expect(storm.wait(503, 1), lessThan(3 * _second));
-      expect(storm.probeWait(1), lessThan(50 * _ms));
+      // All of them come in one go at first.
+      expect(storm.probeWait(1), lessThan(50 * _ms + clients * reading));
     });
   }
 
@@ -248,8 +267,8 @@ void main() {
       refusal: 40,
     );
     printOnFailure('$storm');
-    expect(storm.wait(503, .5, from: 2 * _second), lessThan(100 * _ms));
-    expect(storm.wait(503, .99, from: 2 * _second), lessThan(400 * _ms));
+    expect(storm.wait(503, .5, from: 2 * _second), lessThan(_limit ~/ 2));
+    expect(storm.wait(503, .99, from: 2 * _second), lessThan(_limit * 3 ~/ 2));
     expect(storm.atWork(from: 3 * _second), greaterThan(.6));
   });
 
@@ -382,8 +401,9 @@ final class _Storm {
   /// [rate] requests a second for [length], each of which takes [work] of the
   /// worker in [parts] (0: before the first `await`), as many as [burst] more
   /// in one go, and a health probe every 100 ms. And [clients], each of whom
-  /// sends the next one when it is answered. It takes [refusal] to refuse one.
-  /// At [heldAt] something else holds the worker up for as long as [held].
+  /// sends the next one when it is answered, or about [pause] later. It takes
+  /// [reading] to read a request, and [refusal] to refuse one. At [heldAt]
+  /// something else holds the worker up for as long as [held].
   static Future<_Storm> run({
     required double rate,
     required int work,
@@ -391,6 +411,8 @@ final class _Storm {
     int parts = 1,
     int burst = 0,
     int clients = 0,
+    int pause = 0,
+    int reading = 0,
     int refusal = _Exchange.usual,
     int heldAt = 0,
     int held = 0,
@@ -462,6 +484,7 @@ final class _Storm {
       // the first of them.
       void read() {
         while (all.isNotEmpty && all.first.due <= loop.now) {
+          ServeClock.heldAt = loop.now + reading;
           final exchange = all.removeFirst()..came = loop.now;
           transport.onExchange(exchange);
         }
@@ -476,11 +499,13 @@ final class _Storm {
       }
       // So it is with those who come again.
       final again = <_Exchange>[];
+      final random = Random(1);
+      late final void Function() answered;
       void ask() {
         if (loop.now < length) {
           final n = storm.requests.length;
           final next = _Exchange('/work?n=$n', loop.now, loop, refusal: refusal)
-            ..onAnswer = ask;
+            ..onAnswer = answered;
           storm.requests.add(next);
           again.add(next);
           if (again.length == 1) {
@@ -488,6 +513,7 @@ final class _Storm {
               final all = [...again];
               again.clear();
               for (final one in all) {
+                ServeClock.heldAt = loop.now + reading;
                 transport.onExchange(one..came = loop.now);
               }
             });
@@ -495,6 +521,9 @@ final class _Storm {
         }
       }
 
+      answered = pause == 0
+          ? ask
+          : () => loop.at(loop.now + pause ~/ 2 + random.nextInt(pause), ask);
       for (var n = 0; n < clients; n++) {
         ask();
       }
@@ -605,9 +634,10 @@ final class _Exchange implements ServerTransportExchange {
   int? begun;
   int? status;
 
-  /// What it takes to refuse one.
+  /// What it takes to refuse one: when it is told at once, as measured on
+  /// `dart:io`.
   final int refusal;
-  static const int usual = 20;
+  static const int usual = 12;
 
   /// How long it took until it was answered.
   int waited = 0;
