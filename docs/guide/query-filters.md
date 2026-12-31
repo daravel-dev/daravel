@@ -160,7 +160,6 @@ request without either, and `null` leaves an end open:
 `Filter.range().withDefault([100, null])`. The names with an underscore
 (`enum_`, `in_`, `null_`) avoid Dart keywords.
 
-
 With both ends, `Filter.dateRange()` compares with the start of the last day,
 as `BETWEEN` does: send the end with its time to take in the day up to its
 last second (`end_date=2026-12-31 23:59:59`). A column with fractions of a

@@ -413,7 +413,6 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut;
 command berakhir dengan error saat tidak ada user dengan id itu, dan pesan
 dijawab dengan error setelah user itu dihapus.
 
-
 ```json
 {
   "mcpServers": {

@@ -387,7 +387,6 @@ carries only protocol messages; logs and `print` go to stderr.
 an error when nobody has that id, and a message is answered with an error once
 the user is deleted.
 
-
 ```json
 {
   "mcpServers": {

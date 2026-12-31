@@ -168,7 +168,6 @@ adalah list berisi dua batas, untuk request tanpa satu pun batas, dan `null`
 membiarkan satu batas terbuka: `Filter.range().withDefault([100, null])`.
 Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari keyword Dart.
 
-
 Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
 terakhir, seperti `BETWEEN`: kirim batas akhir beserta jamnya agar hari itu
 ikut sampai detik terakhirnya (`end_date=2026-12-31 23:59:59`). Kolom dengan
