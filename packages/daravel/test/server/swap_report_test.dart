@@ -580,6 +580,26 @@ void main() {
     expect(log, hasLength(2));
     expect(log, everyElement(contains('serve:swap')));
   });
+
+  test('the keeper of a port is the server that serves on it and goes '
+      'on', () async {
+    Future<int?> keeper({int port = 8000, int at = 8000}) =>
+        keeperOf(base.path, port, at: at);
+    expect(await keeper(), isNull);
+    final report = await launcher();
+    expect(await keeper(), isNull, reason: 'it names no port');
+    report.serving(hangupSwaps: true, ports: [8000, 8001]);
+    expect(await keeper(), pid);
+    expect(await keeper(at: 8001), pid);
+    expect(await keeper(at: 8002), isNull, reason: 'the port of another');
+    expect(await keeper(port: 9000), isNull);
+    report.swapping();
+    expect(await keeper(), pid);
+    report.stopping();
+    expect(await keeper(), isNull, reason: 'it lets go of it');
+    await report.close();
+    expect(await keeper(), isNull);
+  });
 }
 
 final class _Lines implements LogHandler {

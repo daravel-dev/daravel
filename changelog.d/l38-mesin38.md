@@ -1,6 +1,11 @@
 ### Upgrade notes
 
+- A server with a launcher (`APP_PROCESSES` above 1, or `SERVER_SWAP=true`) that finds its port taken by a running server of the same application, on the same machine and with the same `storage/`, ends after 2 seconds instead of 12. A script that starts the new server before it stops the old one has to turn that around, or use `serve:swap`. A server that is stopping is waited for as before.
 - `Http`: a gzip answer that ends in the middle throws a `ConnectionException` now, where it was a successful response with a short body, as it is in Laravel. `retry` tries such a call again. Catch it where a call handled only the status. A client from `HttpClientFactory(clientFactory:)` uncompresses its answers itself, as before.
+
+### Changed
+
+- The start of a server with a launcher names the server of the same application that has its port, with its pid, and says what to do about it: `the server of this application with pid 4242 serves on port 8000`. It said `another program listens on port 8000`, and waited 10 seconds for it to end, though nobody had stopped it.
 
 ### Fixed
 

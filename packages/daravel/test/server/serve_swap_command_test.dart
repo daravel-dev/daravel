@@ -146,6 +146,49 @@ void main() {
     expect(await served(port), '1');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  group('a second server on the port', () {
+    const settings = {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'};
+
+    test('ends soon and names the one that serves there', () async {
+      await serve(settings);
+      // Not that of `dart`, which on Windows starts the program as its child.
+      final report = jsonDecode(
+        File(
+          p.join(directory.path, 'storage', 'framework', 'server-$port.json'),
+        ).readAsStringSync(),
+      );
+      final {'pid': Object? pid} = report as Map<String, Object?>;
+      final clock = Stopwatch()..start();
+      final second = await Process.run(
+        Platform.resolvedExecutable,
+        [program],
+        environment: {...environment, ...settings},
+      );
+      expect(second.exitCode, isNot(0));
+      expect(
+        '${second.stdout}${second.stderr}',
+        allOf(contains('pid $pid '), contains('port $port')),
+      );
+      expect(clock.elapsed, lessThan(const Duration(seconds: 8)));
+      expect(await served(port), '1');
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'takes it over from one that stops',
+      () async {
+        final first = await serve(settings);
+        output.clear();
+        release('2');
+        first.kill();
+        await serve(settings);
+        expect(await first.exitCode, 0);
+        expect(await served(port), '2');
+      },
+      testOn: '!windows', // Where a signal ends it at once.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  });
+
   for (final settings in [
     {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
     // One process and its launcher; its state is its own, as without it.

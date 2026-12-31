@@ -296,11 +296,9 @@ Future<bool> _isHeld(File lock) async {
   }
 }
 
-/// The ports on which the server with `APP_PORT` [port] of the application at
-/// [basePath] serves now: others after every other swap. Empty when it does
-/// not tell.
-@internal
-Future<List<int>> servingPorts(String basePath, int port) async {
+/// What the server with `APP_PORT` [port] of the application at [basePath]
+/// tells of itself; null when none runs here, or it does not tell.
+Future<_Reported?> _reportedHere(String basePath, int port) async {
   final name = p.join(basePath, 'storage', 'framework', 'server-$port');
   final lock = File('$name.lock');
   try {
@@ -309,14 +307,33 @@ Future<List<int>> servingPorts(String basePath, int port) async {
       if (reported != null &&
           reported.isOf(lock) &&
           reported.host == Platform.localHostname) {
-        return reported.ports;
+        return reported;
       }
     }
   } on FileSystemException {
     // Not to be read by this user.
   }
-  return const [];
+  return null;
 }
+
+/// The ports on which the server with `APP_PORT` [port] of the application at
+/// [basePath] serves now: others after every other swap. Empty when it does
+/// not tell.
+@internal
+Future<List<int>> servingPorts(String basePath, int port) async =>
+    (await _reportedHere(basePath, port))?.ports ?? const [];
+
+/// The pid of the server with `APP_PORT` [port] of the application at
+/// [basePath] when it serves on port [at] and goes on to: it lets go of that
+/// port only once somebody stops it. Null when it stops already, or when
+/// nothing tells of one.
+Future<int?> keeperOf(String basePath, int port, {required int at}) async =>
+    switch (await _reportedHere(basePath, port)) {
+      final server?
+          when server.state != 'stopping' && server.ports.contains(at) =>
+        server.pid,
+      _ => null,
+    };
 
 final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 

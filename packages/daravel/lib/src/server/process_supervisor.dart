@@ -196,6 +196,11 @@ final class ProcessSupervisor {
   @internal
   SwapReport? report;
 
+  /// The pid of another server of this application that serves on a port and
+  /// does not stop ([keeperOf]); null when nothing tells.
+  @internal
+  Future<int?> Function(int port)? keeper;
+
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
 
@@ -476,7 +481,8 @@ final class ProcessSupervisor {
   /// Waits until nobody listens on the ports of the first generation: what
   /// accepts there before a child runs is another program, which [_waitReady]
   /// would take for the child. One that is stopping may still let go of them;
-  /// a [StateError] when it does not within [_portsAllowance].
+  /// a [StateError] when it does not within [_portsAllowance], and at once
+  /// when it is a server that goes on ([keeper]).
   Future<void> _waitForPorts() async {
     final allowed = _atMost(_portsAllowance, options.readyTimeout);
     final watch = Stopwatch()..start();
@@ -489,6 +495,14 @@ final class ProcessSupervisor {
       final index = taken.indexOf(true);
       if (index < 0) {
         return;
+      }
+      if (await keeper?.call(portOf(index)) case final pid?) {
+        // Started a second time by mistake: it would wait in vain.
+        throw StateError(
+          'Process $index could not be started: the server of this '
+          'application with pid $pid serves on port ${portOf(index)}. Stop '
+          'that one first, or give it a new release with `serve:swap`.',
+        );
       }
       final why = 'another program listens on port ${portOf(index)}';
       if (watch.elapsed >= allowed) {

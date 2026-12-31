@@ -3429,6 +3429,11 @@ final class Application {
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       )..report = report;
+      if (report == null) {
+        // Another server may have the port; one that has gone left its report.
+        supervisor.keeper = (port) =>
+            keeperOf(probe.basePath, options.port, at: port);
+      }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
