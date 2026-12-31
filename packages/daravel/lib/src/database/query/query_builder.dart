@@ -2486,8 +2486,28 @@ final class QueryBuilder implements Subquery {
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
-  }) async {
-    _refuseConditions('insertGetId');
+  }) {
+    // Without a future of its own on a connection that is open: each model
+    // that is created comes this way.
+    try {
+      _refuseConditions('insertGetId');
+      final executor = _db.readyExecutor(_connection);
+      if (executor != null && executor.dialect != SqlDialect.sqlite) {
+        final compiled = QueryGrammar.forDialect(executor.dialect)
+            .compileInsertGetId(_ast.table, row, _ast.ownColumn(idColumn));
+        return executor.insertGetId(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future<Object?>.error(error, stack);
+    }
+    return _insertGetId(row, idColumn);
+  }
+
+  /// [insertGetId] on SQLite, or on a connection that has to be opened.
+  Future<Object?> _insertGetId(
+    Map<String, Object?> row,
+    String idColumn,
+  ) async {
     // As they are now: the caller may change both while this waits.
     final table = _ast.table;
     final id = _ast.ownColumn(idColumn);
@@ -2498,10 +2518,10 @@ final class QueryBuilder implements Subquery {
     final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(table, written, id);
-    if (!grammar.supportsReturning) {
+    if (executor.dialect != SqlDialect.sqlite) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
-    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
+    if (written.containsKey(id)) {
       final rows = await executor.select(compiled.sql, compiled.bindings);
       return rows.firstOrNull?.values.first;
     }
