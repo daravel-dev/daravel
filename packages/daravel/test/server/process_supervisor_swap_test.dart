@@ -487,6 +487,30 @@ void main() {
       await starting;
       expect(children, hasLength(2));
     });
+
+    test('that is this application itself is not waited for, also where it '
+        'serves after a swap', () async {
+      for (final at in [port + 1, port + 2]) {
+        final other = await foreign(at);
+        final manager = supervisor(readyTimeout: const Duration(seconds: 5))
+          ..keeper = ((asked) async => asked == at ? 4242 : null);
+        addTearDown(manager.stop);
+        final watch = Stopwatch()..start();
+        await expectLater(
+          manager.start(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              allOf(contains('pid 4242 '), contains('port $at.')),
+            ),
+          ),
+        );
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+        expect(children, isEmpty);
+        await other.close(force: true);
+      }
+    });
   });
 
   group('a new child whose start hangs', () {

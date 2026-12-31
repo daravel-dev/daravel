@@ -466,8 +466,9 @@ percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Start
 server juga memeriksa port-port itu, sebelum proses pertama dijalankan: sebuah
 peringatan menyebut port yang dipakai program lain, dan start gagal bila port itu
 masih dipakai setelah 10 detik, atau setelah `SERVER_READY_TIMEOUT` bila itu lebih
-singkat. Bila yang melayani di sana adalah server dari aplikasi ini sendiri yang
-tidak sedang berhenti, misalnya karena server dijalankan dua kali tanpa sengaja,
+singkat. Bila yang melayani di sana, atau di port bank yang lain setelah swap,
+adalah server dari aplikasi ini sendiri yang tidak sedang berhenti, misalnya
+karena server dijalankan dua kali tanpa sengaja,
 start gagal setelah dua detik dan menyebut pid server itu; server yang sedang
 berhenti ditunggu. Pemeriksaan ini tidak diulang: program yang mengambil sebuah port di
 antara pemeriksaan ini dan saat prosesnya listen dikira proses itu, sampai proses

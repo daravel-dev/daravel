@@ -488,6 +488,20 @@ final class ProcessSupervisor {
     final watch = Stopwatch()..start();
     var told = false;
     while (!_stopping) {
+      if (keeper case final keeper?) {
+        // Started a second time by mistake: it would wait in vain, or serve
+        // beside the other, which has the ports of the other bank after a swap.
+        for (final port in allPorts) {
+          final pid = await keeper(port);
+          if (pid != null && await _accepts(port)) {
+            throw StateError(
+              'The server could not be started: the server of this '
+              'application with pid $pid serves on port $port. Stop that one '
+              'first, or give it a new release with `serve:swap`.',
+            );
+          }
+        }
+      }
       final taken = await Future.wait([
         for (final port in ports)
           _accepts(port, within: const Duration(milliseconds: 500)),
@@ -495,14 +509,6 @@ final class ProcessSupervisor {
       final index = taken.indexOf(true);
       if (index < 0) {
         return;
-      }
-      if (await keeper?.call(portOf(index)) case final pid?) {
-        // Started a second time by mistake: it would wait in vain.
-        throw StateError(
-          'Process $index could not be started: the server of this '
-          'application with pid $pid serves on port ${portOf(index)}. Stop '
-          'that one first, or give it a new release with `serve:swap`.',
-        );
       }
       final why = 'another program listens on port ${portOf(index)}';
       if (watch.elapsed >= allowed) {

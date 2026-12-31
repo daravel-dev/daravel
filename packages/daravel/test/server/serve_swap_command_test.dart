@@ -174,6 +174,30 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 3)));
 
     test(
+      'ends soon as well where the first serves on its other port since a '
+      'swap',
+      () async {
+        await serve(settings);
+        release('2');
+        final swapped = await swap();
+        expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
+        final second = await Process.run(
+          Platform.resolvedExecutable,
+          [program],
+          environment: {...environment, ...settings},
+        );
+        expect(second.exitCode, isNot(0));
+        expect(
+          '${second.stdout}${second.stderr}',
+          contains('serves on port ${port + 1}'),
+        );
+        expect(await served(port + 1), '2');
+      },
+      testOn: '!windows', // It has no SIGHUP.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test(
       'takes it over from one that stops',
       () async {
         final first = await serve(settings);

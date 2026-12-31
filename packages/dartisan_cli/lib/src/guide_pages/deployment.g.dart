@@ -432,9 +432,9 @@ counts as one more exit and as such a start. The start of the server looks at
 the ports too, before it starts the first process: a warning names one that
 another program has, and the start fails when that is still so after 10 seconds,
 or after `SERVER_READY_TIMEOUT` when that is shorter. When it is a server of
-this application that serves there and does not stop, such as one that was
-started a second time by mistake, the start fails after two seconds and names
-its pid; one that stops is waited for. It does not look again: a
+this application that serves there, or on the ports of the other bank after a
+swap, and does not stop, as after a second start by mistake, the start fails
+after two seconds and names its pid; one that stops is waited for. It does not look again: a
 program that takes a port between this look and the moment the process listens
 is taken for the process, until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without
