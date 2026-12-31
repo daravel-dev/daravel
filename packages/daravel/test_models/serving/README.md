@@ -86,6 +86,17 @@ somebody waited when the last call ended. Who came after that, on a connection
 that was open, was served until the time was over, and the others were cut off
 without an answer. The test is in `test/http/line_before_handlers_test.dart`.
 
+## The same rules on the code
+
+`test/http/random_stops_test.dart` has the engine itself take loads, failures and
+stops at random, 450 of them, on a transport and an event loop of the test's own,
+and asks after each turn of that loop what is asked here: one end, `inFlight`, the
+places, the order, a stop that ends in its time, at once when nobody is left, and
+begins nothing once it is forced. One of its tests has a course that the model
+showed and chance did not find: the last in line is refused when nobody is at work
+any more. It does not cover `dart:io`, nor half of the time of a stop, which is
+measured by a clock that a test cannot hold.
+
 ## What it leaves out
 
 How long anything takes, and with it who is refused in a storm and what share the
