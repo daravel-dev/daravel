@@ -267,7 +267,8 @@ database connections: count the `maxProcesses` of every supervisor into the
   they start again when the server is started again.
 - **`horizon:pause`** makes every worker stop taking jobs while the running
   ones finish; `horizon:continue` lets them take jobs again. An `auto`
-  supervisor keeps its number of workers while it is paused.
+  supervisor keeps its number of workers while it is paused, and, unless it
+  has `force`, while the application is down.
 
 ### Under an orchestrator
 
@@ -507,7 +508,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 
 | Method and path | Answers |
 | :-- | :-- |
-| `GET /stats` | Status, whether the application is `down`, jobs a minute, jobs of the past hour, failed jobs of the past week, workers, estimated wait per queue |
+| `GET /stats` | Status, whether the application is `down` (`null` when its maintenance store does not say within a second), jobs a minute, jobs of the past hour, failed jobs of the past week, workers, estimated wait per queue |
 | `GET /workload` | Each queue of each supervisor: jobs waiting, workers, estimated wait in seconds |
 | `GET /masters` | The master's state and the workers of each supervisor |
 | `GET /stream` | Server-sent events: `stats` and `workload` every second |
@@ -523,7 +524,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | Command | Does |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Runs the supervisors in this process |
-| `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`, and whether its workers wait because the application is down; exit code 1 when inactive |
+| `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`, and whether its workers wait because the application is down, or that this is not known; exit code 1 when inactive |
 | `horizon:list` | The workers: name, supervisor, queues, jobs processed, busy; then the last attempts killed past their timeout |
 | `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance, and whether it is `running`, `paused` or `inactive` |
 | `horizon:pause`, `horizon:continue` | Every worker stops taking jobs; takes them again |

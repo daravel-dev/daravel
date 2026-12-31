@@ -279,7 +279,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
   mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
-  selama dijeda.
+  selama dijeda, dan, kecuali punya `force`, selama aplikasi sedang down.
 
 ### Di bawah orchestrator
 
@@ -530,7 +530,7 @@ route sebuah tab dashboard. Path berada di bawah
 
 | Method dan path | Jawaban |
 | :-- | :-- |
-| `GET /stats` | Status, apakah aplikasi sedang `down`, job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
+| `GET /stats` | Status, apakah aplikasi sedang `down` (`null` bila maintenance store-nya tidak menjawab dalam satu detik), job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
 | `GET /workload` | Setiap queue dari setiap supervisor: job menunggu, worker, perkiraan waktu tunggu dalam detik |
 | `GET /masters` | State master dan worker setiap supervisor |
 | `GET /stream` | Server-sent events: `stats` dan `workload` setiap detik |
@@ -546,7 +546,7 @@ route sebuah tab dashboard. Path berada di bawah
 | Perintah | Fungsi |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Menjalankan supervisor di proses ini |
-| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`, dan apakah worker-nya menunggu karena aplikasi sedang down; exit code 1 bila inactive |
+| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`, dan apakah worker-nya menunggu karena aplikasi sedang down, atau bahwa hal itu tidak diketahui; exit code 1 bila inactive |
 | `horizon:list` | Worker: nama, supervisor, queue, job yang diproses, sibuk; lalu percobaan terakhir yang dibunuh karena melewati timeout |
 | `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |

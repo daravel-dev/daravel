@@ -113,7 +113,7 @@ const b=el('tbody');for(const r of rows){const tr=el('tr');for(const c of cols){
 function two(main,sub,code){const d=el('div');d.append(el('div',code?'code':'',main));if(sub)d.append(el('div','sub',sub));return d;}
 function tags(list){const d=el('div');for(const t of list||[])d.append(el('span','tag',t));return d;}
 function stats(s){const box=document.getElementById('view-dashboard');const st=el('div','stats');
-for(const [v,l] of [[s.status+(s.down?' (down)':''),'status'],[fmt(s.jobsPerMinute),'jobs / minute'],[fmt(s.recentJobs),'jobs past hour'],[fmt(s.failedJobs),'failed past week'],[fmt(s.processes),'processes']]){const c=el('div','stat');c.append(el('div','v',v),el('div','l',l));st.append(c);}
+for(const [v,l] of [[s.status+(s.down?' (down)':s.down===null?' (down: not known)':''),'status'],[fmt(s.jobsPerMinute),'jobs / minute'],[fmt(s.recentJobs),'jobs past hour'],[fmt(s.failedJobs),'failed past week'],[fmt(s.processes),'processes']]){const c=el('div','stat');c.append(el('div','v',v),el('div','l',l));st.append(c);}
 const w=el('div');box.replaceChildren(st,w);return w;}
 function workload(rows,box){table(box,[{label:'Queue',cell:x=>two(x.name,x.connection+' · '+x.supervisor,true)},{label:'Jobs',n:1,cell:x=>fmt(x.length)},{label:'Processes',n:1,cell:x=>fmt(x.processes)},{label:'Wait',n:1,cell:x=>x.wait==null?'-':x.wait+' s'}],rows,'No queues.');}
 function live(d){if(tab==='dashboard')workload(d.workload,stats(d.stats));if(tab==='workload')workload(d.workload,document.getElementById('view-workload'));}

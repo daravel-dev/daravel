@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'maintenance.dart';
 import 'signals.dart';
 import 'ui.dart';
 import 'store/horizon_store.dart';
@@ -245,16 +246,6 @@ abstract final class HorizonDashboard {
     }
   }
 
-  /// Whether the application is down, so that the workers wait (but for
-  /// those of a supervisor with `force`), as Laravel Horizon's page says.
-  static Future<bool> _isDown() async {
-    try {
-      return await _queues.isDownForMaintenance?.call() ?? false;
-    } on Object {
-      return false;
-    }
-  }
-
   /// The workers of each supervisor in [status], as a list per name.
   static Map<String, List<Object?>> _supervisorsOf(
     Map<String, Object?> status,
@@ -296,7 +287,12 @@ abstract final class HorizonDashboard {
         final summary = await _call('summary', (s) => s.summary()) ?? const {};
         return _snapshots[key] = _Snapshot(
           now,
-          _statsOf(status, loads, summary, isDown: await _isDown()),
+          _statsOf(
+            status,
+            loads,
+            summary,
+            isDown: await isAppDown(Container.current.make<Application>()),
+          ),
           loads,
         );
       } finally {
@@ -362,7 +358,7 @@ abstract final class HorizonDashboard {
     Map<String, Object?> status,
     List<Map<String, Object?>> loads,
     Map<Object?, Object?> summary, {
-    required bool isDown,
+    required bool? isDown,
   }) {
     final supervisors = _supervisorsOf(status);
     return {

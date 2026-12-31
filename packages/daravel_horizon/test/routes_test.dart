@@ -140,7 +140,7 @@ void main() {
     expect(response.jsonMap['down'], isTrue);
     expect(response.jsonMap['status'], 'inactive', reason: 'as Laravel has it');
     final page = await client.get('/horizon');
-    expect(page.body, contains("s.status+(s.down?' (down)':'')"));
+    expect(page.body, contains("s.status+(s.down?' (down)':"));
   });
 
   test('stats: Laravel Horizon\'s fields', () async {

@@ -7,6 +7,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:meta/meta.dart';
 
 import 'config.dart';
+import 'maintenance.dart';
 import 'events.dart';
 import 'master.dart';
 import 'routes.dart';
@@ -299,11 +300,18 @@ final class HorizonStatusCommand extends DaravelCommand {
     final state = await HorizonSignals.status(_signals(app), _name(app));
     final value = state['state'];
     stdout.writeln('Horizon is $value.');
-    final isDown = app.container.make<QueueManager>().isDownForMaintenance;
-    if (value == 'running' && (await isDown?.call() ?? false)) {
-      stdout.writeln(
-        'The application is down: only supervisors with force take jobs.',
-      );
+    if (value == 'running') {
+      final line = switch (await isAppDown(app)) {
+        true =>
+          'The application is down: only supervisors with force take jobs.',
+        null =>
+          'Whether the application is down is not known: its maintenance '
+              'store does not answer.',
+        false => null,
+      };
+      if (line != null) {
+        stdout.writeln(line);
+      }
     }
     final timedOut = (state['timedOut'] as List<Object?>?)?.length ?? 0;
     if (timedOut > 0) {

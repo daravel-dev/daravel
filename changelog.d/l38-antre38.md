@@ -1,7 +1,7 @@
 ### Added
 
 - `dartisan queue:work --force`, `force` of Horizon's `SupervisorPlan` and `evenInMaintenanceMode()` on a scheduled task: what works all the same while the application is down, as in Laravel.
-- `daravel_horizon`: `horizon:status` and the dashboard say when the application is down, so that a queue which stands still explains itself; `GET /stats` has `down`. An `auto` supervisor starts no more workers then, as while it is paused.
+- `daravel_horizon`: `horizon:status` and the dashboard say when the application is down, or that it is not known, so that a queue which stands still explains itself; `GET /stats` has `down`. An `auto` supervisor starts no more workers then, as while it is paused.
 
 ### Upgrade notes
 
