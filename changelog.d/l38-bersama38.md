@@ -2,7 +2,6 @@
 
 - `dartisan migrate:rollback` and `migrate:reset` leave `personal_access_tokens` in place while it has rows, or while the table `migrations` holds another migration that makes it, by its name, such as the one of `php artisan install:api`. They dropped it, and with it the logins of everybody, also those of a Laravel application on the same database. The output has the statement that drops the table. The migration itself is no longer recorded after that; the next `dartisan migrate` keeps the table and records it again, so run it before a `php artisan migrate` of Laravel 10 or older, whose migration has the same name.
 - `dartisan migrate` says on stderr which columns a table lacks that it found and kept, with the statement that adds them, at each run until they are there. Its exit code stays 0.
-
 - `dartisan migrate:rollback` and `migrate:reset` leave `features` in place in the same way, while it has rows or while a migration of Pennant's under another date is recorded.
 
 ### Fixed
