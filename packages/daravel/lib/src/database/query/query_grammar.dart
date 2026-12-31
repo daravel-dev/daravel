@@ -1328,7 +1328,7 @@ abstract class QueryGrammar {
   /// the lock keeps its address until the transaction ends.
   @internal
   CompiledQuery? compileWriteLock(QueryAst query, {required bool delete}) {
-    if (dialect != SqlDialect.postgres || !_narrowed(query)) {
+    if (dialect != SqlDialect.postgres || !isNarrowed(query)) {
       return null;
     }
     _refuseUnwritable(query);
@@ -1534,13 +1534,14 @@ abstract class QueryGrammar {
   };
 
   /// Whether an update or a delete of [query] needs more than its wheres.
-  static bool _narrowed(QueryAst query) =>
+  @internal
+  static bool isNarrowed(QueryAst query) =>
       query.joins.isNotEmpty || query.limit != null || query.offset != null;
 
   /// The table an update or a delete of [query] writes; on MySQL with its
   /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
   String _writeTable(QueryAst query, Compilation c) {
-    if (!_narrowed(query)) {
+    if (!isNarrowed(query)) {
       return wrap(query.table);
     }
     return c._taken(() {
@@ -1561,7 +1562,7 @@ abstract class QueryGrammar {
     String lock,
     List<Object?>? locked,
   ) {
-    if (_narrowed(query) && !dialect.isMySqlFamily) {
+    if (isNarrowed(query) && !dialect.isMySqlFamily) {
       final address = _address(query).map(wrap).join(', ');
       if (locked case [final tables, final rows]) {
         return ' WHERE ($address) IN (SELECT * FROM unnest('
@@ -1623,7 +1624,7 @@ abstract class QueryGrammar {
   /// name before the address does. Null for any other write.
   @internal
   CompiledQuery? compileAddressColumns(QueryAst query) {
-    if (dialect != SqlDialect.sqlite || !_narrowed(query)) {
+    if (dialect != SqlDialect.sqlite || !isNarrowed(query)) {
       return null;
     }
     final names = query.table

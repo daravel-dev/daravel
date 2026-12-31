@@ -2651,14 +2651,18 @@ final class QueryBuilder implements Subquery {
   /// On PostgreSQL such a write is two statements in a transaction (inside
   /// an open one, a savepoint): the first locks the rows, the second writes
   /// them.
-  Future<int> update(Map<String, Object?> values) {
-    final query = _ast.clone();
-    final written = {...values};
-    return _write(
-      query,
-      (grammar, locked) => grammar.compileUpdateOf(locked, query, written),
-    );
-  }
+  Future<int> update(Map<String, Object?> values) =>
+      _update(_ast.clone(), {...values});
+
+  /// [update] for the models: of a builder and with [values] that nobody else
+  /// holds, so neither is copied.
+  @internal
+  Future<int> updateHeld(Map<String, Object?> values) => _update(_ast, values);
+
+  Future<int> _update(QueryAst query, Map<String, Object?> values) => _write(
+    query,
+    (grammar, locked) => grammar.compileUpdateOf(locked, query, values),
+  );
 
   /// Runs the write of [query] that [compile] gives, after the statement
   /// that locks its rows where there is one. [query] is a copy: the caller's
@@ -2668,6 +2672,32 @@ final class QueryBuilder implements Subquery {
     CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
     compile, {
     bool delete = false,
+  }) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as each save of a model is.
+    if (!QueryGrammar.isNarrowed(query)) {
+      try {
+        if (_db.readyExecutor(_connection) case final executor?) {
+          final write = compile(
+            QueryGrammar.forDialect(executor.dialect),
+            null,
+          );
+          return executor.execute(write.sql, write.bindings);
+        }
+      } catch (error, stack) {
+        return Future<int>.error(error, stack);
+      }
+    }
+    return _writeInSteps(query, compile, delete: delete);
+  }
+
+  /// [_write] of a query that may need more than one statement, or whose
+  /// connection has to be opened.
+  Future<int> _writeInSteps(
+    QueryAst query,
+    CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
+    compile, {
+    required bool delete,
   }) async {
     final executor =
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);

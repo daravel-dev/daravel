@@ -143,8 +143,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       _on((b) => b.orWhereNot(nested));
 
   /// Rows whose primary key is [key].
-  ModelQuery<T> whereKey(Object? key) =>
-      where(_qualify(definition.primaryKey), key);
+  ModelQuery<T> whereKey(Object? key) => where(_qualifiedKey, key);
 
   /// Rows whose primary key is not [key].
   ModelQuery<T> whereKeyNot(Object? key) =>
@@ -1357,8 +1356,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       return null;
     }
     final value = where.value;
-    return (value is int || value is String) &&
-            where.column == _qualify(definition.primaryKey)
+    return (value is int || value is String) && where.column == _qualifiedKey
         ? value
         : null;
   }
@@ -2172,6 +2170,10 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   String _qualify(String column) =>
       column.contains('.') ? column : '$tableName.$column';
+
+  String get _qualifiedKey => _tableAlias == null
+      ? definition.qualifiedKey
+      : _qualify(definition.primaryKey);
 
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a

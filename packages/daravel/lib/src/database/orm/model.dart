@@ -1167,6 +1167,16 @@ abstract base class Model extends _ModelHooks {
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
 
+  /// A query on the model's table for one statement of a save: it asks for no
+  /// scope, so it needs no [ModelQuery].
+  QueryBuilder _table() {
+    final definition = modelDefinition;
+    return database.table(definition.table, connection: definition.connection);
+  }
+
+  Future<int> _updateRow(Object? key, Map<String, Object?> values) =>
+      _table().where(modelDefinition.qualifiedKey, key).updateHeld(values);
+
   /// The key a model that exists finds its row by (Laravel's
   /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
   /// read or last saved with. In the observers of a save that changed the
@@ -1393,11 +1403,11 @@ abstract base class Model extends _ModelHooks {
         final changes = _changesToRow();
         final written = _forDriver(changes);
         var key = keyForSaveQuery;
-        var affected = await _query().whereKey(key).builder.update(written);
+        var affected = await _updateRow(key, written);
         // Another save of this model has given the row its new key meanwhile.
         while (affected == 0 && '$key' != '$keyForSaveQuery') {
           key = keyForSaveQuery;
-          affected = await _query().whereKey(key).builder.update(written);
+          affected = await _updateRow(key, written);
         }
         if (changes[modelDefinition.primaryKey] case final newKey?) {
           // The new key is this model's once its row has it: the row that
@@ -1513,11 +1523,8 @@ abstract base class Model extends _ModelHooks {
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     final isCounted = modelDefinition.keyType == .autoInt;
     final answer = isCounted
-        ? _query().builder.insertGetId(
-            row,
-            idColumn: modelDefinition.primaryKey,
-          )
-        : _query().builder.insert(row);
+        ? _table().insertGetId(row, idColumn: modelDefinition.primaryKey)
+        : _table().insert(row);
     _inserting = _PendingInsert(
       database.transactionOn(modelDefinition.connection),
       values,

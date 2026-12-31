@@ -224,6 +224,12 @@ final class ModelDefinition<T extends Model> {
   /// The primary key column (`$primaryKey`, `id`).
   final String primaryKey;
 
+  /// [primaryKey] with the table before it, as a query for one key names it.
+  @internal
+  late final String qualifiedKey = primaryKey.contains('.')
+      ? primaryKey
+      : '$table.$primaryKey';
+
   /// How primary keys are made: auto-increment, UUID or ULID.
   final KeyType keyType;
 
