@@ -318,6 +318,9 @@ final class OrderShipped extends Mailable with ShouldQueue {
 await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 ```
 
+`queue` dan `later` juga mengikuti `queue`, `connection`, dan `delay` milik
+kelas itu, kecuali pemanggilannya menyebut sendiri: `queue(mail, queue: 'high')`.
+
 Notifikasi memakai mixin yang sama:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 

@@ -50,19 +50,7 @@ final class Mailer {
 
   Future<SentMessage?> _send(Mailable mailable, _Delivery delivery) async {
     if (mailable is ShouldQueue) {
-      final queued = mailable as ShouldQueue;
-      // They may go by whom it is for.
-      final (queue, connection, delay) = mailable.forDelivery(
-        delivery,
-        () => (queued.queue, queued.connection, queued.delay),
-      );
-      await _queue(
-        mailable,
-        delivery,
-        queue: queue,
-        connection: connection,
-        delay: delay,
-      );
+      await _queue(mailable, delivery);
       return null;
     }
     final message = _build(mailable, delivery);
@@ -99,7 +87,9 @@ final class Mailer {
 
   /// Renders [mailable] now and puts it on the queue (Laravel's
   /// `Mail::queue`); a worker sends it. The content is fixed at this point,
-  /// so later changes to the models it shows are not in the mail.
+  /// so later changes to the models it shows are not in the mail. Without
+  /// [queue], [connection] or [delay] it goes by what a [ShouldQueue]
+  /// mailable says itself.
   Future<void> queue(
     Mailable mailable, {
     String? queue,
@@ -120,6 +110,15 @@ final class Mailer {
     String? connection,
     Duration? delay,
   }) async {
+    if (mailable is ShouldQueue) {
+      final own = mailable as ShouldQueue;
+      // They may go by whom it is for.
+      mailable.forDelivery(delivery, () {
+        queue ??= own.queue;
+        connection ??= own.connection;
+        delay ??= own.delay;
+      });
+    }
     final message = _build(mailable, delivery);
     final fake = _fake;
     if (fake != null) {
@@ -261,7 +260,9 @@ final class PendingMail {
   Future<SentMessage?> send(Mailable mailable) =>
       _mailer._send(mailable, _delivery);
 
-  /// Queues [mailable] (Laravel's `Mail::to()->queue()`).
+  /// Queues [mailable] (Laravel's `Mail::to()->queue()`): on [queue] and
+  /// [connection], or those that a [ShouldQueue] mailable names itself, after
+  /// the delay that it names.
   Future<void> queue(Mailable mailable, {String? queue, String? connection}) =>
       _mailer._queue(mailable, _delivery, queue: queue, connection: connection);
 

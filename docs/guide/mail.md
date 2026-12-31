@@ -302,6 +302,9 @@ final class OrderShipped extends Mailable with ShouldQueue {
 await Mail.to(user).send(OrderShipped(order)); // queued; returns null
 ```
 
+`queue` and `later` go by the class's `queue`, `connection` and `delay` as
+well, unless the call names its own: `queue(mail, queue: 'high')`.
+
 Notifications use the same mixin:
 `final class InvoicePaid extends Notification with ShouldQueue`.
 

@@ -4,6 +4,7 @@
 
 ### Upgrade notes
 
+- A mailable `with ShouldQueue` that names its `queue` or `connection` goes there from `Mail.to(...).queue(mail)` and `.later(...)` too, and waits for its `delay`; it went to the default queue at once. See that a worker takes that queue (`queue:work --queue=default,mail`), as it has to for `send`.
 - `daravel_teorion`: `.required()` on `Filter.range` or `Filter.dateRange` asks for one of the two ends. `?views=1` was enough for `views` and filtered nothing: such a request is a 400 now. A form request with `validationRules` validates the ends (`views_min`, `views_max`; `start_date`, `end_date` as dates) and no longer `views`. `Filter` has a new public method `parameters`, the request parameters it reads; a filter class of the application with a member of that name renames it.
 - `daravel_teorion`: `Filter.range().alias('v')` reads `v_min` and `v_max` and no longer `views_min` and `views_max`, as every filter with an alias reads only that. The alias did nothing before: a client that sends the declared names sends the alias now, or the listing comes without that filter; or take the `.alias()` out.
 - `daravel_permission`: `assignRole`, `givePermissionTo`, `syncRoles` and `syncPermissions` on a model object whose row has been deleted throw a `ModelNotFoundException` (a 404 in a request) instead of writing rows for it.
@@ -13,6 +14,7 @@
 
 ### Fixed
 
+- `Mail.to(...).queue(mail)` and `.later(delay, mail)`, and `Mail.queue`, of a mailable `with ShouldQueue` go by its own `queue`, `connection` and (for `queue`) `delay` where the call names none, as in Laravel. They were read by `send` only, and such a mail went to the default queue at once.
 - `daravel_teorion`: a required range is not satisfied by its declared name, which asks for nothing, and `validationRules` and `openApiParameters` name the parameters that a range reads instead of one that it does not. A filter declared by the name of an end (`'period_min'` beside a range `period`) keeps its own rule and is listed once.
 - `daravel_permission`: `assignRole` and `givePermissionTo` on a model that has been deleted wrote rows that nobody saw, and that a later model with the same key would hold (SQLite does not generate the key of a row that was saved a second time where the table was made with `id()`; a key that the application sets, or a table made without `AUTOINCREMENT`, may come again). They throw a `ModelNotFoundException`, as the syncs did for a row deleted meanwhile; Spatie writes nothing there either.
 - Supervisor mode: a worker whose event loop stood still for longer than the timeout of a call to the coordinator (another program of the machine starting is enough) no longer gives up an answer that is there already. A rate limit logged `Coordinator service [rateLimiter] did not answer within 50ms.` and let the attempt go uncounted, or refused it where it fails closed; a cache read or a lock of the `process` store failed the same way. Before it gives up, a call takes in what has come meanwhile.
