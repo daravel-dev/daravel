@@ -1,0 +1,42 @@
+# Temporary: how many requests a turn of the event loop should hold, on machines that do nothing else.
+name: Storms and throughput (temporary)
+on:
+  push:
+    branches: [zz-badai-138s]
+permissions:
+  contents: read
+env:
+  STATES: B=5d6022642a7f64756c8cbcc2f4f9d6483091f57e R=d3c27bb737f6db58ef2c2aab9d7f3309a540db15 P=74cd8996ba405e0515c841e5392e79f8a4577fe5 Q=710fe1e8d522d306204c0f0b80aa6241b4616e1f S=344f28d0bf5cd22f5faf06dcc9b7bb1079d98bb4
+  HARNESS: 1c0865446505800abd715e1e08a213684b87dc93
+jobs:
+  steady:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04-arm, ubuntu-24.04]
+        db: [sqlite, pgsql]
+        connections: [512, 4000]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: bench
+          POSTGRES_DB: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci11.sh native ${{ matrix.db }} 3 "$HARNESS" 11 ${{ matrix.connections }} "$STATES"
