@@ -977,7 +977,7 @@ final class PgWireConnection implements PgConnection {
 
   PgColumns _described(_Call<Object?> call, int start, int end) {
     final known = call.statement.columns;
-    if (known != null && known.isSame(_bytes, start, end)) {
+    if (known != null && known.isSame(_data, start, end)) {
       return known;
     }
     final read = PgColumns.read(_bytes, start, end);
