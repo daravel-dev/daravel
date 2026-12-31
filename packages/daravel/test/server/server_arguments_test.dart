@@ -37,10 +37,13 @@ void main() {
   });
 
   test('an empty list goes on, and what fails is said', () async {
-    expect(await serve([]), (
-      1,
-      'Error: Bad state: The application was created.\n',
-    ));
+    final (code, message) = await serve([]);
+    expect(code, 1);
+    // A stack trace follows where DARAVEL_DEBUG is on.
+    expect(
+      message,
+      startsWith('Error: Bad state: The application was created.\n'),
+    );
   });
 
   test('without arguments it goes on, and what fails is thrown', () async {

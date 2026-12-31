@@ -43,6 +43,8 @@ void main() {
       'APP_HOST': '127.0.0.1',
       'APP_PORT': '$port',
       'APP_ISOLATES': '1',
+      // Whoever runs the tests may have it on.
+      'DARAVEL_DEBUG': 'false',
       ...settings,
     },
   );
