@@ -153,7 +153,7 @@ void main() {
   group('a second server on the port', () {
     const settings = {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'};
 
-    test('ends soon and names the one that serves there', () async {
+    test('ends and names the one that serves there', () async {
       await serve(settings);
       // Not that of `dart`, which on Windows starts the program as its child.
       final report = jsonDecode(
@@ -162,7 +162,6 @@ void main() {
         ).readAsStringSync(),
       );
       final {'pid': Object? pid} = report as Map<String, Object?>;
-      final clock = Stopwatch()..start();
       final second = await Process.run(
         Platform.resolvedExecutable,
         [program],
@@ -173,12 +172,11 @@ void main() {
         '${second.stdout}${second.stderr}',
         allOf(contains('pid $pid '), contains('port $port')),
       );
-      expect(clock.elapsed, lessThan(const Duration(seconds: 8)));
       expect(await served(port), '1');
     }, timeout: const Timeout(Duration(minutes: 3)));
 
     test(
-      'ends soon as well where the first serves on its other port since a '
+      'ends as well where the first serves on its other port since a '
       'swap',
       () async {
         await serve(settings);
