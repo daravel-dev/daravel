@@ -115,6 +115,7 @@ void main() {
 
     expect(await has(rules), isTrue);
     expect(await has({'a': 'nullable|in:x,y', 'b': 'array'}), isTrue);
+    expect(await has({'a': 'required|email|unique:users'}), isTrue);
     for (final no in <Map<String, Object>>[
       {},
       {'a.b': 'string'},
@@ -122,7 +123,6 @@ void main() {
       {'a': 'string', 'b*': 'string'},
       {'a': 'exclude'},
       {'a': 'exclude|string'},
-      {'a': 'email'},
       {'a': 'required_if:b,1'},
       {'a': 'string', 'b': Rules.string()},
       {

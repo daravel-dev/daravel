@@ -1,7 +1,13 @@
+import 'dart:async';
+
+import 'package:meta/meta.dart';
+
+import '../foundation/container.dart';
 import 'input_path.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show ArrayRule, DecimalRule, IntegerRule, NumericRule;
+import 'rules.dart'
+    show ArrayRule, DecimalRule, EmailRule, IntegerRule, NumericRule;
 import 'validated_data.dart';
 
 /// A map of rules that is nothing but known texts under plain keys
@@ -10,14 +16,25 @@ import 'validated_data.dart';
 /// `Validator` made lists, maps and paths of them each time.
 ///
 /// Not exported. A plan only says what passes. For anything else (a value
-/// that fails, a rule that waits or looks outside the input, a key with a dot
-/// or an asterisk) the caller asks the `Validator`, which alone knows the
-/// errors and their words. That a value is then looked at twice cannot be
-/// seen: the rules of a plan do nothing but look at the input.
+/// that fails, a rule it does not know, a key with a dot or an asterisk) the
+/// caller asks the `Validator`, which alone knows the errors and their words.
+/// That a value is then looked at twice cannot be seen: the rules that
+/// [validated] runs do nothing but look at the input.
+///
+/// The others (`exists`, `unique`, `email`) are for [refusals], once all of
+/// those have passed: each runs once, in the order of the `Validator`, which
+/// gets the answers of those that failed and does not run them again.
 final class RulePlan {
-  RulePlan._(this._attributes, this._next);
+  RulePlan._(this._attributes, this._next)
+    : _waiting = [
+        for (final attribute in _attributes)
+          if (attribute._waiting.isNotEmpty) attribute,
+      ];
 
   final List<_Attribute> _attributes;
+
+  /// Those with a rule for [refusals].
+  final List<_Attribute> _waiting;
 
   /// Another plan of the same [_place].
   final RulePlan? _next;
@@ -49,6 +66,21 @@ final class RulePlan {
   /// (`max:7`), so there is no end to the maps there may be.
   static final List<RulePlan?> _plans = List.filled(256, null);
   static const int _mostNext = 4;
+
+  /// The plans kept, and the most there can be.
+  @visibleForTesting
+  static int get kept {
+    var count = 0;
+    for (var plan in _plans) {
+      for (; plan != null; plan = plan._next) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @visibleForTesting
+  static const int mostKept = 256 * (_mostNext + 1);
 
   /// The most keys of a map with a plan, and the longest of them. The parser
   /// bounds the texts it keeps.
@@ -108,8 +140,9 @@ final class RulePlan {
     );
   }
 
-  /// What the rules name of [input], when every one of them passes; else
-  /// null. [input] is only read.
+  /// What the rules name of [input], when every one that only looks at it
+  /// passes; else null. [input] is only read. It is valid once [refusals]
+  /// has found nothing either, where the plan [waits].
   ValidatedData? validated(Map<String, Object?> input) {
     final result = <String, Object?>{};
     final attributes = _attributes;
@@ -127,6 +160,80 @@ final class RulePlan {
     }
     return ValidatedData(result);
   }
+
+  /// Whether there are rules for [refusals].
+  bool get waits => _waiting.isNotEmpty;
+
+  /// Runs the rules that [validated] left, on the [input] that it passed:
+  /// null when they pass too, else rules for a `Validator` that fail as those
+  /// did, for their errors.
+  Future<Map<String, Object>?> refusals(
+    Map<String, Object?> input,
+    Container? container,
+  ) async {
+    Map<String, Object>? refusals;
+    final waiting = _waiting;
+    for (var i = 0; i < waiting.length; i++) {
+      final attribute = waiting[i];
+      final value = input[attribute.key];
+      if (value == null &&
+              (attribute._isNullable || !input.containsKey(attribute.key)) ||
+          value is String && isBlank(value)) {
+        continue;
+      }
+      final context = attribute._context(
+        value,
+        input,
+        present: true,
+        container: container,
+      );
+      List<Rule>? failed;
+      final rules = attribute._waiting;
+      for (var j = 0; j < rules.length; j++) {
+        final rule = rules[j];
+        // As in the Validator: no query for what another rule refused.
+        if (failed != null && rule is! EmailRule) {
+          continue;
+        }
+        final answer = rule.passes(context);
+        final failure = answer is Future<String?> ? await answer : answer;
+        if (failure != null) {
+          (failed ??= []).add(_Refused(rule, failure));
+          if (attribute._isBail) {
+            break;
+          }
+        }
+      }
+      if (failed != null) {
+        (refusals ??= {})[attribute.key] = failed;
+      }
+    }
+    return refusals;
+  }
+}
+
+/// [_rule] once it has failed with [_failure], for a `Validator` to write down.
+final class _Refused extends Rule {
+  _Refused(this._rule, this._failure);
+
+  final Rule _rule;
+  final String _failure;
+
+  @override
+  String get name => _rule.name;
+
+  @override
+  bool get implicit => true;
+
+  @override
+  Map<String, Object?> get parameters => _rule.parameters;
+
+  @override
+  Map<String, Object?> parametersFor(ValidationContext context) =>
+      _rule.parametersFor(context);
+
+  @override
+  String? passes(ValidationContext context) => _failure;
 }
 
 /// A key of a [RulePlan] and its rules, as `Validator` runs them.
@@ -135,13 +242,15 @@ final class _Attribute {
     : _pattern = PathPattern.ofRule(key),
       _isNullable = rules.any((rule) => rule is NullableRule),
       _isSometimes = rules.any((rule) => rule is SometimesRule),
+      _isBail = rules.any((rule) => rule is BailRule),
       _isNumeric = rules.any(
         (rule) =>
             rule is NumericRule || rule is IntegerRule || rule is DecimalRule,
       ),
       _isArray = rules.any((rule) => rule is ArrayRule),
       _always = _those(rules, implicit: true),
-      _filled = _those(rules, implicit: false);
+      _filled = _those(rules, implicit: false),
+      _waiting = List.unmodifiable(rules.where(RuleParser.waits));
 
   final String key;
 
@@ -151,6 +260,7 @@ final class _Attribute {
   final PathPattern _pattern;
   final bool _isNullable;
   final bool _isSometimes;
+  final bool _isBail;
   final bool _isNumeric;
   final bool _isArray;
 
@@ -159,15 +269,35 @@ final class _Attribute {
   final List<Rule> _always;
   final List<Rule> _filled;
 
+  /// The rules for [RulePlan.refusals], in their order.
+  final List<Rule> _waiting;
+
   static List<Rule> _those(List<Rule> rules, {required bool implicit}) =>
       List.unmodifiable([
         for (final rule in rules)
           if (rule is! NullableRule &&
               rule is! SometimesRule &&
               rule is! BailRule &&
+              !RuleParser.waits(rule) &&
               rule.implicit == implicit)
             rule,
       ]);
+
+  ValidationContext _context(
+    Object? value,
+    Map<String, Object?> input, {
+    required bool present,
+    Container? container,
+  }) => ValidationContext.at(
+    path: _pattern.own,
+    rulePattern: _pattern,
+    value: value,
+    present: present,
+    data: input,
+    container: container,
+    numeric: _isNumeric,
+    isArray: _isArray,
+  );
 
   bool _passes(
     Object? value,
@@ -177,15 +307,7 @@ final class _Attribute {
     if (!present && _isSometimes) {
       return true;
     }
-    final context = ValidationContext.at(
-      path: _pattern.own,
-      rulePattern: _pattern,
-      value: value,
-      present: present,
-      data: input,
-      numeric: _isNumeric,
-      isArray: _isArray,
-    );
+    final context = _context(value, input, present: present);
     final always = _always;
     for (var i = 0; i < always.length; i++) {
       if (always[i].passes(context) != null) {
