@@ -1356,10 +1356,11 @@ abstract base class Model extends _ModelHooks {
       if (!exists) {
         // Waited for here and not in a method of its own, which would be a
         // future more for every model that is created.
-        final insert = _sendInsert();
+        final answer = _sendInsert();
+        final insert = _inserting!;
         final Object? id;
         try {
-          id = await insert.answer;
+          id = await answer;
         } on Object catch (error, stack) {
           if (error is! QueryException) {
             insert.failure = (error, stack);
@@ -1477,8 +1478,10 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// Sends the insert of [save], within its own call.
-  _PendingInsert _sendInsert() {
+  /// Sends the insert of [save], within its own call, and notes it as
+  /// [_inserting]: the key the database makes, or the rows inserted when it
+  /// makes none. Only that save has the answer, which may be an error.
+  Future<Object?> _sendInsert() {
     if (modelDefinition.timestamps) {
       // Each column the model did not set, as Laravel's
       // updateTimestamps() stamps it: one set, even to null, is kept.
@@ -1509,17 +1512,17 @@ abstract base class Model extends _ModelHooks {
     });
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     final isCounted = modelDefinition.keyType == .autoInt;
-    final insert = isCounted
+    final answer = isCounted
         ? _query().builder.insertGetId(
             row,
             idColumn: modelDefinition.primaryKey,
           )
         : _query().builder.insert(row);
-    return _inserting = _PendingInsert(
+    _inserting = _PendingInsert(
       database.transactionOn(modelDefinition.connection),
       values,
-      insert,
     );
+    return answer;
   }
 
   /// The rest of a [save] whose [insert] gave [id].
@@ -3202,16 +3205,13 @@ final class _Writes {
 
 /// An insert that a [Model.save] has sent.
 final class _PendingInsert {
-  _PendingInsert(this.transaction, this.values, this.answer);
+  _PendingInsert(this.transaction, this.values);
 
   /// The level it is part of ([DatabaseManager.transactionOn]).
   final Object? transaction;
 
   /// What the row holds once it is there, but for the key the database makes.
   final Map<String, Object?> values;
-
-  /// The key the database made, or the rows inserted when it makes none.
-  final Future<Object?> answer;
 
   /// Made by another save that waits for it, and completed once it has ended,
   /// also when it was refused: its error belongs to the save that sent it, and

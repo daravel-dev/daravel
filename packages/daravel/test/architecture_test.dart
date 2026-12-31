@@ -799,7 +799,7 @@ const Map<String, String> _knownFutureFields = {
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
-  'database/orm/model.dart:done':
+  'database/orm/model.dart:waited':
       'the end of an insert: completed without a value, never with an error',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
