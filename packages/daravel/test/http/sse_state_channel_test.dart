@@ -161,34 +161,42 @@ void main() {
       expect(seen.where((e) => e.startsWith('leaderboard')), hasLength(2));
     });
 
-    test('what waits goes out at the end of the period without another '
-        'publish', () async {
-      final channel = SseStateChannel(
-        throttle: {'leaderboard': const Duration(milliseconds: 80)},
-      );
-      addTearDown(channel.close);
-      final seen = collect(channel.subscribe());
-      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
-      channel.publish([const SseEvent('v2', event: 'leaderboard')]);
-      channel.publish([const SseEvent('v3', event: 'leaderboard')]);
-      expect(seen, ['leaderboard=v1']);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(seen, ['leaderboard=v1', 'leaderboard=v3']);
-    });
+    test(
+      'what waits goes out at the end of the period without another '
+      'publish',
+      () => _byHand((pass) async {
+        final channel = SseStateChannel(
+          throttle: {'leaderboard': const Duration(milliseconds: 80)},
+        );
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+        channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+        channel.publish([const SseEvent('v3', event: 'leaderboard')]);
+        expect(seen, ['leaderboard=v1']);
+        pass(const Duration(milliseconds: 200));
+        await pumpEventQueue();
+        expect(seen, ['leaderboard=v1', 'leaderboard=v3']);
+      }),
+    );
 
-    test('a change that goes back to what was sent before the period ends '
-        'is not sent', () async {
-      final channel = SseStateChannel(
-        throttle: {'leaderboard': const Duration(milliseconds: 80)},
-      );
-      addTearDown(channel.close);
-      final seen = collect(channel.subscribe());
-      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
-      channel.publish([const SseEvent('v2', event: 'leaderboard')]);
-      channel.publish([const SseEvent('v1', event: 'leaderboard')]);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(seen, ['leaderboard=v1']);
-    });
+    test(
+      'a change that goes back to what was sent before the period ends '
+      'is not sent',
+      () => _byHand((pass) async {
+        final channel = SseStateChannel(
+          throttle: {'leaderboard': const Duration(milliseconds: 80)},
+        );
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+        channel.publish([const SseEvent('v2', event: 'leaderboard')]);
+        channel.publish([const SseEvent('v1', event: 'leaderboard')]);
+        pass(const Duration(milliseconds: 200));
+        await pumpEventQueue();
+        expect(seen, ['leaderboard=v1']);
+      }),
+    );
 
     test('without subscribers nothing is throttled, and the throttle starts '
         'afresh when the last subscriber leaves', () async {
@@ -614,47 +622,55 @@ void main() {
       expect(seen, ['n=1']);
     });
 
-    test('an event that cannot be encoded is refused by publish, also when '
-        'it would wait for its throttle', () async {
-      final channel = SseStateChannel(
-        throttle: {'board': const Duration(milliseconds: 40)},
-        changeKey: (event) => identityHashCode(event.data),
-      );
-      addTearDown(channel.close);
-      final seen = collect(channel.subscribe());
-      channel.publish([const SseEvent('ok', event: 'board')]);
-      expect(
-        () => channel.publish([SseEvent(Object(), event: 'board')]),
-        throwsA(isA<JsonUnsupportedObjectError>()),
-      );
-      // Nothing waits: no timer to throw later.
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(seen, ['board=ok']);
-    });
+    test(
+      'an event that cannot be encoded is refused by publish, also when '
+      'it would wait for its throttle',
+      () => _byHand((pass) async {
+        final channel = SseStateChannel(
+          throttle: {'board': const Duration(milliseconds: 40)},
+          changeKey: (event) => identityHashCode(event.data),
+        );
+        addTearDown(channel.close);
+        final seen = collect(channel.subscribe());
+        channel.publish([const SseEvent('ok', event: 'board')]);
+        expect(
+          () => channel.publish([SseEvent(Object(), event: 'board')]),
+          throwsA(isA<JsonUnsupportedObjectError>()),
+        );
+        // Nothing waits: no timer to throw later.
+        pass(const Duration(milliseconds: 120));
+        await pumpEventQueue();
+        expect(seen, ['board=ok']);
+      }),
+    );
 
-    test('a throttled change is encoded when published: changing its data '
-        'after changes nothing', () async {
-      final channel = SseStateChannel(
-        throttle: {'board': const Duration(milliseconds: 40)},
-      );
-      addTearDown(channel.close);
-      final chunks = <String>[];
-      final client = sseStream(
-        channel.subscribe(),
-        heartbeat: null,
-        endStreamWith: null,
-      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
-      addTearDown(client.cancel);
-      await pumpEventQueue();
-      channel.publish([
-        SseEvent([1], event: 'board'),
-      ]);
-      final data = [2];
-      channel.publish([SseEvent(data, event: 'board')]);
-      data.add(3);
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(chunks.last, 'event: board\ndata: [2]\n\n');
-    });
+    test(
+      'a throttled change is encoded when published: changing its data '
+      'after changes nothing',
+      () => _byHand((pass) async {
+        final channel = SseStateChannel(
+          throttle: {'board': const Duration(milliseconds: 40)},
+        );
+        addTearDown(channel.close);
+        final chunks = <String>[];
+        final client = sseStream(
+          channel.subscribe(),
+          heartbeat: null,
+          endStreamWith: null,
+        ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+        addTearDown(client.cancel);
+        await pumpEventQueue();
+        channel.publish([
+          SseEvent([1], event: 'board'),
+        ]);
+        final data = [2];
+        channel.publish([SseEvent(data, event: 'board')]);
+        data.add(3);
+        pass(const Duration(milliseconds: 120));
+        await pumpEventQueue();
+        expect(chunks.last, 'event: board\ndata: [2]\n\n');
+      }),
+    );
 
     test('an Iterable that closes the channel while it is read: what comes '
         'after is dropped, and no timer starts', () {
@@ -706,31 +722,35 @@ void main() {
     });
   });
 
-  test('behind Response.sse without a byte limit, a paused client does not '
-      'pile up heartbeats', () async {
-    final channel = SseStateChannel();
-    addTearDown(channel.close);
-    final chunks = <String>[];
-    final client = sseStream(
-      channel.subscribe(),
-      heartbeat: const Duration(milliseconds: 20),
-      endStreamWith: null,
-      maxBufferedBytes: null,
-    ).listen((chunk) => chunks.add(utf8.decode(chunk)));
-    await pumpEventQueue();
-    client.pause();
-    channel.publish([const SseEvent('1', event: 'n')]);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    chunks.clear();
-    client.resume();
-    await pumpEventQueue();
-    expect(
-      chunks.where((c) => c.contains('keep-alive')).length,
-      lessThanOrEqualTo(1),
-    );
-    expect(chunks, contains('event: n\ndata: 1\n\n'));
-    await client.cancel();
-  });
+  test(
+    'behind Response.sse without a byte limit, a paused client does not '
+    'pile up heartbeats',
+    () => _byHand((pass) async {
+      final channel = SseStateChannel();
+      addTearDown(channel.close);
+      final chunks = <String>[];
+      final client = sseStream(
+        channel.subscribe(),
+        heartbeat: const Duration(milliseconds: 20),
+        endStreamWith: null,
+        maxBufferedBytes: null,
+      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+      await pumpEventQueue();
+      client.pause();
+      channel.publish([const SseEvent('1', event: 'n')]);
+      pass(const Duration(milliseconds: 300));
+      await pumpEventQueue();
+      chunks.clear();
+      client.resume();
+      await pumpEventQueue();
+      expect(
+        chunks.where((c) => c.contains('keep-alive')).length,
+        lessThanOrEqualTo(1),
+      );
+      expect(chunks, contains('event: n\ndata: 1\n\n'));
+      await client.cancel();
+    }),
+  );
 
   group('round 4', () {
     test('a queued batch that cannot be encoded throws to its own '
@@ -2087,5 +2107,65 @@ final class _Counted implements JsonSerializable {
   Object? toJson() {
     encoded++;
     return 1;
+  }
+}
+
+/// Runs [body] with a clock that stands: it goes on by what `pass` is given,
+/// and the timers that were set meanwhile run then, each at its own time.
+/// Those of no time at all are left to the event loop.
+Future<void> _byHand(
+  Future<void> Function(void Function(Duration time) pass) body,
+) {
+  Clock.fake(DateTime.utc(2026, 12, 31));
+  final timers = <_HandTimer>[];
+  void pass(Duration time) {
+    final end = Clock.now().add(time);
+    while (true) {
+      timers
+        ..removeWhere((timer) => !timer.isActive)
+        ..sort((a, b) => a.due.compareTo(b.due));
+      final next = timers.firstOrNull;
+      if (next == null || next.due.isAfter(end)) {
+        break;
+      }
+      Clock.travel(next.due.difference(Clock.now()));
+      next.ring();
+    }
+    Clock.travel(end.difference(Clock.now()));
+  }
+
+  return runZoned(
+    () => body(pass),
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        if (duration == Duration.zero) {
+          return parent.createTimer(zone, duration, callback);
+        }
+        final timer = _HandTimer(Clock.now().add(duration), callback);
+        timers.add(timer);
+        return timer;
+      },
+    ),
+  );
+}
+
+final class _HandTimer implements Timer {
+  _HandTimer(this.due, this._callback);
+
+  final DateTime due;
+  final void Function() _callback;
+
+  @override
+  bool isActive = true;
+
+  @override
+  int get tick => isActive ? 0 : 1;
+
+  @override
+  void cancel() => isActive = false;
+
+  void ring() {
+    isActive = false;
+    _callback();
   }
 }
