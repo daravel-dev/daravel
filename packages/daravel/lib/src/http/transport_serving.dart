@@ -83,9 +83,9 @@ extension _TransportServing on ServerEngine {
       if (!force && !_forced) {
         await _untilForced(_drainDelay);
         final rest = options.shutdownTimeout - drainWatch.elapsed;
-        await _untilForced(
-          options.drainGrace < rest ? options.drainGrace : rest,
-        );
+        final grace = options.drainGrace < rest ? options.drainGrace : rest;
+        _refuseAfter(grace);
+        await _untilForced(grace);
       }
       if (!force && !_forced) {
         // Accepts nothing from this call on ([ServerTransportListener.close]):
@@ -104,9 +104,7 @@ extension _TransportServing on ServerEngine {
         if (!_closed.isCompleted) {
           _closed.complete();
         }
-        final elapsed = drainWatch.elapsed;
-        final left = options.shutdownTimeout - elapsed;
-        _lateAt = elapsed + left ~/ 2;
+        final left = options.shutdownTimeout - drainWatch.elapsed;
         final forced = _grace = Completer<void>();
         try {
           await Future.any<void>([

@@ -1213,6 +1213,33 @@ void main() {
       ]);
     });
 
+    test('half of the time that the grace is to leave is over when it is, also '
+        'if the event loop comes back late and the grace goes on', () async {
+      ServeClock.heldAt = 0;
+      addTearDown(() => ServeClock.heldAt = null);
+      final (engine, fake) = await serve(
+        options: ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          shutdownTimeout: const Duration(seconds: 20),
+          drainGrace: const Duration(milliseconds: 500),
+        ),
+      );
+      final stopping = engine.stop();
+      await pumpEventQueue();
+      final statuses = <int>[];
+      // That half is over after 10.25 seconds.
+      for (final at in [10200, 10300]) {
+        ServeClock.heldAt = at * 1000;
+        statuses.add((await fake.send(_FakeExchange('GET', '/ok'))).status);
+      }
+      expect(fake.listener.closed, isFalse, reason: 'the grace goes on');
+      expect(statuses, [200, 503]);
+      await stopping;
+    });
+
     test('a stop is over once the last that waited for a turn is '
         'refused', () async {
       ServeClock.heldAt = ServeClock.read();

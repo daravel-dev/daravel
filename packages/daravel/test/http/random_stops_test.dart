@@ -115,14 +115,8 @@ final class _Run {
   /// Since when nobody is left for a stop to wait for.
   int? _idleSince;
 
-  /// [what] happens now. The end of the time of a stop is by a clock that the
-  /// test cannot hold: from then on it says only that.
-  void _tell(String what) {
-    final isLate =
-        _stoppedAt != null &&
-        _loop.now - _stoppedAt! > _timeout.inMicroseconds - 100 * _ms;
-    course.add('${isLate ? 'late' : _loop.now} $what');
-  }
+  /// [what] happens now.
+  void _tell(String what) => course.add('${_loop.now} $what');
 
   bool _happens(double share) => _random.nextDouble() < share;
   T _one<T>(List<T> of) => of[_random.nextInt(of.length)];
