@@ -142,6 +142,69 @@ void main() {
     }
   }, skip: testCore() == null ? 'No library of the core here.' : null);
 
+  test('they are whole however much is said before them in one turn', () async {
+    final asked = <String, ServerTransportExchange>{};
+    final large = Uint8List(1 << 17);
+    var size = 0;
+    final server = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) {
+        asked[exchange.target.path] = exchange;
+        if (asked.length < 2) return;
+        asked
+            .remove('/large')!
+            .respond(
+              ServerTransportResponse(
+                status: 200,
+                headers: Headers(),
+                bytes: Uint8List.sublistView(large, 0, size),
+              ),
+            );
+        asked
+            .remove('/small')!
+            .respond(
+              ServerTransportResponse(
+                status: 200,
+                headers: Headers({
+                  'content-type': 'application/json',
+                  'x-content-type-options': 'nosniff',
+                  'x-frame-options': 'DENY',
+                  'referrer-policy': 'strict-origin-when-cross-origin',
+                }),
+                bytes: utf8.encode('{}'),
+              ),
+            );
+      },
+    );
+    addTearDown(server.forceClose);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<(HttpHeaders, int)> get(String path) async {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}$path'),
+      );
+      final response = await request.close();
+      final parts = await response.toList();
+      return (response.headers, parts.fold(0, (sum, it) => sum + it.length));
+    }
+
+    // What is said in a turn has 128 KB at first, and more for good once that
+    // was too little: the small answer begins nearer to their end each time.
+    for (var left = 480; left >= 0; left -= 20) {
+      size = large.length - left;
+      final [(_, first), (headers, second)] = await Future.wait([
+        get('/large'),
+        get('/small'),
+      ]).timeout(const Duration(seconds: 20));
+      expect((first, second), (size, 2));
+      expect(headers.value('x-frame-options'), 'DENY', reason: '$left left');
+      expect(
+        headers.value('referrer-policy'),
+        'strict-origin-when-cross-origin',
+      );
+    }
+  }, skip: testCore() == null ? 'No library of the core here.' : null);
+
   test('every name goes out as it is, kept or not', () async {
     final server = await CoreTransport().bind(
       const ServeOptions(host: '127.0.0.1', port: 0),
