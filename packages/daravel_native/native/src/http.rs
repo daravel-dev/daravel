@@ -190,6 +190,8 @@ pub struct Https {
     /// open any more ([End]). They only grow: who asks subtracts what they were
     /// before.
     pub census: [u64; CENSUS],
+    /// Room for the fields of the next head.
+    fields: http1::Fields,
 }
 
 /// The most calls that accept a connection in a turn.
@@ -322,6 +324,7 @@ impl Default for Https {
             parting: 0,
             more: false,
             census: [0; CENSUS],
+            fields: http1::Fields::new(),
         }
     }
 }
@@ -951,6 +954,7 @@ impl Https {
                     return;
                 }
                 Rx::Head(have, searched) => {
+                    let came = data;
                     let before = have.len();
                     if before == 0 {
                         c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
@@ -975,7 +979,8 @@ impl Https {
                         }
                         return;
                     };
-                    let parsed = match http1::head(&whole[..end], limits.head_fields) {
+                    let room = std::mem::take(&mut self.fields);
+                    let mut parsed = match http1::head_in(&whole[..end], limits.head_fields, room) {
                         // The parser and the search agree on the end, or it
                         // is not a request.
                         Ok(h) if h.len == end => h,
@@ -986,20 +991,27 @@ impl Https {
                     c.http10 = parsed.minor == 0;
                     data = &data[end - before..];
                     let decoder = match parsed.framing {
-                        Framing::None => {
-                            let head = whole[..end].to_vec();
-                            self.hand_over(k, &head, &parsed, &[], None, cx);
-                            continue;
-                        }
-                        Framing::Length(n) => Decoder::Length(n),
-                        Framing::Chunked => Decoder::Chunks(Chunked::default()),
+                        Framing::None => None,
+                        Framing::Length(n) => Some(Decoder::Length(n)),
+                        Framing::Chunked => Some(Decoder::Chunks(Chunked::default())),
                     };
-                    c.deadline = cx.now + limits.body;
-                    let head = whole[..end].to_vec();
-                    if data.is_empty() || parsed.framing.is_longer_than(limits.inline) {
-                        self.hand_over(k, &head, &parsed, &[], Some(decoder), cx);
-                    } else {
-                        c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                    if decoder.is_some() {
+                        c.deadline = cx.now + limits.body;
+                    }
+                    // Mostly all of it came at once, and nothing is copied.
+                    let kept = std::mem::take(have);
+                    let head = if before == 0 { &came[..end] } else { &kept[..end] };
+                    match decoder {
+                        Some(decoder) if !data.is_empty() && !parsed.framing.is_longer_than(limits.inline) => {
+                            let head = head.to_vec();
+                            c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                        }
+                        rest => {
+                            self.hand_over(k, head, &parsed, &[], rest, cx);
+                            if parsed.headers.capacity() <= http1::USUAL_FIELDS {
+                                self.fields = std::mem::take(&mut parsed.headers);
+                            }
+                        }
                     }
                 }
                 Rx::Collect(all, decoder) => match decoder.feed(data, &mut all.body) {

@@ -1,11 +1,12 @@
 //! HTTP/1.1 requests, without a socket: where a request head ends, what it
 //! says about its body, and the chunked coding. Strict where two readers of
 //! the same bytes could disagree on where a request ends.
+use std::mem::MaybeUninit;
 use std::ops::Range;
 
 pub const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 /// Fields that need no memory of their own to be read.
-const USUAL_FIELDS: usize = 64;
+pub const USUAL_FIELDS: usize = 64;
 /// The longest line of a chunk size, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
 
@@ -31,13 +32,16 @@ impl Framing {
     }
 }
 
+/// Where the name and the value of each field are.
+pub type Fields = Vec<(Range<usize>, Range<usize>)>;
+
 #[derive(Debug)]
 pub struct Head {
     /// The bytes of the head, the empty line included.
     pub len: usize,
     pub method: Range<usize>,
     pub target: Range<usize>,
-    pub headers: Vec<(Range<usize>, Range<usize>)>,
+    pub headers: Fields,
     pub minor: u8,
     pub framing: Framing,
     pub keep_alive: bool,
@@ -108,17 +112,22 @@ fn names_no_other_host(method: &str, target: &[u8], host: Option<&[u8]>) -> bool
 /// Reads the head in `b`, which holds a whole one ([head_end]), with at most
 /// `fields` fields. An `Err` is the status to refuse the request with.
 pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
-    let mut store = [httparse::EMPTY_HEADER; USUAL_FIELDS];
+    head_in(b, fields, Fields::new())
+}
+
+/// As [head], with room for its fields: what is in it goes.
+pub fn head_in(b: &[u8], fields: usize, mut headers: Fields) -> Result<Head, u16> {
+    let mut store = [const { MaybeUninit::uninit() }; USUAL_FIELDS];
     let mut more = Vec::new();
-    let lines = memchr::memchr_iter(b'\n', b).count();
-    let store = if lines <= USUAL_FIELDS {
-        &mut store[..fields.min(USUAL_FIELDS)]
-    } else {
-        more.resize(lines.min(fields), httparse::EMPTY_HEADER);
-        &mut more[..]
-    };
-    let mut req = httparse::Request::new(store);
-    let len = match req.parse(b) {
+    let mut req = httparse::Request::new(&mut []);
+    let mut read = req.parse_with_uninit_headers(b, &mut store[..fields.min(USUAL_FIELDS)]);
+    if fields > USUAL_FIELDS && matches!(read, Err(httparse::Error::TooManyHeaders)) {
+        // Read anew, with room for as many as there are lines.
+        more.resize(memchr::memchr_iter(b'\n', b).count().min(fields), httparse::EMPTY_HEADER);
+        req = httparse::Request::new(&mut more);
+        read = req.parse(b);
+    }
+    let len = match read {
         Ok(httparse::Status::Complete(n)) => n,
         Err(httparse::Error::TooManyHeaders) => return Err(431),
         _ => return Err(400),
@@ -132,7 +141,8 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
     let mut keep = false;
     let mut expect = false;
     let mut host = None;
-    let mut headers: Vec<(Range<usize>, Range<usize>)> = Vec::with_capacity(req.headers.len());
+    headers.clear();
+    headers.reserve(req.headers.len());
     // Where the fields of [LAST] are.
     let mut only = [usize::MAX; LAST.len()];
     for h in req.headers.iter() {
