@@ -186,16 +186,24 @@ final class Headers implements Loggable {
   @internal
   void setOwn(String name, String value) {
     assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
-    _values[name] = <String>[value];
+    final values = _values;
+    values is _Fields
+        ? values.put(name, <String>[value])
+        : values[name] = <String>[value];
   }
 
   /// [setOwn] where [name] is not there yet: whether it was not.
   @internal
   bool setOwnIfAbsent(String name, String value) {
-    if (_values[name] != null) {
+    final values = _values;
+    if (values is _Fields ? values.has(name) : values[name] != null) {
       return false;
     }
-    setOwn(name, value);
+    if (values is _Fields) {
+      values._add(name, <String>[value]);
+    } else {
+      setOwn(name, value);
+    }
     return true;
   }
 
@@ -528,14 +536,25 @@ final class _Fields extends MapBase<String, List<String>> {
   }
 
   @override
-  void operator []=(String name, List<String> values) {
-    if (_many case final many?) {
-      many[name] = values;
-      return;
-    }
-    final known = _find(name);
+  void operator []=(String name, List<String> values) => put(name, values);
+
+  /// `[]=` by another name: of that one, which any map has, the VM looks at
+  /// the type of each list that is put in.
+  void put(String name, List<String> values) {
+    final known = _many == null ? _find(name) : null;
     if (known != null) {
       known.values = values;
+    } else {
+      _add(name, values);
+    }
+  }
+
+  bool has(String name) => _many?.containsKey(name) ?? (_find(name) != null);
+
+  /// [put] for a [name] that is not in the chain.
+  void _add(String name, List<String> values) {
+    if (_many case final many?) {
+      many[name] = values;
     } else if (_length < _few) {
       _append(name, values);
     } else {

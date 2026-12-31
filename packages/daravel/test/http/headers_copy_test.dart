@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -76,6 +78,27 @@ void main() {
         }
       }
     }
+  });
+
+  test('a header set where it is absent, among few and among many', () {
+    for (var count = 0; count < 40; count++) {
+      final headers = Headers();
+      for (var i = 0; i < count; i++) {
+        expect(headers.setOwnIfAbsent('x-$i', '$i'), isTrue);
+      }
+      for (var i = 0; i < count; i++) {
+        expect(headers.setOwnIfAbsent('x-$i', 'another'), isFalse);
+        expect(headers['x-$i'], '$i');
+      }
+      expect(headers.setOwnIfAbsent('last', 'one'), isTrue);
+      expect(headers.names, [for (var i = 0; i < count; i++) 'x-$i', 'last']);
+    }
+    // Of a request: these are in a map.
+    final asked = Headers.unread(Uint8List(0), from: 0, count: 0)
+      ..set('accept', 'a/b');
+    expect(asked.setOwnIfAbsent('accept', 'c/d'), isFalse);
+    expect(asked.setOwnIfAbsent('x-new', 'e'), isTrue);
+    expect([asked['accept'], asked['x-new']], ['a/b', 'e']);
   });
 
   test('a list kept from entries does not reach a copy made later', () {
