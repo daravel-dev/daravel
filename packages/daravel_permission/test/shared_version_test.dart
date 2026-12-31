@@ -51,12 +51,19 @@ final class SwitchedStore implements CacheStore {
   /// The key that is neither written nor forgotten: the store fails for one of
   /// two writes.
   String? refuses;
+
+  /// The key whose write has no answer until [goesOn].
+  String? hangs;
+  final Completer<void> goesOn = Completer<void>();
   final List<Future<void> Function()> late = [];
 
   Future<T> _write<T>(Future<T> Function() run, [String? key]) {
     writes++;
     if (key != null && key == refuses) {
       throw const SocketException('Not this one');
+    }
+    if (key != null && key == hangs) {
+      return goesOn.future.then((_) => run());
     }
     if (down) {
       throw const SocketException('The store is down');
@@ -125,6 +132,7 @@ void main() {
     String cacheStore = 'database',
     SwitchedStore? shared,
     CoordinatorChannel? coordinator,
+    LogLevel logs = LogLevel.emergency,
     Map<String, String> env = const {},
     void Function(_LosingSqlite driver)? losing,
   }) async {
@@ -174,7 +182,7 @@ void main() {
             ]);
           },
         )
-        .withLogLevel(LogLevel.emergency)
+        .withLogLevel(logs)
         .create();
     if (coordinator != null) {
       app.coordinator = coordinator;
@@ -274,6 +282,13 @@ void main() {
       await shared.forever(list, 'a:0:{}');
     });
 
+    /// Until the list is gone, however long that takes.
+    Future<void> gone() async {
+      while (await shared.get(list) != null) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
     test('the list, which goes later without anybody asking', () async {
       final b = await server(shared: shared);
       expect(await admin(b), 200);
@@ -284,10 +299,56 @@ void main() {
       expect(await shared.get(list), isNotNull);
 
       shared.refuses = null;
-      // Tried again after 1 second, and after 3.
-      await Future<void>.delayed(const Duration(milliseconds: 2500));
-      expect(await shared.get(list), isNull);
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('the list, which is not waited for once the application has shut '
+        'down', () async {
+      const task = "Laravel's list of permissions";
+      final tasks = a.container.make<DetachedTasks>();
+      shared.refuses = list;
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      expect(tasks.names, contains(task));
+      await a.shutdown();
+      expect(tasks.names, isNot(contains(task)));
     });
+
+    test('the list, which is given up after an hour with a line in the '
+        'log', () async {
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      final b = await server(shared: shared, logs: LogLevel.warning);
+      await b.run(() async {
+        final registrar = PermissionRegistrar(
+          PermissionRegistrar.current.config,
+          Cache.store,
+          wallClock: () => wall,
+        );
+        final spy = Log.spy();
+        List<Object> lines() =>
+            spy.matching(LogLevel.warning, 'Permission: the list');
+        shared.refuses = list;
+        await expectLater(
+          registrar.forgetCachedPermissions(),
+          throwsA(isA<SocketException>()),
+        );
+        expect(lines(), isEmpty);
+        wall = wall.add(const Duration(hours: 1));
+        while (lines().isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(lines(), hasLength(1));
+      });
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('the version, which has no answer', () async {
+      shared.hangs = await a.run(
+        () async => '${Cache.store().prefix}$versionKey',
+      );
+      final revoked = revoke(a);
+      await gone();
+      shared.goesOn.complete();
+      await revoked;
+    }, timeout: const Timeout(Duration(minutes: 1)));
 
     test('the version', () async {
       final before = await version(a);

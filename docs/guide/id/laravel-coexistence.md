@@ -105,6 +105,9 @@ milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu
 tetap tercatat. Bila sebuah tabel hilang padahal salah satunya menambahkan kolom
 ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
 menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
+Migrasi yang dikenal keduanya dengan nama yang sama
+(`0001_01_01_000002_create_jobs_table`) adalah satu migrasi untuk keduanya:
+rollback di sini juga menghapus tabel-tabelnya, kecuali yang berisi baris.
 
 ## Perbedaan yang disengaja
 <!-- sha256:4530ace2be11 -->
@@ -209,9 +212,12 @@ Keduanya juga bisa memakai satu tabel `failed_jobs`: `queue:retry` di sisi mana
 pun mengembalikan job milik sisi lain ke queue-nya. Daravel mempertahankan payload
 yang ditulis Laravel, kecuali jumlah percobaan dan jendela retry, yang dimulai lagi
 seperti pada `queue:retry` milik Laravel; panjang jendelanya ditambahkan sebagai
-`daravel:retryWindow`. Laravel menulis ulang payload job Daravel dari array
-PHP, sehingga objek kosong di data job (`{"options": {}}`) menjadi list kosong;
-jadi buat `fromJson` menerima keduanya. Daravel hanya mengembalikan job yang
+`daravel:retryWindow`. Jendela itu hanya dimulai lagi untuk job Laravel 12 atau
+lebih baru: panjangnya dihitung dari `createdAt`, yang tidak ada di payload
+versi sebelumnya, dan menjadi terlalu panjang untuk job yang sudah pernah diulang
+oleh Laravel sendiri. Laravel menulis ulang payload job Daravel dari array PHP,
+sehingga objek kosong di data job (`{"options": {}}`) menjadi list kosong; jadi
+buat `fromJson` menerima keduanya. Daravel hanya mengembalikan job yang
 koneksinya adalah tabel `jobs` di sini; job Laravel di Redis atau SQS diulang
 dengan `php artisan queue:retry`.
 
