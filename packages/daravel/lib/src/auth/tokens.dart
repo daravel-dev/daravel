@@ -4,10 +4,13 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
+import '../database/column_rows.dart';
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
+import '../database/query_executor.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/container.dart';
@@ -265,12 +268,34 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (id == null || secret.isEmpty) {
       return null;
     }
-    final row = await _query().where('id', id).first();
-    if (row == null) {
+    final rows = await _rowsOf(id);
+    if (rows.isEmpty) {
       return null;
     }
-    final token = PersonalAccessToken.fromRow(row);
+    final token = PersonalAccessToken.fromRow(rows.first);
     return constantTimeEquals(token.tokenHash, _hash(secret)) ? token : null;
+  }
+
+  /// The SQL that reads the row of one id, for each dialect: the query compiles
+  /// to the same each time.
+  final List<String?> _rowSql = List.filled(SqlDialect.values.length, null);
+
+  /// The row of the token [id], if there is one. It is asked for on every
+  /// request, so without `limit 1`, which says nothing beside the key of the
+  /// table: SQLite plans a statement whose limit is bound a second time.
+  Future<List<Map<String, Object?>>> _rowsOf(Object id) async {
+    final db = this.db;
+    final executor = db.readyExecutor() ?? await db.executor();
+    final at = executor.dialect.index;
+    if (_rowSql[at] case final sql?) {
+      return ColumnSelect.run(executor, sql, <Object?>[id]);
+    }
+    final compiled = QueryGrammar.forDialect(executor.dialect)
+        .compileSelect(_query().where('id', id).ast);
+    if (compiled.bindings case [final only] when identical(only, id)) {
+      _rowSql[at] = compiled.sql;
+    }
+    return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
   }
 
   /// The `<id>` of an `<id>|<secret>` token as the table's key, or null
@@ -281,10 +306,20 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   Object? _tokenId(String raw) => switch (keyType) {
     KeyType.uuid => _uuidPattern.hasMatch(raw) ? raw : null,
     KeyType.ulid => _ulidPattern.hasMatch(raw) ? raw : null,
-    _ => _intPattern.hasMatch(raw) ? int.tryParse(raw) : null,
+    _ => _digits(raw) ? int.tryParse(raw) : null,
   };
 
-  static final RegExp _intPattern = RegExp(r'^[0-9]{1,19}$');
+  /// Whether [raw] is 1 to 19 digits and nothing else.
+  static bool _digits(String raw) {
+    for (var i = 0; i < raw.length; i++) {
+      final unit = raw.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39 || i == 19) {
+        return false;
+      }
+    }
+    return raw.isNotEmpty;
+  }
+
   static final RegExp _uuidPattern = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
     r'[0-9a-fA-F]{12}$',
