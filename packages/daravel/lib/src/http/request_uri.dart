@@ -55,10 +55,7 @@ Uri? plainOrigin(
     return null;
   }
   final host = hosts == null || hosts.isEmpty ? listenerAuthority : hosts.first;
-  // Of an IPv6 address, parsing changes the case and building does not.
-  return _isPlain(target.toString()) && !host.startsWith('[')
-      ? _origin.of(host, secure: secure)
-      : null;
+  return _isPlain(target.toString()) ? _origin.of(host, secure: secure) : null;
 }
 
 /// The URI of [target] on its [plainOrigin].
@@ -72,8 +69,12 @@ final class _Origin {
   bool _secure = false;
   Uri _uri = Uri();
 
-  Uri of(String host, {required bool secure}) {
+  /// Null for an IPv6 address: parsing changes its case, building does not.
+  Uri? of(String host, {required bool secure}) {
     if (host != _host || secure != _secure) {
+      if (host.startsWith('[')) {
+        return null;
+      }
       final authority = parseHostAuthority(host);
       if (authority == null) {
         throw const FormatException('Malformed Host.');
@@ -96,38 +97,44 @@ final class _Origin {
 /// character for character: no escape, no fragment, no empty query, no
 /// segment that starts with a dot (`..` is taken out of a path).
 bool _isPlain(String target) {
-  if (target.isEmpty || target.codeUnitAt(0) != 0x2F) {
+  final length = target.length;
+  if (length == 0 || target.codeUnitAt(0) != 0x2F) {
     return false;
   }
-  var inQuery = false;
-  var previous = 0;
-  for (var i = 0; i < target.length; i++) {
+  // The place after the last `/` of the path: past the end in the query.
+  var segment = 1;
+  for (var i = 1; i < length; i++) {
     final unit = target.codeUnitAt(i);
     if (unit >= 128) {
       return false;
     }
-    if (_plain.codeUnitAt(unit) == 0x30) {
-      if (unit != 0x3F) {
-        return false;
-      }
-      inQuery = true;
-    } else if (previous == 0x2F && !inQuery) {
-      // `/.` and `//`.
-      if (unit == 0x2E || unit == 0x2F) {
-        return false;
-      }
+    if (_plain.codeUnitAt(unit) == 0x31) {
+      continue;
     }
-    previous = unit;
+    if (unit == 0x3F) {
+      segment = length;
+    } else if (unit == 0x2F) {
+      // `//`.
+      if (i == segment) {
+        return false;
+      }
+      if (segment < length) {
+        segment = i + 1;
+      }
+    } else if (unit != 0x2E || i == segment) {
+      // `/.`, and what is escaped.
+      return false;
+    }
   }
-  return previous != 0x3F;
+  return target.codeUnitAt(length - 1) != 0x3F;
 }
 
-/// By code unit, `1` for what RFC 3986 lets stand in a path and in a query
-/// as it is.
+/// By code unit, `1` for what RFC 3986 lets stand anywhere in a path and in a
+/// query as it is: not `.` and `/`, which do not start a segment.
 const String _plain =
     '00000000000000000000000000000000'
-    // !   $   & ' ( ) * + , - . / 0-9 : ;   =     (no space " # % < > ?)
-    '0100101111111111'
+    // !   $   & ' ( ) * + , -     0-9 : ;   =     (no space " # % < > ?)
+    '0100101111111100'
     '1111111111110100'
     // @ A-Z, no [ \ ] ^, and _
     '1111111111111111'
