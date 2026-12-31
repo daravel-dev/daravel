@@ -351,7 +351,9 @@ finds its own statements; remove it by hand when no base asks for it any more.
 broadcasting through Daravel, Daravel broadcasting through Laravel Reverb,
 and Echo on one of two Daravel servers that share a database
 (`REVERB_SCALING_ENABLED`); `ISOLATES=4` runs Daravel with four worker
-isolates. It is a compatibility check, not a benchmark.
+isolates. It is a compatibility check, not a benchmark. The workflow
+"Laravel interop" runs it once a week, with all the other scripts of that folder
+but the capacity test, and for a pull request that changes one of them.
 
 `bench/interop/redis.sh` puts Laravel 12 (predis) and Daravel
 (`daravel_redis`) on one Redis: a cache lock taken by either is refused to
