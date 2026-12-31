@@ -168,6 +168,28 @@ void main() {
           expect(await goes(1), isTrue);
         });
       });
+
+      test('no answer has more than a megabyte of payloads and the one that '
+          'made it so', () async {
+        final relay = await RedisRelay.to(Uri.parse(url!));
+        addTearDown(relay.close);
+        await app.run(() async {
+          const size = 600 * 1024;
+          for (var i = 0; i < 6; i++) {
+            await Queue.push(
+              _Invoice(i, text: 'x' * size),
+              delay: i.isEven ? null : const Duration(minutes: 5),
+            );
+          }
+          expect(await clearOver('${relay.url}'), 6);
+          expect(relay.longest, greaterThan(size));
+          expect(relay.longest, lessThan((1 << 20) + size + 4096));
+          expect(await queue.size('default'), 0);
+          for (var i = 0; i < 6; i++) {
+            expect(await goes(i), isTrue, reason: 'invoice $i');
+          }
+        });
+      });
     }, skip: skip);
   }
 }

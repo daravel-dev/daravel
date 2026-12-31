@@ -767,64 +767,87 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// everybody while it runs, and the client waits only so long for it.
   static const int _clearRound = 1000;
 
+  /// How many bytes of payloads one script of [clear] reads, and one payload
+  /// more at most. They are its answer when the jobs are unique, and jobs
+  /// whose answer the client could not take are gone with their locks held.
+  static const int _clearBytes = 1 << 20;
+
   /// Deletes up to `ARGV[3]` jobs, and what is left of the queue with the
   /// last of them. Those that wait come last: that many may be pushed between
   /// two rounds, and the delayed ones would never have their turn.
   ///
-  /// With `ARGV[4]`, the time now, it answers with the number deleted and the
-  /// payloads of those that may name the owner of a unique lock and that no
-  /// worker has: not reserved, or for longer than [retryAfter] (`ARGV[5]`).
+  /// It answers with the number deleted, whether there may be more (1), and,
+  /// with `ARGV[4]`, the time now, the payloads of those that may name the
+  /// owner of a unique lock and that no worker has: not reserved, or for
+  /// longer than [retryAfter] (`ARGV[5]`).
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
-local ids, held, answer = {}, {}, {0}
+local held, jobs, answer = {}, {}, {0, 0}
 if ARGV[4] and ARGV[2] ~= 'stream' then
   for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[3], '(' .. ARGV[4], '+inf', 'LIMIT', 0, take)) do
     held[id] = true
   end
 end
-for _, set in ipairs({KEYS[2], KEYS[3]}) do
-  if #ids < take then
-    local more = redis.call('ZRANGE', set, 0, take - #ids - 1)
-    if #more > 0 then
-      redis.call('ZREMRANGEBYRANK', set, 0, #more - 1)
-    end
-    for _, id in ipairs(more) do
-      table.insert(ids, id)
+for from = 2, 3 do
+  if #jobs < take then
+    for _, id in ipairs(redis.call('ZRANGE', KEYS[from], 0, take - #jobs - 1)) do
+      table.insert(jobs, {id, from})
     end
   end
 end
-local room = take - #ids
+local room = take - #jobs
 if room > 0 and ARGV[2] == 'stream' then
   for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', room)) do
-    if ARGV[4] then
-      local pending = redis.pcall('XPENDING', KEYS[1], '$_group', entry[1], entry[1], 1)
-      if pending[1] and pending[1][3] < tonumber(ARGV[5]) then
-        held[entry[2][2]] = true
-      end
-    end
-    redis.call('XDEL', KEYS[1], entry[1])
-    table.insert(ids, entry[2][2])
+    table.insert(jobs, {entry[2][2], 1, entry[1]})
   end
 elseif room > 0 then
-  local more = redis.call('LRANGE', KEYS[1], 0, room - 1)
-  redis.call('LTRIM', KEYS[1], #more, -1)
-  for _, id in ipairs(more) do
-    table.insert(ids, id)
+  for _, id in ipairs(redis.call('LRANGE', KEYS[1], 0, room - 1)) do
+    table.insert(jobs, {id, 1})
   end
 end
-for _, id in ipairs(ids) do
-  if ARGV[4] and not held[id] then
+local function has_worker(id, entry)
+  if not entry then
+    return held[id]
+  end
+  local pending = redis.pcall('XPENDING', KEYS[1], '$_group', entry, entry, 1)
+
+  return pending[1] and pending[1][3] < tonumber(ARGV[5])
+end
+local gone, bytes = {0, 0, 0}, 0
+for _, job in ipairs(jobs) do
+  local id, from, entry = job[1], job[2], job[3]
+  if ARGV[4] and not has_worker(id, entry) then
     local payload = redis.call('HGET', ARGV[1] .. id, 'payload')
-    if payload and string.find(payload, '"uniqueOwner"', 1, true) then
-      table.insert(answer, payload)
+    if payload then
+      bytes = bytes + #payload
+      if string.find(payload, '"uniqueOwner"', 1, true) then
+        table.insert(answer, payload)
+      end
     end
   end
   redis.call('DEL', ARGV[1] .. id)
+  if entry then
+    redis.call('XDEL', KEYS[1], entry)
+  end
+  gone[from] = gone[from] + 1
+  answer[1] = answer[1] + 1
+  if bytes >= $_clearBytes then
+    break
+  end
 end
-if #ids < take then
+for from = 2, 3 do
+  if gone[from] > 0 then
+    redis.call('ZREMRANGEBYRANK', KEYS[from], 0, gone[from] - 1)
+  end
+end
+if gone[1] > 0 and ARGV[2] ~= 'stream' then
+  redis.call('LTRIM', KEYS[1], gone[1], -1)
+end
+if #jobs == take or answer[1] < #jobs then
+  answer[2] = 1
+else
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
 end
-answer[1] = #ids
 return answer''');
 
   /// Goes on until the queue is empty, as Laravel's is after its one script.
@@ -857,13 +880,13 @@ return answer''');
               as List<Object?>;
       final round = answer.first! as int;
       if (onCleared != null) {
-        for (final raw in answer.skip(1)) {
+        for (final raw in answer.skip(2)) {
           await _giveBackLock(raw! as String, onCleared);
         }
       }
       cleared += round;
       since += round;
-      if (round < _clearRound) {
+      if (answer[1] == 0) {
         return cleared;
       }
       if (since > before) {
