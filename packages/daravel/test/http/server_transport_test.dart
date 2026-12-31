@@ -388,15 +388,15 @@ void main() {
       expect(utf8.decode(response.bytes!), 'hello');
     });
 
-    test('HEAD keeps the length, as dart:io declares it', () async {
+    test('HEAD keeps the length, when there is one', () async {
       final (_, fake) = await serve();
       final response = await fake.send(_FakeExchange('HEAD', '/ok'));
       expect(response.contentLength, '{"ok":true}'.length);
       expect(response.bytes, isEmpty);
-      // A streamed body of unknown length: dart:io declares 0.
+      // A streamed body of unknown length: none is declared, on dart:io too.
       final streamed = await fake.send(_FakeExchange('HEAD', '/stream'));
-      expect(streamed.contentLength, 0);
-      expect(streamed.bytes, isEmpty);
+      expect(streamed.hasBody, isFalse);
+      expect(streamed.contentLength, isNull);
     });
 
     test('HEAD: what the engine answers itself has no body either', () async {

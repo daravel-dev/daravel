@@ -159,6 +159,23 @@ const List<Case> cases = <Case>[
   ),
   Case('HEAD of bytes', 'HEAD /bytes', status: 200, length: 0),
   Case('HEAD of a stream', 'HEAD /stream', status: 200, length: 0),
+  // The length of its GET is not known, and 0 is not it (RFC 9110, 8.6).
+  Case(
+    'HEAD of a stream without a length',
+    'HEAD /stream-chunked',
+    status: 200,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'HEAD of a stream without a length, to a request that owes a body',
+    'HEAD /stream-chunked',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 200,
+    length: 0,
+    bare: true,
+    detached: true,
+  ),
   Case(
     'a stream with a negative length',
     'GET /negative-length-stream',

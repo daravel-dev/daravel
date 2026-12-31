@@ -9,3 +9,4 @@
 ### Fixed
 
 - `TestClient` in process, its default, never ran `terminate()` of a middleware nor the callbacks of `request.defer`, which it did over a socket. Both have run, after the body was read, when the call returns, as in Laravel's tests.
+- `HEAD` of a streamed response whose length is not known (`Response.stream`, `streamDownload`, `streamJson`) declares no `Content-Length`. It said `0`, which is not the length of its `GET`: a cache or a download tool took the body for empty.

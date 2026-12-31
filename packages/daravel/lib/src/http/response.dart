@@ -52,13 +52,28 @@ sealed class ResponseBody {
 /// No body.
 final class EmptyBody extends ResponseBody {
   /// The empty body.
-  const EmptyBody() : withheldType = null, withheldLength = 0;
+  const EmptyBody()
+    : withheldType = null,
+      withheldLength = 0,
+      isUnsized = false;
+
+  /// What a `HEAD` leaves of a stream whose length nobody knows: no length is
+  /// declared, since 0 is not the one a `GET` gets (RFC 9110, 8.6).
+  const EmptyBody._unsized()
+    : withheldType = null,
+      withheldLength = 0,
+      isUnsized = true;
 
   /// The body of a `304` whose `200` would have had [withheldLength] bytes
   /// of [withheldType]: `CompressResponseMiddleware` needs both to give the
   /// `304` the headers it would have given the `200`.
   @internal
-  const EmptyBody.withheld(this.withheldType, this.withheldLength);
+  const EmptyBody.withheld(this.withheldType, this.withheldLength)
+    : isUnsized = false;
+
+  /// Whether the length of what was left out is not known.
+
+  final bool isUnsized;
 
   /// The `Content-Type` of the body left out; null when none was.
   @internal
@@ -725,6 +740,10 @@ final class Response {
     return Response(
       status: status,
       headers: headers.copy(),
+      body: switch (body) {
+        StreamBody() when length == null => const EmptyBody._unsized(),
+        _ => const EmptyBody(),
+      },
       contentLengthOverride: length,
       exception: exception,
     );
@@ -790,7 +809,7 @@ final class Response {
   }) async {
     _writeHead(out);
     switch (body) {
-      case _ when !_statusHasBody:
+      case _ when _endsWithHead(head):
         if (body case StreamBody(:final stream)) {
           _letGo(stream);
         }
@@ -846,7 +865,7 @@ final class Response {
       throw StateError('A streamed response is written by writeTo.');
     }
     _writeHead(out);
-    if (!_statusHasBody) {
+    if (_endsWithHead(head)) {
       _noBody(out);
       return const <int>[];
     }
@@ -897,7 +916,7 @@ final class Response {
       wireHeaders = _checkedHeaders();
     }
     final body = this.body;
-    if (!_statusHasBody) {
+    if (_endsWithHead(head)) {
       if (body case StreamBody(:final stream)) {
         _letGo(stream);
       }
@@ -954,6 +973,17 @@ final class Response {
   /// `dart:io` does not send without a body, so it carries none.
   bool get _statusHasBody => status >= 200 && status != 204 && status != 304;
 
+  /// Whether nothing follows the headers and they declare no length: by the
+  /// status, or as the answer to a `HEAD` whose `GET` has a length that
+  /// nobody knows.
+  bool _endsWithHead(bool head) =>
+      !_statusHasBody ||
+      switch (body) {
+        EmptyBody(:final isUnsized) => isUnsized,
+        StreamBody(:final contentLength) => head && contentLength == null,
+        BytesBody() => false,
+      };
+
   /// The status and the headers, but for the length.
   void _writeHead(HttpResponse out) {
     out.statusCode = status;
@@ -992,7 +1022,7 @@ final class Response {
     kept.setRange(0, kept.length, values, values.length - kept.length);
   }
 
-  /// No length and no chunks declared, for a status without a body.
+  /// No length and no chunks declared, for an answer that is all head.
   static void _noBody(HttpResponse out) =>
       out.headers.chunkedTransferEncoding = false;
 
