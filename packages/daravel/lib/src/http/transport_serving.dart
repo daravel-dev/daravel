@@ -21,6 +21,11 @@ extension _TransportServing on ServerEngine {
   Future<bool> _startTransport(String name, ServerTransport transport) async {
     final ServerTransportListener listener;
     try {
+      if (ServerEngine.zzRaw) {
+        ServerTransportRaw.holds = _zzHoldsRaw;
+        ServerTransportRaw.add = (raw, since) =>
+            _line.add(_HeldRaw(raw, since));
+      }
       listener = await transport.bind(options, _handleExchange);
     } on ServerTransportUnavailable catch (unavailable) {
       _warnEngineOnce(
@@ -210,6 +215,26 @@ extension _TransportServing on ServerEngine {
               now: now,
             );
           }
+        case _HeldRaw(:final raw):
+          final exchange = raw.read();
+          final headers = exchange.headers;
+          final target = exchange.target;
+          if (_mustRefuse(exchange, headers, now, waitedUs, exempt: false)) {
+            _refuseExchange(exchange, target.path, loopUs: waitedUs);
+          } else if (!_framingIsPlain(headers)) {
+            _refuseMalformedExchange(
+              exchange,
+              RequestId.generate(),
+              const BadRequestHttpException('Malformed request framing.'),
+            );
+          } else if (!_refusesHeadersOf(
+            exchange,
+            headers,
+            target.path,
+            '$target',
+          )) {
+            _admit(exchange, exempt: false, arrived: held.since, now: now);
+          }
         case _HeldExchange(:final exchange, :final headers, :final path):
           try {
             if (_mustRefuse(exchange, headers, now, waitedUs, exempt: false)) {
@@ -231,6 +256,22 @@ extension _TransportServing on ServerEngine {
         : _inFlight > inFlight
         ? .atWork
         : .done;
+  }
+
+  int _zzHoldsRaw() {
+    final arrived = ServeClock.read();
+    final waitedUs = _currentLagUs(arrived);
+    _zzAsked = true;
+    _zzHeld = _line.holds(_inFlight, arrived);
+    if (_zzHeld &&
+        !_isOver &&
+        !_stopping &&
+        !_isBehindAt(arrived, waitedUs) &&
+        !_isLineTooLong(arrived)) {
+      _zzAsked = false;
+      return arrived - waitedUs;
+    }
+    return -1;
   }
 
   /// [ServerEngine._handle] for a request a transport read.
@@ -282,7 +323,9 @@ extension _TransportServing on ServerEngine {
     // It lay behind whatever the event loop is late for.
     final waitedUs = _currentLagUs(arrived);
     if (!exempt) {
-      if (_line.holds(_inFlight, arrived) &&
+      final holds = _zzAsked ? _zzHeld : _line.holds(_inFlight, arrived);
+      _zzAsked = false;
+      if (holds &&
           !_isOver &&
           !_isBehindAt(arrived, waitedUs) &&
           !_isLateUpgrade(exchange, headers)) {
@@ -405,7 +448,13 @@ extension _TransportServing on ServerEngine {
     if (_stopping || ServerEngine.zzShare == 0) {
       tell();
     } else {
-      _refused.add(tell);
+      _refused.add(
+        tell,
+        connection: switch (exchange) {
+          final ServerTransportConnected exchange => exchange.connection,
+          _ => null,
+        },
+      );
     }
   }
 
@@ -630,6 +679,12 @@ sealed class _Held {
 }
 
 /// One of a [ServerTransport], read as far as the limits ask, once.
+final class _HeldRaw extends _Held {
+  _HeldRaw(this.raw, super.since);
+
+  final ServerTransportRaw raw;
+}
+
 final class _HeldExchange extends _Held {
   _HeldExchange(this.exchange, this.headers, this.path, super.since);
 

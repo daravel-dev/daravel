@@ -1186,6 +1186,9 @@ final class ServerEngine {
 
   static final int zzShare = int.parse(Platform.environment['ZZ_SHARE'] ?? '0');
   static final bool zzDoor = Platform.environment['ZZ_DOOR'] != '0';
+  static final bool zzRaw = Platform.environment['ZZ_RAW'] == '1';
+  bool _zzAsked = false;
+  bool _zzHeld = false;
   late final RefusalLine _refused = RefusalLine(
     withinUs: switch (options.maxQueueDelay) {
       final delay? => delay.inMicroseconds * LoopPatience.burst,
@@ -1193,6 +1196,9 @@ final class ServerEngine {
     },
     zone: () => _zone,
     share: zzShare / 100,
+    present: Platform.environment['ZZ_GROW'] == '1'
+        ? () => _inFlight + _line.length
+        : null,
   );
 
   /// Who has waited for too long when their turn comes, by

@@ -12,6 +12,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' as daravel;
+// ignore: implementation_imports
+import 'package:daravel/src/http/server_transport.dart' show ServerTransportRaw;
 import 'package:meta/meta.dart';
 
 import '../hook/core_pins.dart';
@@ -196,6 +198,25 @@ final class CoreTransport implements daravel.ServerTransport {
       NativeCore.instance == null ? missing(error: NativeCore.error) : null;
 }
 
+final class _Raw implements ServerTransportRaw {
+  _Raw(this._server, this._bytes);
+
+  final _Server _server;
+  final Uint8List _bytes;
+
+  @override
+  daravel.ServerTransportExchange read() {
+    final exchange = _Exchange.read(
+      _server,
+      _bytes,
+      ByteData.sublistView(_bytes),
+      0,
+    );
+    _server._open[exchange._id] = exchange;
+    return exchange;
+  }
+}
+
 final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   _Server(this._core, this.address, this._onExchange, this._zone);
 
@@ -214,6 +235,20 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   @override
   void request(Uint8List batch, ByteData data, int at) {
+    final holds = ServerTransportRaw.holds;
+    if (holds != null &&
+        data.getUint32(at + 52, Endian.little) == 0 &&
+        data.getUint32(at + 24, Endian.little) > 6) {
+      final since = holds();
+      if (since >= 0) {
+        final length = data.getUint32(at + 4, Endian.little);
+        ServerTransportRaw.add!(
+          _Raw(this, Uint8List(length)..setRange(0, length, batch, at)),
+          since,
+        );
+        return;
+      }
+    }
     final _Exchange exchange;
     try {
       exchange = _Exchange.read(this, batch, data, at);

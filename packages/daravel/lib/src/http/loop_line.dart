@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
@@ -57,7 +58,7 @@ final class LoopLine<T> {
   static const int atOnce = 8;
 
   /// The largest handful.
-  static const int most = 64;
+  static final int most = int.parse(Platform.environment['ZZ_HANDFUL'] ?? '64');
 
   /// How long a turn should last at most.
   static const int turnUs = 5000;

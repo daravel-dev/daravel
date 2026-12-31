@@ -208,6 +208,13 @@ abstract interface class ServerTransportCounted
   });
 }
 
+abstract interface class ServerTransportRaw {
+  ServerTransportExchange read();
+
+  static int Function()? holds;
+  static void Function(ServerTransportRaw raw, int since)? add;
+}
+
 /// One request a [ServerTransport] read, and the way back for its
 /// response.
 @experimental
@@ -265,6 +272,11 @@ abstract interface class ServerTransportExchange {
 /// WebSocket's does. A request for one on a transport without this is
 /// answered `501`.
 @experimental
+abstract interface class ServerTransportConnected
+    implements ServerTransportExchange {
+  int get connection;
+}
+
 abstract interface class ServerTransportUpgradable
     implements ServerTransportExchange {
   /// Writes [head], the status line and the header fields of a `101`, and
