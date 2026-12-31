@@ -48,6 +48,34 @@ final class _Shared implements CacheStore {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A queue server that takes [high] to say that this queue is empty.
+final class _Slow implements QueueDriver {
+  _Slow(this._inner, this.high);
+
+  final QueueDriver _inner;
+  final Future<void> Function() high;
+
+  @override
+  Future<QueuedJob?> pop(String queue) async {
+    if (queue == 'high') {
+      await high();
+    }
+    return _inner.pop(queue);
+  }
+
+  @override
+  String get name => _inner.name;
+  @override
+  StateScope get scope => _inner.scope;
+  @override
+  Future<void> delete(QueuedJob job) => _inner.delete(job);
+  @override
+  Future<void> release(QueuedJob job, Duration delay) =>
+      _inner.release(job, delay);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `dartisan down` holds the workers, as Laravel's `Worker::daemonShouldRun`
 /// does: they went on working on the tables that the application was taken
 /// down for.
@@ -149,6 +177,21 @@ void main() {
       await run;
     });
   }
+
+  test('a worker that waited long for one queue asks again before the '
+      'next', () async {
+    final app = await boot();
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final driver = _Slow(manager.connection(), () async {
+      await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+    });
+    final found = await QueueWorker(manager)
+        .runNextJob(driver, const WorkerOptions(queues: ['high', 'default']));
+    expect(_Ping.handled, 0);
+    expect(found, isFalse);
+  });
 
   test('--stop-when-empty ends while the application is down, and leaves the '
       'job', () async {

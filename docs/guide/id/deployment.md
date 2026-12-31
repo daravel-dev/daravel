@@ -2723,10 +2723,13 @@ hendak Anda migrasikan:
 - Worker (`queue:work`, yang tertanam di server, dan milik Horizon) tidak
   mengambil job baru. Prosesnya tidak berakhir: ia menunggu, memeriksa lagi
   setiap `--sleep`, dan melanjutkan setelah `up`. Job yang sedang berjalan saat
-  `down` datang tetap diselesaikan, jadi beri waktu sebelum Anda mulai.
-  `queue:work --stop-when-empty` dan `--once` berakhir tanpa mengambil job.
-  `queue:work --force`, dan supervisor Horizon dengan `force: true`, tetap
-  bekerja.
+  `down` datang tetap diselesaikan, dan worker yang saat itu sedang memeriksa
+  queue-nya masih bisa mengambil satu job, seperti di Laravel, jadi beri waktu
+  sebelum Anda mulai. `queue:work --stop-when-empty` dan `--once` berakhir
+  tanpa mengambil job. `queue:work --force`, dan supervisor Horizon dengan
+  `force: true`, tetap bekerja. Worker yang tertanam di server tidak punya
+  setelan ini: aplikasi yang job-nya harus tetap dikerjakan selama down
+  menjalankan `queue:work --force` di sampingnya.
 - Task terjadwal yang jatuh tempo dilewati (`ScheduledTaskSkipped` dengan
   alasan `maintenance`), dan tidak disusulkan setelah `up`. Task dengan
   `evenInMaintenanceMode()` tetap berjalan. Task yang bertugas mengakhiri
@@ -2758,9 +2761,10 @@ Laravel, `illuminate:foundation:down`, setelah `CACHE_PREFIX` store itu,
 tanpa kedaluwarsa, dan setiap server menjawab 503 dalam satu detik; `up`
 menghapus key itu. Setiap isolate server membaca store paling banyak
 sekali per detik; setelah pembacaan pertamanya ia membaca di latar
-belakang, sehingga request tidak menunggu. Worker queue dan scheduler
-membacanya paling banyak sesering itu juga, sebelum sebuah job atau task, dan
-memegang keadaan terakhir dengan cara yang sama bila tidak bisa membacanya.
+belakang, sehingga request tidak menunggu. Worker queue dan scheduler dalam
+satu isolate membacanya bersama, sebelum sebuah job atau task, juga paling
+banyak sekali per detik, dan memegang keadaan terakhir dengan cara yang sama
+bila tidak bisa membacanya.
 Store itu harus dipakai
 bersama oleh server-server (`redis`, `database`, store `file` di storage
 bersama): `down` dan `up` menolak store milik satu isolate atau satu proses

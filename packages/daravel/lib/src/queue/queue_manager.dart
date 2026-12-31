@@ -3332,6 +3332,7 @@ final class QueueWorker {
     if (_paused || await _isDown(options)) {
       return false;
     }
+    final sinceAsked = Stopwatch()..start();
     for (final queue in _queues ?? options.queues) {
       if (_readThrough.contains(queue)) {
         continue;
@@ -3344,6 +3345,15 @@ final class QueueWorker {
         if (_running && _stop) {
           // Stopped meanwhile: a long job would be cut off with the process.
           return false;
+        }
+        // Not before each queue, only after a server that took its time: that
+        // costs nothing else. As in Laravel's daemon, a worker that is asking
+        // its queues when the application goes down may take one job yet.
+        if (sinceAsked.elapsed >= const Duration(seconds: 1)) {
+          if (await _isDown(options)) {
+            return false;
+          }
+          sinceAsked.reset();
         }
         final job = await driver.pop(queue);
         _recovered();
