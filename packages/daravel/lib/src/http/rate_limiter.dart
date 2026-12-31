@@ -1704,14 +1704,14 @@ final class ThrottleMiddleware
   Response after(Request request, Response response) {
     // The last one of this middleware: one that stands behind it may have
     // counted too, and its way back may have failed.
-    var counted = request.throttled;
+    var counted = throttledOf[request];
     while (counted != null && !identical(counted.by, this)) {
       counted = counted.outer;
     }
     if (counted == null) {
       return response;
     }
-    request.throttled = counted.outer;
+    throttledOf[request] = counted.outer;
     final own = response.isOwn
         ? response
         : response.withOwnHeaders(response.headers.copy());
@@ -1767,11 +1767,11 @@ final class ThrottleMiddleware
       least = _stricter(least, result);
     }
     if (least != null) {
-      request.throttled = Throttled(
+      throttledOf[request] = Throttled(
         this,
         least.limit,
         least.remaining,
-        request.throttled,
+        throttledOf[request],
       );
     }
     return null;
