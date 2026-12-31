@@ -185,16 +185,20 @@ final class Headers implements Loggable {
   /// a request id made here. Never for what a client or an application gave.
   @internal
   void setOwn(String name, String value) {
-    assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
+    assert(_isOwn(name, value));
     final values = _values;
     values is _Fields
         ? values.put(name, <String>[value])
         : values[name] = <String>[value];
   }
 
+  static bool _isOwn(String name, String value) =>
+      _isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]'));
+
   /// [setOwn] where [name] is not there yet: whether it was not.
   @internal
   bool setOwnIfAbsent(String name, String value) {
+    assert(_isOwn(name, value));
     final values = _values;
     if (values is _Fields ? values.has(name) : values[name] != null) {
       return false;

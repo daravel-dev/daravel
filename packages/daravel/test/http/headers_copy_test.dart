@@ -96,6 +96,12 @@ void main() {
     final asked = Headers.unread(Uint8List(0), from: 0, count: 0)
       ..set('accept', 'a/b');
     expect(asked.setOwnIfAbsent('accept', 'c/d'), isFalse);
+    for (final headers in [Headers(), asked]) {
+      expect(
+        () => headers.setOwnIfAbsent('x-own', 'a\r\nb: c'),
+        throwsA(isA<AssertionError>()),
+      );
+    }
     expect(asked.setOwnIfAbsent('x-new', 'e'), isTrue);
     expect([asked['accept'], asked['x-new']], ['a/b', 'e']);
   });
