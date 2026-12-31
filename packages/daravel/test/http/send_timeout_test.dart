@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/file_response.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
 import 'support/raw_exchange.dart';
 
 /// `HTTP_SEND_TIMEOUT`: a client that takes nothing of its answer for that
@@ -153,7 +154,9 @@ void main() {
   tearDown(() async {
     await engine.stop(force: true);
     await app.shutdown();
-    await folder.delete(recursive: true);
+    // A file that was being sent is closed a moment after its answer was given
+    // up, and until then Windows keeps it. Nothing may hold it for longer.
+    await deleteTempDirectory(folder, note: fail);
   });
 
   /// A client that asked for [path] and reads nothing yet.
