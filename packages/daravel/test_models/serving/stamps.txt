@@ -28,9 +28,10 @@ packages/daravel/lib/src/http/handler_gate.dart
 packages/daravel/lib/src/http/graceful_server_socket.dart
   000000000000 GracefulServerSocket.isLate: Serving.Late
   000000000000 GracefulServerSocket.refuseRest: Serving.Counted
-  000000000000 GracefulServerSocket._stopAccepting: Serving.Closes Serving.Late
+  000000000000 GracefulServerSocket._stopAccepting: Serving.Grace Serving.Late
 packages/daravel/lib/src/http/server_engine.dart
   000000000000 ServerEngine._isLate: Serving.Late
+  000000000000 ServerEngine._refuseAfter: Serving.Grace
   000000000000 ServerEngine._isTimeOver: Serving.TimeOver
   000000000000 ServerEngine._isOver: Serving.Over
   000000000000 ServerEngine._isFull: Serving.Full
@@ -43,12 +44,13 @@ packages/daravel/lib/src/http/server_engine.dart
   000000000000 ServerEngine._notLetIn: Serving.Woken
   000000000000 ServerEngine._countShed: Serving.Counted
   000000000000 ServerEngine.stop: Serving.Stop Serving.Force
-  000000000000 ServerEngine._drain: Serving.Stop Serving.Closes Serving.Closed Serving.Waits Serving.Cut Serving.Ended
+  000000000000 ServerEngine._drain: Serving.Stop Serving.Grace Serving.Closes Serving.Closed Serving.Waits Serving.Cut Serving.Ended
   000000000000 ServerEngine._handle: Serving.Come
+  000000000000 ServerEngine._isExempt: Serving.Exempt
   000000000000 ServerEngine._isBehindLoop: Serving.Come
   000000000000 ServerEngine._letIn: Serving.LetIn Serving.Woken Serving.Answers Serving.Written Serving.Released
 packages/daravel/lib/src/http/transport_serving.dart
-  000000000000 _TransportServing._stopTransport: Serving.Closes Serving.Closed Serving.Fails Serving.Waits Serving.Cut
+  000000000000 _TransportServing._stopTransport: Serving.Grace Serving.Closes Serving.Closed Serving.Fails Serving.Waits Serving.Cut
   000000000000 _TransportServing._begin: Serving.Turn
   000000000000 _TransportServing._handleExchange: Serving.Come
   000000000000 _TransportServing._mustRefuse: Serving.Come Serving.Turn
