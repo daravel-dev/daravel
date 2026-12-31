@@ -322,6 +322,26 @@ void main() {
       expect(written(), {'id': 1, 'n': 'y', 'body': 'b'});
     });
 
+    test('with one relation has each name once, whatever is appended, and '
+        'reads it as often as toJson does', () {
+      var calls = 0;
+      Object? read(Model _) => 'appended ${calls++}';
+      final definition = notes(accessors: {'parent': read, 'body': read});
+      for (final name in ['parent', 'body']) {
+        (String, int) answer(String Function(Object?) write) {
+          calls = 0;
+          final model = definition.hydrate({...row})
+            ..append([name])
+            ..setRelation('parent', notes().hydrate({'id': 7}));
+          return (write(model), calls);
+        }
+
+        final (text, times) = answer(_response);
+        expect((text, times), answer(_before));
+        expect('"$name":'.allMatches(text), hasLength(1));
+      }
+    });
+
     test('whose accessor loads another relation has what it has then', () {
       Model model() => notes(
         accessors: {
