@@ -1526,13 +1526,15 @@ final class RateLimiter {
   ) {
     final store = this.store;
     final stored = _keyOf(key);
-    if (store is ProcessRateLimitStore) {
-      final result = store._attemptHere(stored, maxAttempts, decay);
-      if (result != null) {
-        return failClosed && result.degraded
-            ? RateLimitResult.refusedUncounted(maxAttempts)
-            : result;
-      }
+    final result = switch (store) {
+      ProcessRateLimitStore() => store._attemptHere(stored, maxAttempts, decay),
+      MemoryRateLimitStore() => store.attemptSync(stored, maxAttempts, decay),
+      _ => null,
+    };
+    if (result != null) {
+      return failClosed && result.degraded
+          ? RateLimitResult.refusedUncounted(maxAttempts)
+          : result;
     }
     return _attemptIn(store, stored, maxAttempts, decay, algorithm, failClosed);
   }

@@ -205,6 +205,15 @@ void main() {
       expect(await counting, isNull);
     });
   });
+
+  test('so is one in the memory of a limiter without an application', () {
+    final layer = ThrottleMiddleware(maxAttempts: 1, limiter: RateLimiter());
+    expect((layer as MiddlewareStep).before(Request.fake()), isNull);
+    expect(
+      () => (layer as MiddlewareStep).before(Request.fake()),
+      throwsA(isA<ThrottleRequestsException>()),
+    );
+  });
 }
 
 final class _Seen implements Middleware {
