@@ -200,10 +200,9 @@ void main() {
       const layer = ThrottleMiddleware(limiterName: 'wide');
       expect((layer as MiddlewareStep).before(Request.fake()), isNull);
       const late = ThrottleMiddleware(limiterName: 'late');
-      expect(
-        (late as MiddlewareStep).before(Request.fake()),
-        isA<Future<Response?>>(),
-      );
+      final counting = (late as MiddlewareStep).before(Request.fake());
+      expect(counting, isA<Future<Response?>>());
+      expect(await counting, isNull);
     });
   });
 }
