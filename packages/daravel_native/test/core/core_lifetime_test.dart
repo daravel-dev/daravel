@@ -64,6 +64,29 @@ Future<void> _endBoth((int, List<SocketDirection>) of) async {
   directions.forEach(socket.shutdown);
 }
 
+/// Writes until its only socket takes no more, closes it as the peer says
+/// something, and is busy until that has read. Then it says one thing more, for
+/// a socket that is gone. Tells when the socket is full, when it is closed, and
+/// whether the core held the isolate then and once the next turn is over.
+Future<void> _closeAndSpeak((int, SendPort) at) async {
+  final (port, told) = at;
+  final core = NativeCore.instance!;
+  final socket = await CoreSocket.connect(core, '127.0.0.1', port);
+  socket.listen((event) {
+    if (event != RawSocketEvent.read) return;
+    unawaited(socket.close());
+    told.send('closed');
+    sleep(const Duration(milliseconds: 500));
+    final before = core.holdsIsolate;
+    core.shutdownSocket(0);
+    scheduleMicrotask(() => told.send((before, core.holdsIsolate)));
+  });
+  while (socket.write(Uint8List(1 << 18)) > 0) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  told.send('full');
+}
+
 /// Opens a core for which there is no memory, and has nothing more to do.
 void _openWithoutRoom(SendPort told) {
   try {
@@ -230,6 +253,30 @@ void main() {
       await ended.first.timeout(_soon);
     });
   }
+
+  test('a closed socket whose end comes with the turn that is taken at once '
+      'holds no isolate from then on', () async {
+    // Its end may come to nobody else: the helper thread says nothing of what
+    // a turn has taken before it looked.
+    final told = ReceivePort();
+    final heard = StreamIterator(told);
+    final ended = ReceivePort();
+    await Isolate.spawn(_closeAndSpeak, (
+      database.port,
+      told.sendPort,
+    ), onExit: ended.sendPort);
+    expect(await connections.moveNext(), isTrue);
+    await heard.moveNext();
+    expect(heard.current, 'full');
+    connections.current.write('x');
+    await heard.moveNext();
+    expect(heard.current, 'closed');
+    unawaited(connections.current.drain<void>());
+    await heard.moveNext();
+    expect(heard.current, (true, false));
+    await ended.first.timeout(_soon);
+    told.close();
+  });
 
   test(
     'an isolate that just ends closes its connections and its server',

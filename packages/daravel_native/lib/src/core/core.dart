@@ -609,6 +609,8 @@ final class NativeCore implements Finalizable {
 
   /// Whether [_port] keeps the isolate alive.
   bool _isAlive = false;
+  @visibleForTesting
+  bool get holdsIsolate => _isAlive;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -927,6 +929,8 @@ final class NativeCore implements Finalizable {
   /// get a turn. Mostly it brings nothing, and that saves a message.
   void _turnAtOnce() {
     final n = _cross(_in.bytes.length, 0);
+    // The end of the last closed socket may have come with it, of which the
+    // helper says nothing then.
     if (_isLeaving) _keepAlive();
     if (n == 0) return; // The helper posts to the port.
     // Also [_broken]: listeners hear of that in a turn of its own too.
