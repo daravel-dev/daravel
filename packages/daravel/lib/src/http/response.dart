@@ -55,25 +55,24 @@ final class EmptyBody extends ResponseBody {
   const EmptyBody()
     : withheldType = null,
       withheldLength = 0,
-      isUnsized = false;
+      _isUnsized = false;
 
   /// What a `HEAD` leaves of a stream whose length nobody knows: no length is
   /// declared, since 0 is not the one a `GET` gets (RFC 9110, 8.6).
   const EmptyBody._unsized()
     : withheldType = null,
       withheldLength = 0,
-      isUnsized = true;
+      _isUnsized = true;
 
   /// The body of a `304` whose `200` would have had [withheldLength] bytes
   /// of [withheldType]: `CompressResponseMiddleware` needs both to give the
   /// `304` the headers it would have given the `200`.
   @internal
   const EmptyBody.withheld(this.withheldType, this.withheldLength)
-    : isUnsized = false;
+    : _isUnsized = false;
 
   /// Whether the length of what was left out is not known.
-
-  final bool isUnsized;
+  final bool _isUnsized;
 
   /// The `Content-Type` of the body left out; null when none was.
   @internal
@@ -979,7 +978,7 @@ final class Response {
   bool _endsWithHead(bool head) =>
       !_statusHasBody ||
       switch (body) {
-        EmptyBody(:final isUnsized) => isUnsized,
+        EmptyBody(_isUnsized: final unsized) => unsized,
         StreamBody(:final contentLength) => head && contentLength == null,
         BytesBody() => false,
       };

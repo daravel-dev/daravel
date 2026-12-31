@@ -91,7 +91,8 @@ final class Case {
 
   /// A status that ends with its headers (204, 304; for one
   /// below 200 see interim_status_socket_test.dart): no body, and
-  /// neither `Content-Length` nor `Transfer-Encoding`.
+  /// neither `Content-Length` nor `Transfer-Encoding`. Or a `HEAD` whose `GET`
+  /// has a length that nobody knows: no `Content-Length`.
   final bool bare;
 
   /// How often the request is made, each on a new connection.
@@ -523,7 +524,11 @@ Future<void> check(Target target, Case c) async {
       if (c.bare) {
         expect(answer.wireBody, isEmpty, reason: '$answer');
         expect(answer.headers, isNot(contains('content-length')));
-        expect(answer.headers, isNot(contains('transfer-encoding')));
+        // The answer to a HEAD may name the coding of its GET, as relic_native
+        // does.
+        if (c.status != 200) {
+          expect(answer.headers, isNot(contains('transfer-encoding')));
+        }
       }
       if (c.declares case final declared?) {
         expect(answer.headers['content-length'], '$declared');
