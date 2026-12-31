@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_native/daravel_native.dart';
 
 import '../routes/api.dart';
 import '../routes/console.dart';
@@ -17,6 +18,8 @@ import 'seeders.dart';
 Application createApp({String? basePath, Map<String, String>? env}) =>
     Application.configure(basePath: basePath ?? Directory.current.path)
         .withEnv(env ?? const <String, String>{})
+        // DARAVEL_ENGINE=native; without it dart:io serves.
+        .withNativeEngine()
         // DB_CONNECTION=mysql or mariadb (sqlite and pgsql are built in).
         .withDatabaseDrivers(databaseDrivers)
         .withMigrations(migrations)

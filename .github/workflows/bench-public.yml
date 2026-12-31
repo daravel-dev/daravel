@@ -1,0 +1,120 @@
+name: Comparison with Laravel
+
+# bench/public.sh on a machine that anybody can look at and start again:
+# Daravel on both engines, Laravel (Octane and classic), Laravel Go and
+# Laravel Rust, one after the other, on SQLite and on PostgreSQL. The report
+# is the job's summary, the raw numbers are its artifact.
+#
+# An Arm runner, because its four CPUs are four cores. The four of an x64
+# runner are two, and public.sh gives the servers and the load generators
+# cores of their own. One core for the servers here, three for the load
+# generators: what more workers give is in docs/guide/benchmarks.md, from a
+# larger machine.
+#
+# The machine is a virtual one with neighbours. Compare the servers of one
+# run with each other, after a look at the report's "Noise", and not the
+# numbers of two runs.
+on:
+  schedule:
+    # The first of each month.
+    - cron: "0 18 1 * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs of every server (an odd number has a middle one)
+        default: "3"
+      duration:
+        description: Seconds per scenario
+        default: "5"
+      before:
+        description: A tag of this repository to measure beside the present code (v1.27.15), or nothing
+        default: ""
+  # Whether every image still builds and every server answers: the shortest
+  # run there is, whose numbers mean nothing.
+  pull_request:
+    paths:
+      - "bench/public.sh"
+      - "bench/laravel/**"
+      - "bench/laravel-go/**"
+      - "bench/laravel-rust/**"
+      - "bench/bin/**"
+      - "bench/lib/**"
+      - "bench/test/**"
+      - ".github/workflows/bench-public.yml"
+
+# A new push cancels the older run of the same pull request; a measurement
+# is left alone.
+concurrency:
+  group: bench-public-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+# The job only reads the repository. The artifact action uses the runner's
+# own Actions token, which these permissions do not limit.
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: The harness's own tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+
+      - name: Resolve workspace
+        run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
+      - name: Test
+        working-directory: bench
+        run: dart test
+
+  compare:
+    name: ${{ github.event_name == 'pull_request' && 'Every server answers' || 'Daravel, Laravel, Laravel Go, Laravel Rust' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 350 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The tags, for `before`.
+          fetch-depth: 0
+          # Nothing is pushed: no token is left in .git/config for the
+          # code the job builds and runs.
+          persist-credentials: false
+
+      - name: Measure
+        env:
+          RUNS: ${{ github.event_name == 'pull_request' && '1' || inputs.runs || '3' }}
+          DURATION: ${{ github.event_name == 'pull_request' && '1' || inputs.duration || '5' }}
+          CURVE: ${{ github.event_name == 'pull_request' && '16' || '16,64,256' }}
+          BEFORE: ${{ inputs.before }}
+          WORKERS: "1"
+        # The output of the run has to lie outside the checkout, whose state
+        # the report names.
+        run: OUT="$RUNNER_TEMP/results" WORK="$RUNNER_TEMP/work" bash bench/public.sh
+
+      - name: Report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/results/report.md" ]; then
+            cat "$RUNNER_TEMP/results/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report: the measurement did not end." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the raw numbers
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-public-${{ github.run_number }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore

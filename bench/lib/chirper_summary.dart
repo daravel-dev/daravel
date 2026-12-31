@@ -16,7 +16,9 @@
 ///   failures included;
 /// * a percentile is the sorted samples interpolated at the zero-based
 ///   position `(n - 1) × p / 100`;
-/// * CPU and memory: the highest values of the run, between start and end.
+/// * CPU and memory: the highest values of the run, between start and end;
+/// * CPU in the window: what each container used on average within it, to see
+///   which of them was at the end of its cores.
 library;
 
 import 'dart:convert';
@@ -372,3 +374,41 @@ double? median(Iterable<double> values) {
       ? sorted[middle]
       : (sorted[middle - 1] + sorted[middle]) / 2;
 }
+
+/// The version of [package] in the text of a `pubspec.lock`.
+String lockedVersion(String lock, String package) {
+  final entry = RegExp(
+    '^  ${RegExp.escape(package)}:\r?\n(?:    .*\n)*?    version: "([^"]+)"',
+    multiLine: true,
+  ).firstMatch(lock);
+  if (entry == null) {
+    throw StateError('no $package in the pubspec.lock');
+  }
+  return entry[1]!;
+}
+
+/// What the tables call the applications of `bench/chirper-run/run.sh`, with
+/// the version of Daravel that `bench/chirper` was built from.
+Map<String, String> chirperNames(String daravelVersion) => {
+  'daravel': 'Daravel $daravelVersion',
+  'daravel-native': 'Daravel $daravelVersion, native engine',
+  'laravel-php': 'Laravel PHP',
+  'laravel-go': 'Laravel Go',
+  'laravel-rust': 'Laravel Rust',
+};
+
+/// What is wrong with the [runs] of a smoke run (their metrics, each with its
+/// `app`): at 50 requests a second for a minute every one has an answer that
+/// passes k6's checks, so anything else is a broken setup.
+List<String> smokeProblems(List<Map<String, Object?>> runs) => [
+  for (final run in runs)
+    if (run['window'] == null)
+      '${run['app']}: no full window with an answer'
+    else if (run['totals']
+        case {
+          'http_failures': final int failures,
+          'failed_checks': final int checks,
+        }
+        when failures > 0 || checks > 0)
+      '${run['app']}: $failures failed requests, $checks failed checks',
+];

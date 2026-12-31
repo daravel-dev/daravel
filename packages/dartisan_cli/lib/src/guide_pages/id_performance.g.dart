@@ -23,11 +23,12 @@ Harness ini melaporkan request per detik dan latensi p50/p95/p99 untuk:
 7. upload multipart 64 KB, di-parse dan dibaca,
 8. respons SSE berisi sepuluh event, dibaca sampai selesai,
 11. overload: skenario 2 di bawah koneksi yang jauh lebih banyak daripada
-    yang bisa dilayani worker, tanpa batas, dengan `HTTP_MAX_IN_FLIGHT`, dan
-    dengan tambahan `HTTP_MAX_QUEUE_DELAY` (lihat
+    yang bisa dilayani worker, tanpa batas, tanpa setelan apa pun (yang
+    dilakukan server dengan sendirinya di production), dengan
+    `HTTP_MAX_IN_FLIGHT`, dan dengan tambahan `HTTP_MAX_QUEUE_DELAY` (lihat
     [Deployment](deployment.md#load-shedding)), dengan client yang langsung
     mencoba ulang (closed loop),
-12. tiga server yang sama pada laju kedatangan tetap 1,5 kali kapasitasnya,
+12. empat server yang sama pada laju kedatangan tetap 1,5 kali kapasitasnya,
     dari client yang tidak mencoba ulang (open loop, kasus yang memang
     menjadi tujuan load shedding),
 
@@ -35,6 +36,9 @@ ditambah microbenchmark Zone/facade, waktu startup, dan RSS saat idle untuk
 setiap jumlah isolate. Setiap skenario juga dinyatakan relatif terhadap
 server `dart:io` polos yang diukur di run yang sama; workflow nightly gagal
 bila rasio itu turun lebih dari 10% dibanding `bench/baseline.json`.
+`--engine=native` mengukur
+[engine native](deployment.md#engine-http-native-eksperimental), bukan yang
+di atas `dart:io`; workflow nightly mengukur keduanya.
 
 Target internal (bukan janji publik): `/ping` dalam rentang 25% dari
 `dart:io`, throttling menambah paling banyak 100 µs waktu layanan per
@@ -301,7 +305,8 @@ route yang sering menjawab:
 
 ## Dibandingkan dengan Laravel
 
-Perbandingan Daravel dengan Laravel 12 (Octane dan klasik) pada skenario
-yang sama, beserta metode, hasil, dan cara mereproduksinya, ada di halaman
-tersendiri: [Benchmark](benchmarks.md).
+Perbandingan kedua engine Daravel dengan Laravel 12 (Octane dan klasik),
+Laravel Go, dan Laravel Rust pada skenario yang sama, beserta metode, hasil,
+dan cara mereproduksinya, ada di halaman tersendiri:
+[Benchmark](benchmarks.md).
 ''';

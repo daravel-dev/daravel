@@ -9,10 +9,13 @@
 # Writes bench/results/<date>-<host>/ (or OUT):
 #
 #   environment.txt     hardware, kernel, versions, commit, settings
-#   runs/<n>/*.json     RUNS × bench/laravel/compare.sh at 64 connections
+#   runs/<n>/*.json     RUNS × bench/laravel/compare.sh at 64 connections,
+#                       each starting with the next server
+#   runs/<n>/control/   one server measured first and last in that run
 #   pgsql/<n>/*.json    RUNS × the database scenarios (PG_SCENARIOS) on PostgreSQL
 #   overload/<n>/*.json RUNS × scenarios 11 and 12 (Daravel under overload,
-#                       closed and open loop, with and without load shedding)
+#                       closed and open loop, with and without load shedding,
+#                       on each of ENGINES)
 #   curve/*.json        CURVE_SCENARIOS at each of CURVE connections, WORKERS workers
 #   oha/*.json          oha against Daravel, Octane and the contenders (GET
 #                       scenarios 1, 2, 4)
@@ -27,7 +30,8 @@
 # OHA_VERSION (1.16.0), PG_SCENARIOS (2,3,4,11,12; empty skips PostgreSQL),
 # PG_IMAGE (postgres:17), OVERLOAD_CONNECTIONS (512), MAX_IN_FLIGHT (32),
 # MAX_QUEUE_DELAY (50, ms), NOFILE (65536:524288, the open-file limit of
-# every container), WORK (~/daravel-bench).
+# every container), WORK (~/daravel-bench), ENGINES (io,native), BEFORE (a tag
+# of this repository, such as v1.27.15, to measure beside the present code).
 set -euo pipefail
 
 RUNS=${RUNS:-5}
@@ -78,6 +82,8 @@ CLIENT_CPUS=${CLIENT_CPUS:-${CORE_SPLIT#* }}
 # shellcheck source=bench/laravel/env.sh
 . "$REPO/bench/laravel/env.sh"
 CONTENDERS=${CONTENDERS-laravel-go,laravel-rust}
+ENGINES=${ENGINES:-io,native}
+BEFORE=${BEFORE:-}
 OUT=${OUT:-$REPO/bench/results/$(date -u +%Y-%m-%d)-$(hostname -s)}
 PORT=18600
 
@@ -93,7 +99,7 @@ if [ -e "$OUT" ]; then
 fi
 mkdir -p "$OUT/runs" "$OUT/pgsql" "$OUT/overload" "$OUT/curve" "$OUT/oha" "$WORK/tools"
 export DURATION WORKERS SERVER_CPUS CLIENT_CPUS WORK DART_IMAGE PG_IMAGE \
-  OVERLOAD_CONNECTIONS MAX_IN_FLIGHT MAX_QUEUE_DELAY CONTENDERS
+  OVERLOAD_CONNECTIONS MAX_IN_FLIGHT MAX_QUEUE_DELAY CONTENDERS ENGINES BEFORE
 
 # --- oha, pinned. The checksum is the one of the release asset on GitHub.
 case "$(uname -m)" in
@@ -101,9 +107,12 @@ case "$(uname -m)" in
   aarch64) OHA_ASSET=oha-linux-arm64 ;;
   *) echo "No oha build for $(uname -m)." >&2; exit 1 ;;
 esac
-if [ "$OHA_VERSION" = 1.16.0 ] && [ "$OHA_ASSET" = oha-linux-amd64 ]; then
-  OHA_SHA256=${OHA_SHA256:-620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716}
-fi
+case "$OHA_VERSION $OHA_ASSET" in
+  "1.16.0 oha-linux-amd64")
+    OHA_SHA256=${OHA_SHA256:-620bb9e16fb53eabc9a3fc45f88bdb41fefa3fee5c05e75892011ce320391716} ;;
+  "1.16.0 oha-linux-arm64")
+    OHA_SHA256=${OHA_SHA256:-99a790eb8c3e0feaca974bd6b32f0f8d4426a0c5b289f39e833e5b2c7529cd39} ;;
+esac
 OHA="$WORK/tools/oha-$OHA_VERSION"
 if [ ! -x "$OHA" ]; then
   curl -fsSL -o "$OHA.part" \
@@ -131,7 +140,7 @@ done
   echo "daravel:     $(sed -n "s/^const String daravelVersion = '\(.*\)';/\1/p" \
     "$REPO/packages/daravel/lib/src/foundation/version.dart")"
   echo "cpu:         $(lscpu | sed -n 's/^Model name: *//p')"
-  echo "cores:       $CPUS ($(lscpu | sed -n 's/^Thread(s) per core: *//p') threads per core)"
+  echo "cores:       $(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l) ($CPUS threads)"
   echo "memory:      $(free -h | awk '/^Mem:/ {print $2}')"
   # systemd-detect-virt prints "none" and exits 1 on bare metal.
   virtualised=$(systemd-detect-virt 2>/dev/null || true)
@@ -167,25 +176,30 @@ done
   echo "settings:    RUNS=$RUNS DURATION=${DURATION}s WORKERS=$WORKERS CURVE=$CURVE" \
     "CURVE_SCENARIOS=$CURVE_SCENARIOS PG_SCENARIOS=$PG_SCENARIOS" \
     "OVERLOAD_CONNECTIONS=$OVERLOAD_CONNECTIONS MAX_IN_FLIGHT=$MAX_IN_FLIGHT" \
-    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms NOFILE=$NOFILE"
+    "MAX_QUEUE_DELAY=${MAX_QUEUE_DELAY}ms NOFILE=$NOFILE ENGINES=$ENGINES BEFORE=${BEFORE:-none}"
   echo "cpus:        servers $SERVER_CPUS, load generators $CLIENT_CPUS"
   echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
   echo "containers:  $(docker ps -q | wc -l) running before the run"
 } | tee "$OUT/environment.txt"
 
-# --- 1. Repeated runs: the median and spread of every scenario.
+# --- 1. Repeated runs: the median and spread of every scenario. The first
+# one builds what all of them measure.
+unset KEEP_BUILD
 for run in $(seq 1 "$RUNS"); do
   echo "== Run $run of $RUNS"
-  CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
-  mkdir -p "$OUT/runs/$run"
+  ROTATE=$((run - 1)) CONTROL=1 CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
+  export KEEP_BUILD=1
+  mkdir -p "$OUT/runs/$run/control"
   cp "$WORK/data"/*.json "$WORK/data/report.md" "$OUT/runs/$run/"
+  cp "$WORK/data/control"/*.json "$OUT/runs/$run/control/"
 done
 
 # --- 1b. The same on PostgreSQL, for the scenarios that query.
 if [ -n "$PG_SCENARIOS" ]; then
   for run in $(seq 1 "$RUNS"); do
     echo "== PostgreSQL run $run of $RUNS"
-    DB=pgsql SCENARIOS=$PG_SCENARIOS CONNECTIONS=64 bash "$REPO/bench/laravel/compare.sh"
+    ROTATE=$((run - 1)) DB=pgsql SCENARIOS=$PG_SCENARIOS CONNECTIONS=64 \
+      bash "$REPO/bench/laravel/compare.sh"
     mkdir -p "$OUT/pgsql/$run"
     cp "$WORK/data"/*.json "$WORK/data/report.md" "$OUT/pgsql/$run/"
   done
@@ -201,7 +215,7 @@ cp "$WORK/data"/*.json "$OUT/curve/"
 # build and the seeded database in $WORK.
 wait_up() { # container
   for _ in $(seq 1 600); do
-    if curl -fs -o /dev/null "http://127.0.0.1:$PORT/up"; then return 0; fi
+    if curl -fs -m 5 -o /dev/null "http://127.0.0.1:$PORT/up"; then return 0; fi
     sleep 0.2
   done
   echo "Nothing answered /up on port $PORT. The log of $1:" >&2
@@ -211,11 +225,12 @@ wait_up() { # container
 oha_all() { # server
   # Same keep-alive connections and duration as the harness, after a warm-up.
   # -w: requests in flight at the deadline finish instead of counting as
-  # errors, as the harness does.
+  # errors, as the harness does. No compressed answers are asked for, as in
+  # the harness.
   for scenario in 1-ping:/ping 2-show-json-query:/api/users/42 4-eager-loading:/api/posts; do
-    taskset -c "$CLIENT_CPUS" "$OHA" -z 2s -c 64 -w --no-tui --output-format quiet \
+    taskset -c "$CLIENT_CPUS" "$OHA" -z 2s -c 64 -w --disable-compression --no-tui --output-format quiet \
       "http://127.0.0.1:$PORT${scenario#*:}"
-    taskset -c "$CLIENT_CPUS" "$OHA" -z "${DURATION}s" -c 64 -w --no-tui --output-format json \
+    taskset -c "$CLIENT_CPUS" "$OHA" -z "${DURATION}s" -c 64 -w --disable-compression --no-tui --output-format json \
       "http://127.0.0.1:$PORT${scenario#*:}" \
       >"$OUT/oha/$1_w${WORKERS}_c64_${scenario%%:*}.json"
   done
@@ -224,16 +239,20 @@ stop() { docker rm -f "$1" >/dev/null 2>&1 || true; }
 trap 'stop daravel-bench-serve; stop daravel-bench-laravel-run
   for contender in ${CONTENDERS//,/ }; do stop "daravel-bench-$contender-run"; done' EXIT
 
-echo "== oha $OHA_VERSION: Daravel"
-stop daravel-bench-serve
-docker run -d --name daravel-bench-serve --network host --ulimit nofile="$NOFILE" \
-  -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
-  -w /src/bench "$DART_IMAGE" sh -c "exec dart run bin/bench.dart --serve --skip-build \
-    --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS --isolates=$WORKERS --port=$PORT" \
-  >/dev/null
-wait_up daravel-bench-serve
-oha_all daravel
-stop daravel-bench-serve
+for engine in ${ENGINES//,/ }; do
+  echo "== oha $OHA_VERSION: Daravel, $engine"
+  name=daravel
+  [ "$engine" = io ] || name="daravel-$engine"
+  stop daravel-bench-serve
+  docker run -d --name daravel-bench-serve --network host --ulimit nofile="$NOFILE" \
+    -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
+    -w /src/bench "$DART_IMAGE" sh -c "exec dart run bin/bench.dart --serve --skip-build \
+      --engine=$engine --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
+      --isolates=$WORKERS --port=$PORT" >/dev/null
+  wait_up daravel-bench-serve
+  oha_all "$name"
+  stop daravel-bench-serve
+done
 
 echo "== oha $OHA_VERSION: Laravel Octane"
 stop daravel-bench-laravel-run
@@ -258,22 +277,29 @@ for contender in ${CONTENDERS//,/ }; do
 done
 
 # --- 3b. Scenarios 11 and 12: Daravel under overload, without a limit, with
-# HTTP_MAX_IN_FLIGHT, and with HTTP_MAX_QUEUE_DELAY added: flooded with
+# the limits it sets itself in production, with HTTP_MAX_IN_FLIGHT, and with
+# HTTP_MAX_QUEUE_DELAY added: flooded with
 # OVERLOAD_CONNECTIONS clients that retry at once (11), and at 1.5 times its
 # capacity from clients that do not (12, open loop). Laravel has no
 # equivalent to compare. Reuses the AOT build and the seeded SQLite
 # database the last compare.sh left in $WORK.
+OVERLOAD_WORKERS=1
+[ "$WORKERS" = 1 ] || OVERLOAD_WORKERS="1,$WORKERS"
 for run in $(seq 1 "$RUNS"); do
-  echo "== Overload run $run of $RUNS"
-  docker run --rm --network host --ulimit nofile="$NOFILE" \
-    -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
-    -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
-      --skip-build --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
-      --isolates=1,$WORKERS --duration=$DURATION --scenarios=11,12 \
-      --overload-connections=$OVERLOAD_CONNECTIONS --max-in-flight=$MAX_IN_FLIGHT \
-      --max-queue-delay=$MAX_QUEUE_DELAY --out=/data/overload.json"
-  mkdir -p "$OUT/overload/$run"
-  cp "$WORK/data/overload.json" "$OUT/overload/$run/daravel.json"
+  for engine in ${ENGINES//,/ }; do
+    echo "== Overload run $run of $RUNS, $engine"
+    name=daravel
+    [ "$engine" = io ] || name="daravel-$engine"
+    docker run --rm --network host --ulimit nofile="$NOFILE" \
+      -v "$WORK/src:/src" -v "$WORK/data:/data" -v "$WORK/pub-cache:/root/.pub-cache" \
+      -w /src/bench "$DART_IMAGE" sh -c "taskset -c $CLIENT_CPUS dart run bin/bench.dart \
+        --skip-build --engine=$engine --database=/data/bench.sqlite --server-cpus=$SERVER_CPUS \
+        --isolates=$OVERLOAD_WORKERS --duration=$DURATION --scenarios=11,12 \
+        --overload-connections=$OVERLOAD_CONNECTIONS --max-in-flight=$MAX_IN_FLIGHT \
+        --max-queue-delay=$MAX_QUEUE_DELAY --out=/data/overload.json"
+    mkdir -p "$OUT/overload/$run"
+    cp "$WORK/data/overload.json" "$OUT/overload/$run/$name.json"
+  done
 done
 
 # --- 4. The report.

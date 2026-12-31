@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:daravel_bench/bench_app.dart' show benchToken;
+import 'package:daravel_bench/bench_token.dart';
 import 'package:daravel_bench/load.dart';
 import 'package:path/path.dart' as p;
 
@@ -28,6 +28,14 @@ import 'package:path/path.dart' as p;
 /// `cpu.stat` of that server's cgroup, so each result also says how many
 /// cores the server kept busy (`server_cores`), as Daravel's results do on
 /// Linux.
+///
+/// `--engine=native` serves the Daravel servers with the native engine
+/// (`daravel_native`, its own core) instead of `dart:io`; their results then
+/// name the target `daravel-native`.
+///
+/// `--seed-only` builds the servers (not with `--skip-build`), makes the
+/// database anew, and ends: what `bench/laravel/compare.sh` does before it
+/// measures a server.
 ///
 /// `--connections=16,64,256,1024` measures every scenario at each of those
 /// connection counts (the saturation curve of `bench/public.sh`); each
@@ -102,8 +110,15 @@ Future<void> main(List<String> args) async {
     'HTTP_MAX_QUEUE_DELAY': '0',
     // Nor a handler limit, which a worker sets itself unless told not to.
     'HTTP_MAX_CONCURRENCY': '0',
+    'DARAVEL_ENGINE': options.native ? 'native' : 'io',
+    // Named, so that a build without the core fails instead of being
+    // measured with another library.
+    if (options.native) 'HTTP_NATIVE_BACKEND': 'core',
   };
   await _run(exe('server'), ['--seed'], root, environment: env);
+  if (args.contains('--seed-only')) {
+    return;
+  }
 
   if (options.serve) {
     await _serve(exe('server'), env, options);
@@ -163,6 +178,14 @@ Future<void> main(List<String> args) async {
     }
     await baseline.stop();
 
+    final starts = await Process.run(exe('baseline'), [
+      '--starts',
+      exe('server'),
+      ?options.serverCpus,
+    ], environment: daravelEnv);
+    if (starts.exitCode != 0) {
+      throw StateError('No start was measured: ${starts.stderr}');
+    }
     final server = await _Server.start(
       exe('server'),
       daravelEnv,
@@ -174,7 +197,7 @@ Future<void> main(List<String> args) async {
     }
     startup.add({
       'isolates': isolates,
-      'startup_ms': server.startup.inMilliseconds,
+      ...jsonDecode(starts.stdout as String) as Map<String, Object?>,
       'rss_idle_kb': await _rssKb(server.process.pid),
     });
     for (final (name, spec) in _scenarios) {
@@ -233,8 +256,16 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  if (options.native) {
+    for (final result in results) {
+      if (result['scenario'] != '0-dartio-ping') {
+        result['target'] = 'daravel-native';
+      }
+    }
+  }
   final report = {
     'meta': {
+      'engine': options.native ? 'native' : 'io',
       'date': DateTime.now().toUtc().toIso8601String(),
       'dart': Platform.version.split(' ').first,
       'os': '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
@@ -271,11 +302,11 @@ Future<void> main(List<String> args) async {
 
 /// Scenarios 1–8 of §10.2.
 /// Scenario 11: the server under more concurrent connections than it can
-/// serve, without a limit, with `HTTP_MAX_IN_FLIGHT`, and with
-/// `HTTP_MAX_QUEUE_DELAY` added.
+/// serve, without a limit, with the limits it sets itself in production,
+/// with `HTTP_MAX_IN_FLIGHT`, and with `HTTP_MAX_QUEUE_DELAY` added.
 const String _overloadScenario = '11-overload';
 
-/// Scenario 12: the same three servers under a fixed arrival rate above
+/// Scenario 12: the same four servers under a fixed arrival rate above
 /// their capacity (open loop), where refusing the excess can keep the
 /// accepted requests fast; scenario 11's clients retry at once instead.
 const String _openLoopScenario = '12-open-loop';
@@ -329,7 +360,36 @@ Future<LoadResult> _measure(
   duration: options.duration,
   ports: ports,
   serverCpu: serverCpu,
+  clientCpu: () => _processCpuUs(pid),
+  clientLimit: min(
+    max(ports, min(options.clientIsolates, connections)),
+    _allowedCpus(),
+  ),
 );
+
+/// The CPUs this process may run on (`taskset`), which are what the load
+/// generator has.
+int _allowedCpus() {
+  const name = 'Cpus_allowed:';
+  try {
+    final line = File('/proc/self/status')
+        .readAsLinesSync()
+        .firstWhere((line) => line.startsWith(name));
+    // A bit for each CPU, as hexadecimal words with commas between.
+    return line
+        .substring(name.length)
+        .trim()
+        .replaceAll(',', '')
+        .split('')
+        .map((digit) => int.parse(digit, radix: 16))
+        .fold(
+          0,
+          (sum, bits) => sum + bits.toRadixString(2).split('1').length - 1,
+        );
+  } on Object {
+    return Platform.numberOfProcessors;
+  }
+}
 
 /// The CPU time process [pid] has used with all its threads, in
 /// microseconds: `utime` and `stime` of `/proc/<pid>/stat`, which Linux
@@ -394,16 +454,15 @@ Future<void> _waitUp(int port) async {
 
 /// Scenario 11. Floods scenario 2's endpoint with `--overload-connections`
 /// keep-alive connections (far above what the workers can serve at once)
-/// against three servers in turn: without a limit, with
-/// `HTTP_MAX_IN_FLIGHT=--max-in-flight`, and with
-/// `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` added. Without a limit every
-/// connection queues and p99 grows with the connection count. The in-flight
-/// limit alone changes little here: scenario 2's handler does synchronous
-/// SQLite work and finishes inside one event-loop turn, so the queue forms
-/// in front of the engine where that limit cannot see it. The queue-delay
-/// limit bounds that queue; the rest is refused with 503, and goodput should
-/// stay about the same since the workers are saturated either way. Latency
-/// percentiles are of the successful requests only.
+/// against the four servers of [_limitVariants] in turn. Without a limit
+/// every connection queues and p99 grows with the connection count. On
+/// `dart:io` the in-flight limit alone changes little here: scenario 2's
+/// handler does synchronous SQLite work and finishes inside one event-loop
+/// turn, so the queue forms in front of the engine where that limit cannot
+/// see it. The native engine hands over all requests that have come in one
+/// turn, and those beyond the limit are refused. The queue-delay limit
+/// bounds the queue; the rest is refused with 503. Latency percentiles are
+/// of the successful requests only.
 Future<List<Map<String, Object?>>> _measureOverload(
   _Options options,
   String executable,
@@ -432,10 +491,7 @@ Future<List<Map<String, Object?>>> _measureOverload(
       'scenario': name,
       'isolates': isolates,
       'connections': connections,
-      'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
-      'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
-          ? delay.inMilliseconds
-          : 0,
+      ..._limitsJson(suffix, extra, delay),
       ...result.toJson(),
     });
     _print(name, isolates, connections, result);
@@ -443,11 +499,23 @@ Future<List<Map<String, Object?>>> _measureOverload(
   return results;
 }
 
-/// The three servers of scenarios 11 and 12: without a limit, with
+/// The four servers of scenarios 11 and 12: without a limit, with none set,
+/// which is what most applications run with, with
 /// `HTTP_MAX_IN_FLIGHT=--max-in-flight`, and with
 /// `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` added.
 List<(String, Map<String, String>)> _limitVariants(_Options options) => [
   ('unlimited', const <String, String>{'HTTP_MAX_IN_FLIGHT': '0'}),
+  (
+    // Empty is unset: the version that is measured decides, as it does in
+    // production.
+    'default',
+    const <String, String>{
+      'APP_ENV': 'production',
+      'HTTP_MAX_IN_FLIGHT': '',
+      'HTTP_MAX_QUEUE_DELAY': '',
+      'HTTP_MAX_CONCURRENCY': '',
+    },
+  ),
   ('in-flight', {'HTTP_MAX_IN_FLIGHT': '${options.maxInFlight}'}),
   (
     'queue-delay',
@@ -458,9 +526,24 @@ List<(String, Map<String, String>)> _limitVariants(_Options options) => [
   ),
 ];
 
+/// The limits of a server of [_limitVariants], for the results; the default
+/// ones are not named, since only the server knows them.
+Map<String, Object?> _limitsJson(
+  String variant,
+  Map<String, String> extra,
+  Duration delay,
+) => variant == 'default'
+    ? const {}
+    : {
+        'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
+        'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
+            ? delay.inMilliseconds
+            : 0,
+      };
+
 /// Scenario 12. Measures the capacity of scenario 2's endpoint (closed
 /// loop, 64 connections, on the server without a limit), then sends
-/// `--open-loop-factor` (1.5) times that rate to each of the three servers
+/// `--open-loop-factor` (1.5) times that rate to each of the four servers
 /// of [_limitVariants], with up to `--overload-connections`. Without a
 /// limit the queue, and the latency, grow for as long as the overload
 /// lasts; with load shedding the excess is refused and the accepted
@@ -511,10 +594,7 @@ Future<List<Map<String, Object?>>> _measureOpenLoop(
       'connections': connections,
       'capacity_rps': capacity,
       'offered_rps': rate,
-      'max_in_flight': int.parse(extra['HTTP_MAX_IN_FLIGHT']!),
-      'max_queue_delay_ms': extra.containsKey('HTTP_MAX_QUEUE_DELAY')
-          ? delay.inMilliseconds
-          : 0,
+      ..._limitsJson(suffix, extra, delay),
       ...result.toJson(),
     });
     stdout.write('(offered $rate req/s, capacity $capacity) ');
@@ -588,7 +668,7 @@ Map<String, Object?> _targets(List<Map<String, Object?>> results) {
     }
     final p99Before = unlimited['p99_us']! as int;
     final parts = <String>[];
-    for (final variant in ['in-flight', 'queue-delay']) {
+    for (final variant in ['default', 'in-flight', 'queue-delay']) {
       final limited = find('$_openLoopScenario-$variant', isolates);
       if (limited == null) {
         continue;
@@ -659,19 +739,17 @@ int _compare(
 }
 
 final class _Server {
-  _Server(this.process, this.startup);
+  _Server(this.process);
 
   final Process process;
-  final Duration startup;
 
-  /// Starts [executable] and waits until `/up` answers (startup time).
+  /// Starts [executable] and waits until `/up` answers.
   static Future<_Server> start(
     String executable,
     Map<String, String> env,
     int port, {
     String? cpus,
   }) async {
-    final watch = Stopwatch()..start();
     // `--server-cpus` (Linux): the server gets its own cores, apart from
     // the load generator.
     final process = cpus == null
@@ -703,7 +781,7 @@ final class _Server {
       await Future<void>.delayed(const Duration(milliseconds: 2));
     }
     client.close(force: true);
-    return _Server(process, watch.elapsed);
+    return _Server(process);
   }
 
   Future<void> stop() async {
@@ -768,6 +846,7 @@ final class _Options {
     required this.maxInFlight,
     required this.maxQueueDelay,
     required this.openLoopFactor,
+    required this.native,
     this.out,
     this.compare,
     this.database,
@@ -790,10 +869,15 @@ final class _Options {
           .split(',')
           .map(int.parse)
           .toList(),
-      clientIsolates: int.parse(
-        value('client-isolates') ??
-            '${max(2, Platform.numberOfProcessors ~/ 2)}',
-      ),
+      clientIsolates: switch (value('client-isolates')) {
+        final given? => int.parse(given),
+        // One for each CPU this process is pinned to, or half of the
+        // machine, which it shares with the server.
+        null => switch (_allowedCpus()) {
+          final allowed when allowed < Platform.numberOfProcessors => allowed,
+          final all => max(2, all ~/ 2),
+        },
+      },
       isolates: (value('isolates') ?? '1,4').split(',').map(int.parse).toList(),
       processes: int.parse(value('processes') ?? '1'),
       scenarios: (value('scenarios') ?? '1,2,3,4,5,6,7,8,11,12,13').split(','),
@@ -825,6 +909,11 @@ final class _Options {
         milliseconds: int.parse(value('max-queue-delay') ?? '50'),
       ),
       openLoopFactor: double.parse(value('open-loop-factor') ?? '1.5'),
+      native: switch (value('engine') ?? 'io') {
+        'io' => false,
+        'native' => true,
+        final other => throw FormatException('--engine=$other: io or native'),
+      },
     );
   }
 
@@ -834,6 +923,9 @@ final class _Options {
       scenarios.any((id) => scenario.startsWith('$id-'));
 
   final Duration duration;
+
+  /// `--engine=native`: the Daravel servers run on `daravel_native`.
+  final bool native;
 
   /// Connection counts, each measured in turn (`--connections=16,64`).
   final List<int> connections;

@@ -54,7 +54,7 @@ bcrypt berjalan di library itu, dan bila tidak, di Dart.
 
 1. **Tanpa SDK atau Runtime di Server:**
    Server produksi tidak perlu menginstal Dart SDK, tidak perlu interpreter runtime, dan tidak membawa folder dependensi raksasa seperti `vendor/` atau `node_modules/`. Bundle langsung berjalan apa adanya di host Linux yang memiliki glibc 2.34 atau lebih baru.
-2. **Cold Start Cepat (*sekitar 14 ms sampai respons pertama*):**
+2. **Cold Start Cepat (*sekitar 11 ms sampai respons pertama*):**
    Tanpa overhead *bootstrapping* per-request seperti PHP atau startup V8 engine seperti Node.js, Daravel langsung menjalankan kode mesin hasil kompilasi. Ini sangat ideal untuk arsitektur serverless autoscaling seperti **Google Cloud Run, AWS Fargate, atau Kubernetes KEDA** yang dapat melakukan *scale-to-zero*.
 3. **Image Container yang Ramping:**
    Daravel berjalan di dalam image *Distroless* atau *Debian Slim* minimalis: dengan `dartisan build --docker --distroless`, image proyek baru berukuran sekitar 84 MB ([Docker](#docker)), tanpa interpreter, extension, atau `vendor/` yang harus dibawa seperti pada image PHP-FPM, sehingga transfer CI/CD lebih singkat dan biaya registry container lebih rendah.

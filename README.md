@@ -47,7 +47,7 @@
 
 Expressive routes, typed form requests, an Eloquent-style ORM, Sanctum tokens, queues, WebSockets
 and MCP servers, written in plain Dart and compiled ahead of time to a self-contained native bundle.
-It starts in about 14 ms, hot-reloads while you develop, runs side by side with your existing
+It starts in about 11 ms, hot-reloads while you develop, runs side by side with your existing
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
@@ -84,7 +84,7 @@ production, with no runtime to install.
 | **Syntax and ergonomics** | Expressive, concise, batteries included | **Expressive Laravel-fluent API, no ceremony** | Lifetimes and trait bounds (Rust) or repetitive boilerplate (Go) |
 | **Type safety** | Dynamic; static analysis is opt-in | **Sound compile-time types from the route to the column** | Strict compile-time types |
 | **Feedback loop** | Refresh on save, no compile check | **Stateful VM hot reload; live IDE lints with the analyzer plugin (1.28)** | Recompile and restart after each change |
-| **Deployment artifact** | Source tree, PHP runtime, PHP-FPM or Octane | **One AOT native bundle (about 14 ms to the first response, about 11 MB idle)** | One native binary |
+| **Deployment artifact** | Source tree, PHP runtime, PHP-FPM or Octane | **One AOT native bundle (about 11 ms to the first response, about 23 MB idle)** | One native binary |
 | **Cores and shared state** | Shared-nothing processes; locks and limits live in an outside store (the database by default, or Redis) | **Worker isolates on one port with a built-in leased coordinator on one server, `daravel_redis` across nodes; no data races, no borrow checker** | Shared memory on one node too (`DashMap`, `Moka`), behind `Arc`/`RwLock` and `Send + Sync + 'static` |
 | **SSE and AI streaming** | A long stream holds an FPM worker | **Non-blocking `async*` streams; MCP servers with `daravel_mcp` (1.28)** | Native async streams; MCP through a separate SDK |
 | **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
@@ -107,8 +107,8 @@ hands each connection to a worker. The supervisor and the coordinator share the 
 
 1. **One native bundle.** `dartisan build` compiles the application ahead of time into machine
    code, with SQLite bundled by a build hook. The server needs no Dart SDK, PHP-FPM or Node.js
-   runtime, and no source code. It answers its first request about 14 ms after starting, and
-   worker isolates share the compiled code: about 11 MB of idle memory with one worker, 12 MB
+   runtime, and no source code. It answers its first request about 11 ms after starting, and
+   worker isolates share the compiled code: about 23 MB of idle memory with one worker, 25 MB
    with four.
 2. **No reflection, no code generation step.** `dart:mirrors` does not exist in AOT binaries, and
    Daravel does not need `build_runner` either. `dartisan make:*` and `model:sync` write plain Dart
@@ -141,10 +141,13 @@ hands each connection to a worker. The supervisor and the coordinator share the 
    registry. A security regression suite and the conformance suite run in CI.
 
 Measured, not claimed: [`bench/`](bench/README.md) builds the servers AOT and reports every
-scenario relative to a plain `dart:io` server in the same run. The numbers above come from the
-benchmark workflow on a 4-CPU GitHub Actions Linux runner, where Daravel's `GET /ping` reaches
-55% of plain `dart:io` throughput with one isolate and 78% with four (the load generator
-shares the machine).
+scenario relative to a plain `dart:io` server in the same run. The numbers above are the
+medians of three runs of the benchmark workflow (31 December 2026, 1.36.2) on 4-CPU GitHub Actions
+Linux runners, where the load generator shares the machine. There Daravel's `GET /ping` reaches
+105% of plain `dart:io` throughput with one isolate and 113% with four (the runs gave 82% to 105%
+and 97% to 129%), and on the native engine 2.8 and 2.0 times it. The
+[benchmarks page](docs/guide/benchmarks.md) sets both engines beside Laravel, classic and on
+Octane, Laravel Go and Laravel Rust, with databases in the path.
 
 ## Features
 

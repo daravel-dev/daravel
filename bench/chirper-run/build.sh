@@ -6,21 +6,30 @@
 #
 # apps: any of daravel laravel-php laravel-go laravel-rust (default: all).
 # The builds use Docker's classic builder, the only one that takes
-# --cpuset-cpus and --memory, so a build stays on BUILD_CPUS.
+# --cpuset-cpus and --memory, so a build stays on BUILD_CPUS. That builder
+# is deprecated: BUILD_CPUS= (empty) builds with Docker's present one, on
+# every core, for a machine that does nothing else.
+#
+# `daravel` is one image for both engines (run.sh's daravel and
+# daravel-native).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:?set WORK to a directory for the upstream checkout and build contexts}
-BUILD_CPUS=${BUILD_CPUS:-8-15}
+BUILD_CPUS=${BUILD_CPUS-8-15}
 APPS=${*:-daravel laravel-php laravel-go laravel-rust}
 
 mkdir -p "$WORK"
 bash "$HERE/fetch.sh" "$WORK/upstream"
 
 build() { # tag context dockerfile
-  DOCKER_BUILDKIT=0 docker build -q --cpuset-cpus="$BUILD_CPUS" --memory=8g \
-    -t "$1" -f "$3" "$2" >/dev/null
+  if [ -n "$BUILD_CPUS" ]; then
+    DOCKER_BUILDKIT=0 docker build -q --cpuset-cpus="$BUILD_CPUS" --memory=8g \
+      -t "$1" -f "$3" "$2" >/dev/null
+  else
+    DOCKER_BUILDKIT=1 docker build --progress=plain -t "$1" -f "$3" "$2"
+  fi
   echo "built $1"
 }
 

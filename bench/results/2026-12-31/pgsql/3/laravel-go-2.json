@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "date": "2026-12-30T19:52:17.742008Z",
+    "os": "linux Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+    "cpus": 16,
+    "duration_s": 6,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-go",
+      "scenario": "2-show-json-query",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 34581,
+      "errors": 0,
+      "rps": 5736,
+      "p50_us": 8582,
+      "p95_us": 27488,
+      "p99_us": 41397,
+      "server_cores": 1.41,
+      "client_cores": 0.93,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "3-store-validate-insert",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 11717,
+      "errors": 0,
+      "rps": 1943,
+      "p50_us": 25004,
+      "p95_us": 85329,
+      "p99_us": 127133,
+      "server_cores": 1.09,
+      "client_cores": 0.36,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "4-eager-loading",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 5871,
+      "errors": 0,
+      "rps": 969,
+      "p50_us": 60308,
+      "p95_us": 121265,
+      "p99_us": 157821,
+      "server_cores": 1.52,
+      "client_cores": 0.28,
+      "client_limit": 12
+    }
+  ]
+}

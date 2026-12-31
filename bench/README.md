@@ -2,6 +2,10 @@
 
 Numbers are measured, never claimed: the harness builds the servers AOT,
 runs them on loopback and reports throughput and latency for each scenario.
+Its load generator writes prepared requests to bare sockets and reads no
+more of an answer than its status and its end (`lib/load_connection.dart`):
+through `HttpClient` a request cost it several times what it costs the
+faster servers, whose numbers were then partly the generator's.
 
 ```bash
 cd bench
@@ -12,7 +16,9 @@ dart run bin/bench.dart --compare=baseline.json      # exit 1 on a > 10% regress
 ```
 
 Options: `--connections=64`, `--client-isolates=N` (load generator isolates,
-default half the CPUs), `--threshold=0.10`.
+default half the CPUs), `--threshold=0.10`, `--engine=native` (Daravel on
+`daravel_native` instead of `dart:io`; the results then name the target
+`daravel-native`).
 
 ## What runs
 
@@ -26,9 +32,9 @@ default half the CPUs), `--threshold=0.10`.
 | 5 | rate limiter (coordinator) | `GET /api/throttled` |
 | 6 | login (bcrypt cost 10 in the compute pool) | `POST /api/login` |
 | 9 | Zone scope and facade microbenchmark | `server --micro` |
-| 10 | startup to first `/up` and idle RSS | every isolate count |
-| 11 | overload: scenario 2 under `--overload-connections` (512) against three servers: no limit, `HTTP_MAX_IN_FLIGHT=--max-in-flight` (32), and `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` (50 ms) added | `GET /api/users/42` |
-| 12 | open loop: the capacity of scenario 2 is measured, then `--open-loop-factor` (1.5) times it is offered at a fixed rate to the same three servers, with up to `--overload-connections` | `GET /api/users/42` |
+| 10 | startup to first `/up` (median and quartiles of 31 starts, after 5 that are not counted) and idle RSS | every isolate count |
+| 11 | overload: scenario 2 under `--overload-connections` (512) against four servers: no limit, none set (what a server does by itself in production), `HTTP_MAX_IN_FLIGHT=--max-in-flight` (32), and `HTTP_MAX_QUEUE_DELAY=--max-queue-delay` (50 ms) added | `GET /api/users/42` |
+| 12 | open loop: the capacity of scenario 2 is measured, then `--open-loop-factor` (1.5) times it is offered at a fixed rate to the same four servers, with up to `--overload-connections` | `GET /api/users/42` |
 | 13 | large result set: 1 000 rows of a 40-column table (`wide_rows`), decoded and encoded as JSON per request (`?php=1` adds the `json_encode` rewrite) | `GET /api/wide` |
 
 Scenarios 7 (5 MB multipart) and 8 (1 000 idle SSE connections) wait for
@@ -37,15 +43,16 @@ multipart and SSE support (Tier 2).
 Scenario 11 reports goodput (successful requests per second), latency
 percentiles of the successful requests, and `shed`, the share of attempts
 refused with 503. The generator ignores `Retry-After` and reconnects at
-once, the worst case for the server. Expect the in-flight limit alone to
-change little: scenario 2's handler is synchronous SQLite work that finishes
-inside one event-loop turn, so the queue forms before the engine sees it;
-the queue-delay limit is the one that sees that queue (see
-`docs/guide/deployment.md#load-shedding`). Every server of `bench.dart`
-runs with `HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it
-without load shedding, as before 1.29.0 made 500 ms the production
-default, and with `HTTP_MAX_CONCURRENCY=0`, without a handler limit; the
-limited servers of scenarios 11 and 12 set their own limits.
+once, the worst case for the server. With `dart:io`, expect the in-flight
+limit alone to change little: scenario 2's handler is synchronous SQLite
+work that finishes inside one event-loop turn, so the queue forms before
+the engine sees it; the queue-delay limit is the one that sees that queue
+(see `docs/guide/deployment.md#load-shedding`). The native engine hands
+over every request that has come in one turn, so there the in-flight limit
+refuses those beyond it. Every other server of `bench.dart` runs with
+`HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it without load
+shedding, as before 1.29.0 made 500 ms the production default, and with
+`HTTP_MAX_CONCURRENCY=0`, without a handler limit.
 `--scenarios` ids match exactly (`--scenarios=1` does not select 11).
 
 Scenario 11 is a closed loop: each client sends its next request as soon as
@@ -416,6 +423,11 @@ others, on Linux with cgroup v2). A server can use more cores than it has
 workers: Daravel hashes passwords on isolates outside its request
 isolates, Laravel Rust does on Tokio's blocking pool, and its SQLite
 driver runs every pooled connection on a thread of its own.
+Where they can be read, `client_cores` says the same of the load generator
+and `client_limit` what it could use at most: a generator at its limit in
+front of a server that has cores left measured itself, and the report puts a
+`≥` before that number.
+
 `CONNECTIONS=16,64,256` measures every scenario at each connection count,
 and `WORKER_COUNTS=4` skips the one-worker runs. `DB=pgsql` starts a fresh
 PostgreSQL container (`PG_IMAGE`, default `postgres:17`, port 18632, on the
@@ -449,17 +461,37 @@ then the same 10 authors and 200 chirps). It depends on the packages
 published on pub.dev at exact versions (`pubspec.lock`), not on this
 workspace, so it is not a workspace member and the workspace's
 `dart analyze` leaves it out: run `dart pub get`, `dart analyze` and
-`dart test` in its own directory.
+`dart test` in its own directory. It registers the native engine
+(`.withNativeEngine()`, `daravel_native`), and is otherwise what
+`dartisan new` writes today.
 
-`bench/chirper-run/` measures it next to Laravel's PHP, Go and Rust apps,
-built from Laravel's repository at the commit the post used:
+`bench/chirper-run/` measures it on both engines, `daravel` (`dart:io`, the
+default) and `daravel-native` (the same image with `DARAVEL_ENGINE=native`),
+next to Laravel's PHP, Go and Rust apps, built from Laravel's repository at
+the commit the post used.
+
+Anybody can start it on a runner of GitHub's:
+`.github/workflows/bench-chirper.yml`, by hand
+(`gh workflow run bench-chirper.yml -f rounds="[1,2,3]"`). Each round is a job
+of about three hours that runs all five apps on one machine; the last job
+puts the rounds together, with the tables as its summary and the report,
+`summary.json`, `environment.txt` and the files of every run as its artifact.
+The runner is an Arm one with four cores: the app has one, and MySQL, the
+proxy and k6 share the other three, where the run of 2026-12-13 gave each of
+them two. A pull request that touches the benchmark gets a smoke run, a
+minute of each app, which only shows that every image builds and every app
+answers.
+
+On a machine of your own:
 
 ```bash
-WORK=/tmp/chirper bash bench/chirper-run/build.sh          # the four images
-WORK=/tmp/chirper OUT=/tmp/chirper/out SMOKE=1 bash bench/chirper-run/run.sh
-WORK=/tmp/chirper OUT=/tmp/chirper/out bash bench/chirper-run/run.sh   # about 6 hours
-WORK=/tmp/chirper bash bench/chirper-run/environment.sh > environment.txt
-cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.json
+export WORK=/tmp/chirper OUT=/tmp/chirper/out
+bash bench/chirper-run/build.sh                    # the four images
+SMOKE=1 bash bench/chirper-run/run.sh              # a minute of each app
+bash bench/chirper-run/run.sh                      # about 7 hours
+bash bench/chirper-run/environment.sh > environment.txt
+(cd bench && dart run bin/chirper_summary.dart "$OUT" --json=summary.json)
+bash bench/chirper-run/publish.sh "$OUT" /tmp/chirper/result   # without the samples
 ```
 
 - `fetch.sh` downloads Laravel's repository at that commit and checks
@@ -477,32 +509,40 @@ cd bench && dart run bin/chirper_summary.dart /tmp/chirper/out --json=summary.js
   (`APP_CPUS`, `DB_CPUS`, `PROXY_CPUS`, `K6_CPUS`): the app one core and
   4 GiB, as on Cloud. Each round runs every app on the ramp profile (1 to
   2 000 requests per second over 20 minutes), then every app on the steady
-  one (50 per second for 5 minutes); `ROUNDS` (3). The cgroups of the app,
-  MySQL and k6 are read every second for CPU and memory.
+  one (50 per second for 5 minutes); `ROUNDS` (3), each beginning with
+  another app (`ROUND_OFFSET`). The cgroups of the app, MySQL, the proxy and
+  k6 are read every second for CPU and memory. `daravel-native` counts only
+  if its server has loaded the native library.
+- Every image is pinned by the digest of its multi-platform index, so x64
+  and arm64 build from the same pins.
 - `bin/chirper_summary.dart` computes the post's numbers from k6's samples
   (the method of the upstream README, tested in
   `test/chirper_summary_test.dart`): for the ramp, the full 10-second window
   without an HTTP failure that has the most successful requests; for the
   steady run, the full window with the most; p50, p95 and p99 of that
-  window; the highest CPU and memory of the run.
+  window; the highest CPU and memory of the run. A table of what the app,
+  MySQL, the proxy and k6 used in that window says which of them was the
+  limit. Daravel's version is the one `bench/chirper/pubspec.lock` pins.
 
 Daravel runs with its defaults for one core: one HTTP isolate
-(`APP_ISOLATES` is 1 unless set) and a pool of 10 MySQL connections for it
-(`DB_POOL_SIZE`), with the settings of the `Dockerfile` that
-`dartisan new` writes; no load shedding, since `HTTP_MAX_QUEUE_DELAY` is off by
-default in 1.28.2, the version `pubspec.lock` pins (a 1.28 project's
-`.env.example` sets 200 ms, and its Docker image has no `.env`). From
-1.29.0 it is 500 ms in production unless set, and new projects leave it
-unset. The results of 2026-12-13, what differs from the post (one machine
-with pinned cores instead of Laravel Cloud, the shared proxy, no TLS, the
-load generator on the same machine), and the post's Cloud numbers beside
-them as context are in
-[results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). In
-short, median of three runs on one core: on the ramp, Daravel's best
-window without a failure held 259 requests a second (p99 20 ms), Laravel
-PHP's 156 (p99 1 290 ms), and Laravel Go and Rust reached the profile's
-end at about 2 000; at 50 a second the p99 was 35 ms for Daravel, 42 ms
-for Laravel PHP and 7 and 5 ms for Laravel Go and Rust.
+(`APP_ISOLATES` is `auto`: one for each processor the container may use), a
+pool of 10 MySQL connections for it (`DB_POOL_SIZE`), load shedding at
+500 ms (`HTTP_MAX_QUEUE_DELAY` in production, so an overloaded server
+answers some requests `503`), and the settings of the `Dockerfile` that
+`dartisan new` writes.
+
+The only published result so far is the older run, of 2026-12-13, Daravel
+1.28.2 on `dart:io`:
+[results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). It has
+what differs from the post (one machine with pinned cores instead of Laravel
+Cloud, the shared proxy, no TLS, the load generator on the same machine) and
+the post's Cloud numbers beside its own as context. Load shedding was off by
+default in that version. Of 2026-12-13, Daravel 1.28.2, median of three runs
+on one core: on the ramp, Daravel's best window without a failure held 259
+requests a second (p99 20 ms), Laravel PHP's 156 (p99 1 290 ms), and Laravel
+Go and Rust reached the profile's end at about 2 000; at 50 a second the p99
+was 35 ms for Daravel, 42 ms for Laravel PHP and 7 and 5 ms for Laravel Go
+and Rust. They say nothing about the present version.
 
 ## The coordinator: ceiling, census and saturation
 
@@ -635,7 +675,11 @@ RUNS=1 DURATION=3 CURVE=16,64 bash bench/public.sh     # a quick dry run
    the run).
 2. It runs `compare.sh` `RUNS` times (5) at 64 connections. The report
    gives the median and the lowest and highest value of each scenario, so a
-   noisy run shows as spread.
+   noisy run shows as spread. Each run starts with the next server
+   (`ROTATE`), and each server finds the database made anew. Daravel on
+   `dart:io` is measured once more before all others and after them
+   (`CONTROL`): the report's "Noise" says how far those two differ, and
+   what two servers differ by less than that says nothing.
 3. It repeats the database scenarios (`PG_SCENARIOS`, 2 to 4, 11 and 12) on
    PostgreSQL, `RUNS` times as well; `PG_SCENARIOS=` skips them.
 4. It runs scenarios 11 (closed loop) and 12 (open loop) on Daravel `RUNS`
@@ -658,6 +702,17 @@ and the load generators every thread of the other cores (`SERVER_CPUS`,
 `CLIENT_CPUS`), so `WORKERS` workers have as many cores as workers
 whatever a server runs outside them. The machine needs more physical cores
 than `WORKERS`.
+
+Daravel is measured on each of `ENGINES` (`io,native`), and with
+`BEFORE=v1.27.15` that tag of this repository as well, built from it and
+served by its own harness on a database of its own, under the same load as
+every other server: what changed since then, on one machine and in one run.
+
+`.github/workflows/bench-public.yml` runs the script on a runner of GitHub's
+on the first of each month and by hand (`gh workflow run bench-public.yml
+-f before=v1.27.15`); the report is the job's summary. A pull request that
+touches the comparison gets its shortest run, which only shows that every
+image builds and every server answers.
 
 Startup is measured by polling `/up`. On Windows a refused connection takes
 about 0.5 s to report, so startup numbers there are dominated by the poll and

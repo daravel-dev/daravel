@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "date": "2026-12-30T20:20:27.570418Z",
+    "os": "linux Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+    "cpus": 16,
+    "duration_s": 6,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "2-show-json-query",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 19460,
+      "errors": 0,
+      "rps": 3228,
+      "p50_us": 19579,
+      "p95_us": 25676,
+      "p99_us": 28190,
+      "server_cores": 1.38,
+      "client_cores": 0.62,
+      "client_limit": 12
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "3-store-validate-insert",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 7306,
+      "errors": 0,
+      "rps": 1207,
+      "p50_us": 52653,
+      "p95_us": 59129,
+      "p99_us": 61758,
+      "server_cores": 1.07,
+      "client_cores": 0.25,
+      "client_limit": 12
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "4-eager-loading",
+      "isolates": 2,
+      "connections": 64,
+      "requests": 2770,
+      "errors": 0,
+      "rps": 452,
+      "p50_us": 141314,
+      "p95_us": 159934,
+      "p99_us": 168207,
+      "server_cores": 1.55,
+      "client_cores": 0.14,
+      "client_limit": 12
+    }
+  ]
+}

@@ -1,8 +1,13 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel_bench/load_connection.dart';
+import 'package:daravel_bench/raw_clock.dart';
 
 /// One benchmark request shape.
 final class LoadSpec {
@@ -65,6 +70,8 @@ final class LoadResult {
     List<int> latencies, {
     this.shed = 0,
     this.serverCpuUs,
+    this.clientCpuUs,
+    this.clientLimit,
   }) : _sorted = (List<int>.of(latencies)..sort());
 
   final int requests;
@@ -77,11 +84,24 @@ final class LoadResult {
   /// the caller could read it (`serverCpu` of [runLoad]).
   final int? serverCpuUs;
 
+  /// CPU time this process, the load generator, used in the same time.
+  final int? clientCpuUs;
+
+  /// The most cores the load generator can keep busy: its isolates, or the
+  /// CPUs it may run on when those are fewer.
+  final int? clientLimit;
+
   /// Cores the server kept busy on average: its CPU time over the time
   /// the load ran. More than its worker count when work runs on threads
   /// outside its workers.
   double? get serverCores =>
       serverCpuUs == null ? null : serverCpuUs! / elapsed.inMicroseconds;
+
+  /// Cores the load generator kept busy: when these come near [clientLimit]
+  /// and [serverCores] is less than the server has, the number is the
+  /// generator's, and the server can do more.
+  double? get clientCores =>
+      clientCpuUs == null ? null : clientCpuUs! / elapsed.inMicroseconds;
 
   double get rps => requests / (elapsed.inMicroseconds / 1e6);
 
@@ -103,17 +123,25 @@ final class LoadResult {
     if (shed > 0) 'shed': shed,
     if (serverCores case final cores?)
       'server_cores': double.parse(cores.toStringAsFixed(2)),
+    if (clientCores case final cores?) ...{
+      'client_cores': double.parse(cores.toStringAsFixed(2)),
+      'client_limit': ?clientLimit,
+    },
   };
 }
 
 /// Drives [spec] against `http://127.0.0.1:[port]` with [connections]
 /// keep-alive connections spread over [clientIsolates] isolates, so the
-/// client is not the bottleneck (the generator runs in this process; use
-/// `--oha` for an external generator).
+/// client is not the bottleneck.
 ///
 /// [serverCpu] returns the CPU time the server has used so far, in
 /// microseconds, or null where it cannot be read. It is read when the
 /// warm-up ends and when the load ends, for [LoadResult.serverCores].
+/// [clientCpu] gives the same for this process, for [LoadResult.clientCores];
+/// [clientLimit] is what that can be at most.
+///
+/// An answer that is not whole [patience] after the load has ended counts as
+/// an error: a server that hangs does not hold the run.
 Future<LoadResult> runLoad(
   int port,
   LoadSpec spec, {
@@ -123,22 +151,28 @@ Future<LoadResult> runLoad(
   Duration warmup = const Duration(seconds: 2),
   int ports = 1,
   int? Function()? serverCpu,
+  int? Function()? clientCpu,
+  int? clientLimit,
+  Duration patience = const Duration(seconds: 10),
 }) async {
-  final perIsolate = max(1, connections ~/ clientIsolates);
+  final shares = _shares(connections, clientIsolates);
   // With [ports] > 1 (servers on consecutive ports, `APP_PROCESSES`), client
   // isolate i loads port + i % ports, as a proxy would spread connections.
-  Future<_WorkerResult> spawn(int i, Duration d) =>
-      Isolate.run(() => _worker(port + i % ports, spec, perIsolate, d));
+  Future<_WorkerResult> spawn(int i, Duration d) => Isolate.run(
+    () => _worker(port + i % ports, spec, shares[i], d, patience),
+  );
   await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, warmup),
   ]);
   final cpuBefore = serverCpu?.call();
-  final watch = Stopwatch()..start();
+  final clientBefore = clientCpu?.call();
+  final watch = RawClock();
   final parts = await Future.wait([
     for (var i = 0; i < clientIsolates; i++) spawn(i, duration),
   ]);
-  final elapsed = watch.elapsed;
+  final elapsed = Duration(microseconds: watch.elapsedMicroseconds);
   final cpuAfter = serverCpu?.call();
+  final clientAfter = clientCpu?.call();
   return LoadResult(
     parts.fold(0, (sum, p) => sum + p.ok),
     parts.fold(0, (sum, p) => sum + p.errors),
@@ -148,30 +182,62 @@ Future<LoadResult> runLoad(
     serverCpuUs: cpuBefore == null || cpuAfter == null
         ? null
         : cpuAfter - cpuBefore,
+    clientCpuUs: clientBefore == null || clientAfter == null
+        ? null
+        : clientAfter - clientBefore,
+    clientLimit: clientLimit,
   );
 }
 
 typedef _WorkerResult = ({int ok, int errors, int shed, List<int> latencies});
 
-/// Writes [spec]'s body: its raw [LoadSpec.body], or its JSON for
-/// [sequence].
-void _writeBody(HttpClientRequest request, LoadSpec spec, int sequence) {
-  spec.headers.forEach(request.headers.set);
-  final raw = spec.body;
-  if (raw != null) {
-    request.headers
-      ..set(HttpHeaders.contentTypeHeader, spec.contentType!)
-      ..contentLength = raw.length;
-    request.add(raw);
-    return;
+/// How many of [connections] each of [isolates] opens: one at least.
+List<int> _shares(int connections, int isolates) => [
+  for (var i = 0; i < isolates; i++)
+    max(1, connections ~/ isolates + (i < connections % isolates ? 1 : 0)),
+];
+
+/// The requests of [spec] as bytes. They ask for no compressed answer, so
+/// that no server is measured at compressing.
+final class _Requests {
+  _Requests(this.spec, int port, this._sequence)
+    : _head = StringBuffer(
+        '${spec.method} ${spec.path} HTTP/1.1\r\n'
+        'Host: 127.0.0.1:$port\r\nUser-Agent: daravel-bench\r\n',
+      ) {
+    spec.headers.forEach((name, value) => _head.write('$name: $value\r\n'));
+    if (spec.json == null) {
+      final body = spec.body ?? const [];
+      if (body.isNotEmpty || spec.method != 'GET') {
+        _head.write('Content-Length: ${body.length}\r\n');
+      }
+      if (spec.contentType case final type?) {
+        _head.write('Content-Type: $type\r\n');
+      }
+      _always = Uint8List.fromList([...utf8.encode('$_head\r\n'), ...body]);
+    } else {
+      _head.write(
+        'Content-Type: application/json; charset=utf-8\r\nContent-Length: ',
+      );
+    }
   }
-  final body = spec.json?.call(sequence);
-  if (body != null) {
-    final bytes = utf8.encode(jsonEncode(body));
-    request.headers
-      ..contentType = ContentType.json
-      ..contentLength = bytes.length;
-    request.add(bytes);
+
+  final LoadSpec spec;
+  final StringBuffer _head;
+  int _sequence;
+
+  /// The request, when each is the same.
+  Uint8List? _always;
+
+  Uint8List next() {
+    if (_always case final request?) {
+      return request;
+    }
+    final body = utf8.encode(jsonEncode(spec.json!(_sequence++)));
+    final head = ascii.encode('$_head${body.length}\r\n\r\n');
+    return Uint8List(head.length + body.length)
+      ..setAll(0, head)
+      ..setAll(head.length, body);
   }
 }
 
@@ -180,31 +246,37 @@ Future<_WorkerResult> _worker(
   LoadSpec spec,
   int connections,
   Duration duration,
+  Duration patience,
 ) async {
-  final client = HttpClient()..maxConnectionsPerHost = connections;
-  final uri = Uri.parse('http://127.0.0.1:$port${spec.path}');
-  final end = DateTime.now().add(duration);
+  final requests = _Requests(spec, port, Isolate.current.hashCode);
+  final clock = RawClock();
+  final end = duration.inMicroseconds;
   final latencies = <int>[];
   var ok = 0;
   var errors = 0;
   var shed = 0;
-  var sequence = Isolate.current.hashCode;
+  final all = [for (var c = 0; c < connections; c++) LoadConnection(port)];
+  final late = Timer(duration + patience, () {
+    for (final connection in all) {
+      connection.giveUp();
+    }
+  });
   await Future.wait([
-    for (var c = 0; c < connections; c++)
+    for (final connection in all)
       () async {
-        while (DateTime.now().isBefore(end)) {
-          final watch = Stopwatch()..start();
+        while (true) {
+          final sent = clock.elapsedMicroseconds;
+          if (sent >= end) {
+            break;
+          }
           try {
-            final request = await client.openUrl(spec.method, uri);
-            _writeBody(request, spec, sequence++);
-            final response = await request.close();
-            await response.drain<void>();
-            if (response.statusCode < 400) {
+            final status = await connection.send(requests.next());
+            if (status < 400) {
               ok++;
-              latencies.add(watch.elapsedMicroseconds);
-            } else if (response.statusCode == HttpStatus.serviceUnavailable) {
-              // Load shedding closes the connection; the next attempt opens
-              // one again, at once: the harness is a client that ignores
+              latencies.add(clock.elapsedMicroseconds - sent);
+            } else if (status == HttpStatus.serviceUnavailable) {
+              // A refusal may end the connection; the next attempt opens one
+              // again, at once: the harness is a client that ignores
               // `Retry-After`, which is the worst case for the server.
               shed++;
             } else {
@@ -214,9 +286,10 @@ Future<_WorkerResult> _worker(
             errors++;
           }
         }
+        connection.close();
       }(),
   ]);
-  client.close(force: true);
+  late.cancel();
   return (ok: ok, errors: errors, shed: shed, latencies: latencies);
 }
 
@@ -243,7 +316,7 @@ Future<LoadResult> runOpenLoop(
   Duration warmup = const Duration(seconds: 2),
   Duration grace = const Duration(seconds: 2),
 }) async {
-  final perIsolate = max(1, connections ~/ clientIsolates);
+  final shares = _shares(connections, clientIsolates);
   final perRate = rate / clientIsolates;
   final parts = await Future.wait([
     for (var i = 0; i < clientIsolates; i++)
@@ -251,7 +324,7 @@ Future<LoadResult> runOpenLoop(
         () => _openWorker(
           port,
           spec,
-          perIsolate,
+          shares[i],
           perRate,
           warmup,
           duration,
@@ -277,89 +350,115 @@ Future<_WorkerResult> _openWorker(
   Duration duration,
   Duration grace,
 ) async {
-  final client = HttpClient()..maxConnectionsPerHost = connections;
-  final uri = Uri.parse('http://127.0.0.1:$port${spec.path}');
+  final requests = _Requests(spec, port, Isolate.current.hashCode);
+  final all = <LoadConnection>[];
+  final idle = <LoadConnection>[];
+
+  /// When the requests that wait for a connection were due, oldest first.
+  final waiting = Queue<int>();
   final latencies = <int>[];
   var ok = 0;
   var errors = 0;
   var shed = 0;
   var outstanding = 0;
   var closed = false;
-  var sequence = Isolate.current.hashCode;
-  final clock = Stopwatch()..start();
+  final clock = RawClock();
 
-  Future<void> send(int dueUs, {required bool counted}) async {
-    if (counted) {
-      outstanding++;
-    }
-    int? status;
+  /// The status of one answer, or null without one.
+  Future<int?> ask(LoadConnection connection) async {
     try {
-      final request = await client.openUrl(spec.method, uri);
-      _writeBody(request, spec, sequence++);
-      final response = await request.close();
-      await response.drain<void>();
-      status = response.statusCode;
+      return await connection.send(requests.next());
     } on Object {
-      status = null;
-    }
-    if (!counted || closed) {
-      return;
-    }
-    outstanding--;
-    if (status == null || (status >= 400 && status != 503)) {
-      errors++;
-    } else if (status == HttpStatus.serviceUnavailable) {
-      shed++;
-    } else {
-      ok++;
-      latencies.add(clock.elapsedMicroseconds - dueUs);
+      return null;
     }
   }
 
-  /// Sends [perSecond] requests a second for [length] from now, each at its
-  /// due time, without waiting for the answers.
-  Future<List<Future<void>>> drive(
-    double perSecond,
-    Duration length, {
-    required bool counted,
-  }) async {
-    final startUs = clock.elapsedMicroseconds;
-    final interval = 1e6 / perSecond;
-    final total = (length.inMicroseconds / interval).floor();
-    final pending = <Future<void>>[];
-    for (var i = 0; i < total; i++) {
-      final due = startUs + (i * interval).round();
-      final wait = due - clock.elapsedMicroseconds;
-      if (wait > 0) {
-        await Future<void>.delayed(Duration(microseconds: wait));
-      } else if (i % 64 == 0) {
-        // Behind schedule: still let answers in now and then.
-        await Future<void>.delayed(Duration.zero);
+  /// Sends the request due at [first] on [connection], then those that
+  /// waited for one, until none does.
+  Future<void> serve(LoadConnection connection, int first) async {
+    var due = first;
+    while (true) {
+      final status = await ask(connection);
+      if (closed) {
+        return;
       }
-      pending.add(send(due, counted: counted));
+      outstanding--;
+      if (status == null || (status >= 400 && status != 503)) {
+        errors++;
+      } else if (status == HttpStatus.serviceUnavailable) {
+        shed++;
+      } else {
+        ok++;
+        latencies.add(clock.elapsedMicroseconds - due);
+      }
+      if (waiting.isEmpty) {
+        idle.add(connection);
+        return;
+      }
+      due = waiting.removeFirst();
     }
-    return pending;
   }
 
   // Warm-up: open the connections a few at a time over its first half (a
   // burst of new connections overflows the kernel's SYN backlog, and the
   // refused ones would count against the server), each kept busy until the
   // warm-up ends, so the measured window starts with a full pool.
-  final warmEnd = clock.elapsedMicroseconds + warmup.inMicroseconds;
   final step = warmup.inMicroseconds ~/ (2 * connections);
-  await Future.wait([
-    for (var c = 0; c < connections; c++)
-      () async {
-        await Future<void>.delayed(Duration(microseconds: c * step));
-        while (clock.elapsedMicroseconds < warmEnd) {
-          await send(clock.elapsedMicroseconds, counted: false);
-        }
-      }(),
-  ]);
-  final pending = await drive(rate, duration, counted: true);
-  await Future.wait(pending).timeout(grace, onTimeout: () => const []);
+  Future<void> warm(int number) async {
+    await Future<void>.delayed(Duration(microseconds: number * step));
+    final connection = LoadConnection(port);
+    all.add(connection);
+    do {
+      await ask(connection);
+    } while (clock.elapsedMicroseconds < warmup.inMicroseconds);
+    if (waiting.isEmpty) {
+      idle.add(connection);
+    } else {
+      // The load began without this one.
+      await serve(connection, waiting.removeFirst());
+    }
+  }
+
+  // A server that leaves connections without an answer has these missing in
+  // the load, as its users would.
+  await Future.wait([for (var c = 0; c < connections; c++) warm(c)])
+      .timeout(warmup + grace, onTimeout: () => const []);
+
+  // The load, each request at its due time, without waiting for answers.
+  final start = clock.elapsedMicroseconds;
+  final end = start + (duration + grace).inMicroseconds;
+  final interval = 1e6 / rate;
+  final total = (duration.inMicroseconds / interval).floor();
+  var sent = 0;
+  for (; sent < total; sent++) {
+    final due = start + (sent * interval).round();
+    var wait = due - clock.elapsedMicroseconds;
+    if (wait <= 0 && sent % 64 == 0) {
+      // Behind schedule: still let answers in now and then.
+      await Future<void>.delayed(Duration.zero);
+      if (clock.elapsedMicroseconds >= end) {
+        break;
+      }
+    }
+    // A timer knows whole milliseconds only and comes up to one too early.
+    while (wait > 0) {
+      await Future<void>.delayed(Duration(microseconds: wait));
+      wait = due - clock.elapsedMicroseconds;
+    }
+    outstanding++;
+    if (idle.isEmpty) {
+      waiting.add(due);
+    } else {
+      unawaited(serve(idle.removeLast(), due));
+    }
+  }
+  while (outstanding > 0 && clock.elapsedMicroseconds < end) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
   closed = true;
-  errors += outstanding;
-  client.close(force: true);
+  errors += outstanding + total - sent;
+  for (final connection in all) {
+    connection.close();
+  }
   return (ok: ok, errors: errors, shed: shed, latencies: latencies);
 }
