@@ -72,10 +72,13 @@ void main() {
               return {'turn': true};
             });
             // Ten milliseconds of the worker's time, on a clock the test
-            // holds, once all have come that come together.
+            // holds, once all have come that come together. And more than a
+            // tick of the lag timer by the real one: that has its turn between
+            // two of these then, and sees that the loop is not late.
             router.get('/work', (request) async {
               await null;
               ServeClock.heldAt = ServeClock.heldAt! + 10000;
+              sleep(const Duration(milliseconds: 6));
               return {'work': true};
             });
             router.get(
