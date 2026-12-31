@@ -1643,8 +1643,8 @@ void main() {
       final server = _Server();
       final driver = await open(
         server,
-        queryTimeout: const Duration(milliseconds: 200),
-        connectTimeout: const Duration(milliseconds: 300),
+        queryTimeout: const Duration(seconds: 1),
+        connectTimeout: const Duration(milliseconds: 1500),
       );
       server.hold();
       final first = ask(driver, 1);
@@ -1652,10 +1652,19 @@ void main() {
       final batch = [for (var i = 10; i < 13; i++) ask(driver, i)];
       server.release();
       expect(await first, 1);
-      final watch = Stopwatch()..start();
+      // Sent, or their time would run out as they wait for the connection.
+      await until(() => server.asked.length == 4);
+      // At their own limit, and not after the one of the cancel too. Timers
+      // run in the order of their times, also when the machine has halted.
+      var isLate = false;
+      final limit = Timer(
+        const Duration(milliseconds: 2250),
+        () => isLate = true,
+      );
       expect(await all(batch), everyElement(isA<TimeoutException>()));
-      expect(watch.elapsedMilliseconds, lessThan(450));
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(isLate, isFalse);
+      limit.cancel();
+      await Future<void>.delayed(const Duration(seconds: 2));
       server.open(answerHeld: false);
       expect(await ask(driver, 2), 2);
       expect(server.sessions, 2);
