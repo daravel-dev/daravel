@@ -1229,6 +1229,7 @@ void main() {
       );
       final stopping = engine.stop();
       await pumpEventQueue();
+      expect(engine.isInGrace, isTrue);
       final statuses = <int>[];
       // That half is over after 10.25 seconds.
       for (final at in [10200, 10300]) {

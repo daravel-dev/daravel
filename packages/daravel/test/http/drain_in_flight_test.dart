@@ -255,7 +255,7 @@ void main() {
       await waitFor(() => engine.inFlight == 0 && engine.openConnections == 2);
 
       final stopping = engine.stop();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await waitFor(() => engine.isInGrace);
       final statuses = <int>[];
       // That half is over after 10.5 seconds.
       for (final at in [10400, 10600]) {
