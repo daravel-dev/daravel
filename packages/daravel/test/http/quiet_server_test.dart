@@ -209,8 +209,11 @@ void main() {
   test('a stream that keeps writing is work: the loop is measured', () async {
     await serve();
     await openStream();
-    events.add('data: 1\n\n'.codeUnits);
-    await waitFor(() => engine.lagTimerActive);
+    // One write is some 20 ms of it: looked for every so often it can be missed.
+    while (!engine.lagTimerActive) {
+      events.add('data: 1\n\n'.codeUnits);
+      await Future<void>.delayed(Duration.zero);
+    }
     _block(_limit * 2);
     expect(engine.queueDelay, greaterThan(_limit));
     expect(await status('/fast'), anyOf(200, 503));

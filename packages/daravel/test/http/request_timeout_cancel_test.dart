@@ -32,6 +32,7 @@ final class _Slow extends Job {
   @override
   Future<void> handle(JobContext ctx) => DB.transaction(() async {
     await _note('job');
+    _isAtWork = true;
     await _hold.future;
     await _note('job, late');
   });
@@ -69,6 +70,9 @@ final class _StoppedAtTimeout implements QueryExecutor {
 /// What the slow part of every route waits for. Released only at the end of
 /// a test: what happens before that happened without it.
 late Completer<void> _hold;
+
+/// Whether a [_Slow] has come to wait for it.
+late bool _isAtWork;
 
 Future<void> _note(String body) => DB.table('notes').insert({'body': body});
 
@@ -123,6 +127,7 @@ void main() {
 
   setUp(() {
     _hold = Completer<void>();
+    _isAtWork = false;
     log = MemoryHandler();
     late_ = [];
   });
@@ -400,10 +405,14 @@ void main() {
 
   test('a job of the sync queue rolls back, is recorded as failed, and its '
       'unique lock is free', () async {
-    app = await boot((router) {
-      router.get('/job', (_) => Queue.push(const _Slow())).timeout(short);
-    });
-    expect((await get('/job')).status, 503);
+    // As long as this machine needs until the job is at work.
+    for (var limit = short; !_isAtWork; limit *= 4) {
+      expect(limit, lessThan(const Duration(seconds: 30)));
+      app = await boot((router) {
+        router.get('/job', (_) => Queue.push(const _Slow())).timeout(limit);
+      });
+      expect((await get('/job')).status, 503);
+    }
     expect(timeouts('sync_job'), 1);
     await waitFor(() => overruns() == 1);
     expect(await notes(), isEmpty);

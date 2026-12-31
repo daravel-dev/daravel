@@ -22,6 +22,9 @@ void main() {
   /// database are all in it: a worker that is behind refuses more, and answers
   /// later, as it should.
   late int stood;
+
+  /// The database answers nothing for now.
+  late bool isResting;
   final pool = Object();
 
   Future<void> query() async {
@@ -34,6 +37,7 @@ void main() {
 
   setUp(() async {
     line = [];
+    isResting = false;
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -68,6 +72,9 @@ void main() {
         stood += late;
       }
       final due = clock.elapsedMilliseconds ~/ 5;
+      if (isResting) {
+        turns = due;
+      }
       for (; turns < due; turns++) {
         for (var n = 0; n < perTurn && line.isNotEmpty; n++) {
           line.removeAt(0).complete();
@@ -80,6 +87,7 @@ void main() {
   Future<void> serve({
     HandlerConcurrency? concurrency,
     int? maxConcurrency,
+    int limitMs = 250,
   }) async {
     engine = ServerEngine(
       app,
@@ -87,7 +95,7 @@ void main() {
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        maxQueueDelay: const Duration(milliseconds: 250),
+        maxQueueDelay: Duration(milliseconds: limitMs),
         concurrency: concurrency,
         maxConcurrency: maxConcurrency,
       ),
@@ -236,26 +244,39 @@ void main() {
 
       test('a burst on a quiet worker is answered whole, also when its last '
           'request waits longer than HTTP_MAX_QUEUE_DELAY', () async {
+        const limitMs = 500;
         for (var round = 1; ; round++) {
-          await serve(concurrency: concurrency, maxConcurrency: number);
+          await serve(
+            concurrency: concurrency,
+            maxConcurrency: number,
+            limitMs: limitMs,
+          );
           final clock = Stopwatch()..start();
           // One after the other, for a while.
           for (var n = 0; n < 5; n++) {
             expect((await get(clock)).status, 200);
           }
-          stood = 0;
-          final burst = await Future.wait([
-            for (var n = 0; n < 100; n++) get(clock),
-          ]);
-          if (engine.shedRequests > 0 && stood > 100 && round < 12) {
-            // The worker was no quiet one: the machine held it up.
+          // At once: all of them are here before the first is done, however
+          // long this machine takes to send them.
+          isResting = true;
+          clock.reset();
+          final burst = [for (var n = 0; n < 100; n++) get(clock)];
+          while (engine.inFlight + engine.shedRequests < 100) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          final took = clock.elapsedMilliseconds;
+          isResting = false;
+          final answers = await Future.wait(burst);
+          if (took > limitMs && round < 12) {
+            // The first had waited for too long when the last came.
             await engine.stop();
             continue;
           }
-          expect({for (final answer in burst) answer.status}, {200});
+          expect({for (final answer in answers) answer.status}, {200});
+          // A second of work.
           expect(
-            burst.map((answer) => answer.ms).reduce(max),
-            greaterThan(400),
+            answers.map((answer) => answer.ms).reduce(max),
+            greaterThan(limitMs),
           );
           expect(engine.shedRequests, 0);
           break;
