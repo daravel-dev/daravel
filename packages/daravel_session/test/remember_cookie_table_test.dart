@@ -16,24 +16,28 @@ import '../../daravel/test/support/temp_directory.dart';
 void main() {
   // 8 to 11 write a hash in one form, 12 and 13 in the other.
   for (final compat in ['8', '11', '12', '13']) {
-    test('COMPAT_LARAVEL_VERSION=$compat', () async {
-      final world = await _World.start(compat);
-      final wrong = <String, int>{};
-      final examples = <String>[];
-      var cells = 0;
-      for (final cell in _cells()) {
-        cells++;
-        for (final fault in await world.run(cell)) {
-          wrong[fault] = (wrong[fault] ?? 0) + 1;
-          if (examples.length < 40) {
-            examples.add('$cell: $fault');
+    // One start at a time: a cell is some milliseconds of work, half of it
+    // hashes, and all of them together came near the limit on a busy machine.
+    for (final start in _Start.values) {
+      test('COMPAT_LARAVEL_VERSION=$compat, ${start.name}', () async {
+        final world = await _World.start(compat);
+        final wrong = <String, int>{};
+        final examples = <String>[];
+        var cells = 0;
+        for (final cell in _cells(start)) {
+          cells++;
+          for (final fault in await world.run(cell)) {
+            wrong[fault] = (wrong[fault] ?? 0) + 1;
+            if (examples.length < 40) {
+              examples.add('$cell: $fault');
+            }
           }
         }
-      }
-      // When a kind of cell goes or comes, say so here.
-      expect(cells, 4986);
-      expect(wrong, isEmpty, reason: '$cells cells\n${examples.join('\n')}');
-    }, timeout: const Timeout(Duration(minutes: 2)));
+        // When a kind of cell goes or comes, say so here.
+        expect(cells, 1662);
+        expect(wrong, isEmpty, reason: '$cells cells\n${examples.join('\n')}');
+      }, timeout: const Timeout(Duration(minutes: 2)));
+    }
   }
 }
 
@@ -77,49 +81,46 @@ typedef _Cell = ({
   int? downAt,
 });
 
-Iterable<_Cell> _cells() sync* {
+Iterable<_Cell> _cells(_Start start) sync* {
   final lists = [
     for (final a in _Route.values) ...[
       [a],
       for (final b in _Route.values) [a, b],
     ],
   ];
-  for (final start in _Start.values) {
-    for (final routes in lists) {
-      final outages = <(_Down?, int?)>[
-        (null, null),
-        for (final down in _Down.values)
-          for (var i = 0; i < routes.length; i++) (down, i),
-      ];
-      for (final (down, downAt) in outages) {
-        yield (
-          start: start,
-          routes: routes,
-          change: null,
-          at: null,
-          when: _When.before,
-          down: down,
-          downAt: downAt,
-        );
-        for (final change in _Change.values) {
-          for (var at = 0; at <= routes.length; at++) {
-            for (final when in _When.values) {
-              // The last request is not one to change it during. With an outage
-              // before or after them only: that is what an outage meets.
-              if (when != _When.before &&
-                  (at == routes.length || down != null)) {
-                continue;
-              }
-              yield (
-                start: start,
-                routes: routes,
-                change: change,
-                at: at,
-                when: when,
-                down: down,
-                downAt: downAt,
-              );
+  for (final routes in lists) {
+    final outages = <(_Down?, int?)>[
+      (null, null),
+      for (final down in _Down.values)
+        for (var i = 0; i < routes.length; i++) (down, i),
+    ];
+    for (final (down, downAt) in outages) {
+      yield (
+        start: start,
+        routes: routes,
+        change: null,
+        at: null,
+        when: _When.before,
+        down: down,
+        downAt: downAt,
+      );
+      for (final change in _Change.values) {
+        for (var at = 0; at <= routes.length; at++) {
+          for (final when in _When.values) {
+            // The last request is not one to change it during. With an outage
+            // before or after them only: that is what an outage meets.
+            if (when != _When.before && (at == routes.length || down != null)) {
+              continue;
             }
+            yield (
+              start: start,
+              routes: routes,
+              change: change,
+              at: at,
+              when: when,
+              down: down,
+              downAt: downAt,
+            );
           }
         }
       }
@@ -329,6 +330,8 @@ Application _app(
     .withRouting(
       then: [
         (router) {
+          // Made once: what it takes is not what this is about.
+          late final newHash = Hash.make('new');
           SessionGuard<_User> guard() =>
               Auth.guard('web') as SessionGuard<_User>;
           Future<Object?> page(Request request) async {
@@ -366,7 +369,7 @@ Application _app(
               '/save',
               (Request request) async {
                 final user = (await guard().user())!
-                  ..setAttr('password', await Hash.make('new'));
+                  ..setAttr('password', await newHash);
                 await user.save();
                 return 'changed';
               },
