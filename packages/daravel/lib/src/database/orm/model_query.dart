@@ -36,8 +36,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   ModelQuery(ModelDefinition<T> definition, {DatabaseManager? db})
     : this._on(definition, db ?? Container.current.make<DatabaseManager>());
 
-  ModelQuery._on(this.definition, this._db)
-    : builder = _db.table(definition.table, connection: definition.connection) {
+  ModelQuery._on(this.definition, this._db) {
     for (final name in definition.withRelations) {
       _with[name] = null;
     }
@@ -48,7 +47,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   ModelQuery._copyOf(ModelQuery<T> other)
     : definition = other.definition,
       _db = other._db,
-      builder = other.builder.clone() {
+      _builder = other._builder?.clone() {
     _with.addAll(other._with);
     _aggregates.addAll(other._aggregates);
     _tableAlias = other._tableAlias;
@@ -68,7 +67,13 @@ final class ModelQuery<T extends Model> implements Subquery {
   final DatabaseManager _db;
 
   /// The underlying builder (column-level operations delegate to it).
-  final QueryBuilder builder;
+  QueryBuilder get builder => _builder ??= _db.table(
+    definition.table,
+    connection: definition.connection,
+  );
+
+  // Made when it is asked for: a create and a load of relations never do.
+  QueryBuilder? _builder;
 
   final Map<String, RelationConstraint?> _with = {};
   final List<_Aggregate> _aggregates = [];
