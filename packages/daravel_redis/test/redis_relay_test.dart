@@ -1,70 +1,61 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:test/test.dart';
 
 import 'support/redis_relay.dart';
 
 /// TCP gives bytes, not commands and answers: the relay must not take a part
-/// of one for the whole.
+/// of one for the whole, wherever it is cut.
 void main() {
-  late ServerSocket server;
-  late RedisRelay relay;
-  late Socket client;
-  final accepted = Completer<Socket>();
-  final got = StringBuffer();
+  const evalSha = '*3\r\n\$7\r\nEVALSHA\r\n\$3\r\nabc\r\n\$1\r\n0\r\n';
+  const eval = '*3\r\n\$4\r\nEVAL\r\n\$1\r\nx\r\n\$1\r\n0\r\n';
+  const get = '*2\r\n\$3\r\nGET\r\n\$4\r\nEVAL\r\n';
+  const unknown = '-NOSCRIPT No matching script.\r\n';
+  const counted = '*2\r\n:1\r\n:0\r\n';
 
-  Future<void> inParts(Socket socket, List<String> parts) async {
-    socket.setOption(SocketOption.tcpNoDelay, true);
-    for (final part in parts) {
-      socket.add(latin1.encode(part));
-      await socket.flush();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-  }
-
-  Future<void> until(bool Function() done) async {
-    final watch = Stopwatch()..start();
-    while (!done() && watch.elapsed < const Duration(seconds: 10)) {
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-  }
-
-  test('a script and its answers in parts', () async {
-    server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(server.close);
-    server.listen((socket) {
-      accepted.complete(socket);
-      socket.drain<void>().ignore();
+  for (final (what, command, reply, hasRun) in [
+    ('a script', eval, counted, true),
+    ('a script the server does not know', evalSha, unknown, false),
+    ('another command', get, '\$1\r\n1\r\n', false),
+  ]) {
+    test('$what, cut anywhere', () {
+      final (sent, answered) = (latin1.encode(command), latin1.encode(reply));
+      for (var i = 1; i < sent.length; i++) {
+        for (var j = 1; j < answered.length; j++) {
+          final relayed = RelayedAnswers()
+            ..sent(sent.sublist(0, i))
+            ..sent(sent.sublist(i));
+          final where = 'command cut at $i, answer at $j';
+          expect(
+            relayed.answered(answered.sublist(0, j)),
+            isNull,
+            reason: where,
+          );
+          final whole = relayed.answered(answered.sublist(j))!;
+          expect(whole.hasRun, hasRun, reason: where);
+          expect(whole.bytes, answered, reason: where);
+        }
+      }
     });
-    relay = await RedisRelay.to(Uri.parse('redis://127.0.0.1:${server.port}'));
-    addTearDown(relay.close);
-    client = await Socket.connect('127.0.0.1', relay.url.port);
-    addTearDown(client.destroy);
-    client.listen((data) => got.write(latin1.decode(data)));
-    final behind = await accepted.future;
-    addTearDown(behind.destroy);
-    String? before;
-    relay.afterScript = () async => before = '$got';
+  }
 
-    await inParts(client, [
-      '*3\r\n\$7\r\nEVALSHA\r\n\$3\r\nab',
-      'c\r\n\$1\r\n0\r\n',
-    ]);
-    await inParts(behind, ['-NOSCR', 'IPT No matching script.\r\n']);
-    await until(() => '$got'.endsWith('\n'));
-    expect('$got', '-NOSCRIPT No matching script.\r\n');
-    expect(before, isNull, reason: 'the script has not run');
-
-    await inParts(client, [
-      '*3\r\n\$4\r\nEV',
-      'AL\r\n\$1\r\nx\r\n\$1\r\n0\r\n',
-    ]);
-    await inParts(behind, ['*2\r\n:1\r\n', ':0\r\n']);
-    await until(() => '$got'.endsWith(':0\r\n'));
-    expect(before, '-NOSCRIPT No matching script.\r\n', reason: 'held');
-    expect('$got', endsWith('*2\r\n:1\r\n:0\r\n'));
-    expect(relay.longest, 31);
+  test('byte by byte, one after the other', () {
+    final relayed = RelayedAnswers();
+    final runs = <bool>[];
+    for (final (command, reply) in const [
+      (evalSha, unknown),
+      (eval, counted),
+      (get, '\$-1\r\n'),
+    ]) {
+      for (final byte in latin1.encode(command)) {
+        relayed.sent([byte]);
+      }
+      for (final byte in latin1.encode(reply)) {
+        if (relayed.answered([byte]) case (bytes: _, :final hasRun)) {
+          runs.add(hasRun);
+        }
+      }
+    }
+    expect(runs, [false, true, false]);
   });
 }
