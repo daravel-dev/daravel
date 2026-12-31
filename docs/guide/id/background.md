@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:772646a54a5d -->
+<!-- sha256:aba857d4e661 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -121,7 +121,8 @@ Dibanding `memory`, yang berubah:
   socket) gagal bila ada beberapa isolate, saat itu juga, dengan error
   dari pengirimannya.
 - Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai
-  untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu.
+  untuk seluruh server. Bila penuh, nilai yang kedaluwarsa dibuang lebih dulu;
+  bila tidak ada, yang paling lama tidak dipakai.
 
 Lock, tag, `increment`, `remember`, `flexible`, denylist JWT, dan sesi
 driver `cache` berjalan di atasnya sama seperti di `memory`; sesi membaca
@@ -333,7 +334,7 @@ store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
 di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:34662951e9d3 -->
+<!-- sha256:65bfd1c512f0 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -393,6 +394,12 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   UNSIGNED`): job yang direservasi sesering itu gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, dan job di belakangnya
   tetap berjalan (increment Laravel gagal di titik itu pada MySQL).
+- Job yang memanggil `ctx.release(delay)` lalu melempar exception, atau kehabisan
+  waktu, menunggu selama `delay` itu, bukan selama `backoff`-nya, seperti di
+  Laravel. Pada percobaan terakhirnya job itu gagal.
+- `queue:retry all` membiarkan di `failed_jobs` job yang tidak bisa dikembalikan
+  ke antrean, misalnya job di koneksi queue yang tidak dimiliki aplikasi ini,
+  menyebutnya di stderr, lalu melanjutkan ke job lainnya. Exit code-nya lalu 1.
 - Selama store untuk lock `WithoutOverlapping` mati, job yang memakainya tidak
   berjalan. Setiap percobaan lalu menunggu 5 detik sebelum percobaan
   berikutnya, makin lama sampai satu menit (atau `backoff` milik job bila itu

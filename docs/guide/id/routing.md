@@ -577,7 +577,7 @@ ditulis dengan cara berbeda, percobaan itu tetap dihitung: orang yang login
 sebagai `Ana@x.io` tidak membebaskan orang yang mencoba `ana@x.io`.
 
 ## Percobaan ulang yang aman
-<!-- sha256:267f6ffeb403 -->
+<!-- sha256:13991889b0ac -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -732,7 +732,8 @@ jawabannya sudah hilang dijalankan lagi:
 - `process`, yang menjadi default, tidak menjanjikannya. Store ini dibagi
   oleh isolate dalam satu proses, melupakan semuanya saat restart, berarti di
   setiap deployment, dan bila sudah berisi `CACHE_PROCESS_MAX_ENTRIES`
-  (10 000) entri jenis apa pun, ia membuang yang paling lama tidak dipakai.
+  (10 000) entri jenis apa pun, dan tidak ada yang kedaluwarsa, ia membuang
+  yang paling lama tidak dipakai.
   Server mencatat peringatan saat pertama kali yang terbuang adalah jawaban
   tersimpan.
 - `memory` sama seperti itu untuk tiap isolate sendiri, tanpa peringatan

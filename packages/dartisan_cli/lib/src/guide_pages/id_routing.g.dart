@@ -726,7 +726,8 @@ jawabannya sudah hilang dijalankan lagi:
 - `process`, yang menjadi default, tidak menjanjikannya. Store ini dibagi
   oleh isolate dalam satu proses, melupakan semuanya saat restart, berarti di
   setiap deployment, dan bila sudah berisi `CACHE_PROCESS_MAX_ENTRIES`
-  (10 000) entri jenis apa pun, ia membuang yang paling lama tidak dipakai.
+  (10 000) entri jenis apa pun, dan tidak ada yang kedaluwarsa, ia membuang
+  yang paling lama tidak dipakai.
   Server mencatat peringatan saat pertama kali yang terbuang adalah jawaban
   tersimpan.
 - `memory` sama seperti itu untuk tiap isolate sendiri, tanpa peringatan

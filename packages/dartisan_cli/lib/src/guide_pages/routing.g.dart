@@ -678,9 +678,9 @@ runs again:
   persistence.
 - `process`, the default, does not promise it. It is shared by the isolates
   of one process, forgets everything at a restart, so at every deployment,
-  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind
-  it drops the least recently used. The server logs a warning the first time
-  that is a stored answer.
+  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind,
+  none of them expired, it drops the least recently used. The server logs a
+  warning the first time that is a stored answer.
 - `memory` is the same for each isolate alone, without that warning.
 
 In production use one of the first two, for the application or with `store:`
