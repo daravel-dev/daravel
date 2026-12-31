@@ -339,14 +339,26 @@ void main() {
       '--header=Authorization: Bearer h3ader-s3cret',
     ]);
     expect(code, 0, reason: err);
+    double ms(String pattern) =>
+        double.parse(RegExp(pattern).firstMatch(out)?[1] ?? '0');
+    final burn = ms(
+      r'\n  - `burn` \(lib/work\.dart:3\) computes ([\d.]+) ms of each answer '
+      'itself',
+    );
+    expect(burn, isPositive, reason: out);
+    // What a busy machine gives to others is outside the application, and is
+    // named first where it is more than the function takes.
+    final outside = ms(r'outside the application ([\d.]+) ms\n');
+    const takes = r'^GET /api/burn\?token=\S+ takes [\d.]+ ms: ';
     expect(
       out.split('\n').first,
       matches(
-        RegExp(
-          r'^GET /api/burn\?token=\S+ takes [\d.]+ ms: [\d.]+ ms of it is '
-          r'CPU in burn \(lib/work\.dart:3\)\.$',
-        ),
+        outside < burn
+            ? '$takes'
+                  r'[\d.]+ ms of it is CPU in burn \(lib/work\.dart:3\)\.$'
+            : '$takes.*outside the application',
       ),
+      reason: out,
     );
     expect(out, contains('Queries: none'));
     expect('$out$err', isNot(contains('s3cret')));
