@@ -193,10 +193,8 @@ buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
 menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000).
-Bila penuh, id yang kedaluwarsa dihapus, paling sering sekali untuk setiap
-seperenam belas dari jumlah itu id baru; bila itu tidak memberi tempat, atau
-baru saja dilakukan, yang dibuang adalah id yang pencabutan atau pemakaian
-terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
+Bila penuh, id yang kedaluwarsa memberi tempat; bila tidak ada satu pun, yang
+dibuang adalah id yang pencabutan atau pemakaian terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
 lagi** sampai kedaluwarsa, dan server mencatat peringatan
 saat itu pertama kali terjadi. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai

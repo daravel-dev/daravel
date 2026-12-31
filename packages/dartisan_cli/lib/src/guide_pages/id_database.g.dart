@@ -1014,8 +1014,8 @@ database.
 - **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
   satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
   target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
-  Hentikan dulu aplikasi dan worker-nya (`dartisan down` hanya menghentikan
-  request).
+  Hentikan dulu aplikasinya: `dartisan down` menghentikan request, worker queue,
+  dan task terjadwal, tetapi bukan yang sudah sedang berjalan.
 
 ### Sequence PostgreSQL saat cutover
 

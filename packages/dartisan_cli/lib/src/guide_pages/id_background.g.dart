@@ -671,14 +671,14 @@ berhenti:
   jam, selama worker itu masih mengambil job. Dispatch
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
-- `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
-  masih menunggu; job yang sedang direservasi worker menyimpan kuncinya sampai
-  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya.
+- `queue:clear` mengembalikan kunci unik dari job yang masih menunggu, yang tidak
+  dilakukan Laravel; job yang sedang direservasi worker menyimpan kuncinya sampai
+  selesai. Job yang di-push sementara itu tetap ada, beserta kuncinya, pada
+  antrean `database`; di Redis job itu tetap ada, atau terhapus dan kuncinya
+  dikembalikan.
   Reservasi yang lebih tua dari `retry_after` dihitung sebagai job yang
   menunggu: worker yang memblokir isolate-nya selama itu mungkin masih
-  menjalankannya, dan id yang sama lalu dapat di-dispatch di sampingnya. Di
-  Redis kunci-kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
-  Laravel.
+  menjalankannya, dan id yang sama lalu dapat di-dispatch di sampingnya.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
@@ -697,6 +697,9 @@ Horizon):
   mengambil job dari queue itu (job yang sedang berjalan tetap selesai)
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
+- `dartisan down` menahan setiap worker sampai `dartisan up`, kecuali yang
+  dijalankan dengan `queue:work --force`
+  ([Mode maintenance](deployment.md#mode-maintenance)).
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
   di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
@@ -1007,6 +1010,14 @@ Setiap frekuensi scheduler Laravel punya method-nya, dengan default Laravel:
 setiap bulan: Laravel menulis tanggal terakhir bulan berjalan ke dalam
 ekspresinya, dan di sana itu benar karena setiap menit jadwalnya
 dideklarasikan ulang.
+
+Selama aplikasi dalam mode maintenance (`dartisan down`), task yang jatuh tempo
+dilewati; tambahkan `evenInMaintenanceMode()` pada task yang harus tetap
+berjalan ([Mode maintenance](deployment.md#mode-maintenance)):
+
+```dart
+schedule.command('db:backup').hourly().evenInMaintenanceMode();
+```
 
 ### Task sub-menit
 

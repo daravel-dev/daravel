@@ -220,7 +220,7 @@ mechanical, and `dart analyze` finds the rest.
 
 | Command | What it does |
 | :-- | :-- |
-| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB |
+| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty] [--force]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB; waits while the application is [down](deployment.md#maintenance-mode), unless `--force` |
 | `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Failed jobs; `queue:prune-failed` deletes those that failed more than `--hours` ago ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Deletes old rows of Laravel's `job_batches`: finished batches, and with the options unfinished and cancelled ones ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Queue control |

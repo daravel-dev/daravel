@@ -42,6 +42,11 @@ final class QueueWorkCommand extends DaravelCommand {
         'stop-when-empty',
         negatable: false,
         help: 'Exit once the queue is empty.',
+      )
+      ..addFlag(
+        'force',
+        negatable: false,
+        help: 'Take jobs even in maintenance mode.',
       );
   }
 
@@ -89,6 +94,7 @@ final class QueueWorkCommand extends DaravelCommand {
           : int.tryParse(r['max-jobs'] as String? ?? ''),
       maxTime: maxTime == null ? null : Duration(seconds: maxTime),
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
+      force: r['force'] as bool,
       memory: memory,
     );
     // ignore: invalid_use_of_internal_member (a scheduled worker)

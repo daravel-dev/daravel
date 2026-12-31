@@ -7,6 +7,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:meta/meta.dart';
 
 import 'config.dart';
+import 'maintenance.dart';
 import 'events.dart';
 import 'master.dart';
 import 'routes.dart';
@@ -198,6 +199,7 @@ final class HorizonCommand extends DaravelCommand {
         horizonStore: horizonStoreOf(app.container),
         failedJobs: queues.processor.failedJobs,
         signals: queues.signalStore,
+        isDownForMaintenance: queues.isDownForMaintenance,
         name: _name(app),
         onEvent: horizonEvents(app),
         failsAfterTimeout: queues.processor.failsAfterTimeout,
@@ -298,6 +300,19 @@ final class HorizonStatusCommand extends DaravelCommand {
     final state = await HorizonSignals.status(_signals(app), _name(app));
     final value = state['state'];
     stdout.writeln('Horizon is $value.');
+    if (value == 'running') {
+      final line = switch (await isAppDown(app)) {
+        true =>
+          'The application is down: only supervisors with force take jobs.',
+        null =>
+          'Whether the application is down is not known: its maintenance '
+              'store does not answer.',
+        false => null,
+      };
+      if (line != null) {
+        stdout.writeln(line);
+      }
+    }
     final timedOut = (state['timedOut'] as List<Object?>?)?.length ?? 0;
     if (timedOut > 0) {
       stdout.writeln(

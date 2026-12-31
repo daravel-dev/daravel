@@ -58,6 +58,7 @@ final class RedisQueue
         BrowsableQueueDriver,
         ReservationReclaimableQueueDriver,
         ReservationQueueDriver,
+        ClearedLocksQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
@@ -68,6 +69,9 @@ final class RedisQueue
     this.engine = RedisQueueEngine.list,
     this.logger,
   });
+
+  @override
+  Future<void> Function(JobPayload payload)? onCleared;
 
   /// Where an unexpected error of the blocking wait is told (at most once a
   /// second); none when null.
@@ -763,43 +767,113 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// everybody while it runs, and the client waits only so long for it.
   static const int _clearRound = 1000;
 
+  /// How many bytes of payloads one script of [clear] reads, and one payload
+  /// more at most. They are its answer when the jobs are unique, and jobs
+  /// whose answer the client could not take are gone with their locks held.
+  static const int _clearBytes = 1 << 20;
+
   /// Deletes up to `ARGV[3]` jobs, and what is left of the queue with the
   /// last of them. Those that wait come last: that many may be pushed between
   /// two rounds, and the delayed ones would never have their turn.
+  ///
+  /// It answers with the number deleted, whether there may be more (1), and,
+  /// with `ARGV[4]`, the time now, the payloads of those that may name the
+  /// owner of a unique lock and that no worker has: not reserved, or for
+  /// longer than [retryAfter] (`ARGV[5]`).
+  ///
+  /// It reads all that it needs, then takes the ids out of the queue, and
+  /// deletes the jobs last: a command that the server refuses (an ACL) ends
+  /// it while they are whole.
+  ///
+  /// What it could not find out counts against giving a lock back: a job that
+  /// `XPENDING` does not answer for (an ACL without it, say), and one whose
+  /// key is no hash. Such a lock lives until its time is up, a year by
+  /// default, and its id is skipped until then; that is the safe side, since
+  /// a lock given back too early lets the job run twice at once.
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
-local ids = {}
-for _, set in ipairs({KEYS[2], KEYS[3]}) do
-  if #ids < take then
-    local more = redis.call('ZRANGE', set, 0, take - #ids - 1)
-    if #more > 0 then
-      redis.call('ZREMRANGEBYRANK', set, 0, #more - 1)
-    end
-    for _, id in ipairs(more) do
-      table.insert(ids, id)
+local held, jobs, answer = {}, {}, {0, 0}
+if ARGV[4] and ARGV[2] ~= 'stream' then
+  for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[3], '(' .. ARGV[4], '+inf', 'LIMIT', 0, take)) do
+    held[id] = true
+  end
+end
+for from = 2, 3 do
+  if #jobs < take then
+    for _, id in ipairs(redis.call('ZRANGE', KEYS[from], 0, take - #jobs - 1)) do
+      table.insert(jobs, {id, from})
     end
   end
 end
-local room = take - #ids
+local room = take - #jobs
 if room > 0 and ARGV[2] == 'stream' then
   for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', room)) do
-    redis.call('XDEL', KEYS[1], entry[1])
-    table.insert(ids, entry[2][2])
+    table.insert(jobs, {entry[2][2], 1, entry[1]})
   end
 elseif room > 0 then
-  local more = redis.call('LRANGE', KEYS[1], 0, room - 1)
-  redis.call('LTRIM', KEYS[1], #more, -1)
-  for _, id in ipairs(more) do
-    table.insert(ids, id)
+  for _, id in ipairs(redis.call('LRANGE', KEYS[1], 0, room - 1)) do
+    table.insert(jobs, {id, 1})
   end
 end
-for _, id in ipairs(ids) do
-  redis.call('DEL', ARGV[1] .. id)
+local function has_worker(id, entry)
+  if not entry then
+    return held[id]
+  end
+  local pending = redis.pcall('XPENDING', KEYS[1], '$_group', entry, entry, 1)
+  if pending.err then
+    return not string.find(pending.err, 'NOGROUP', 1, true)
+  end
+  return pending[1] and pending[1][3] < tonumber(ARGV[5])
 end
-if #ids < take then
+local gone, bytes = {0, 0, 0}, 0
+for _, job in ipairs(jobs) do
+  local id, from, entry = job[1], job[2], job[3]
+  if ARGV[4] and not has_worker(id, entry) then
+    local payload = redis.pcall('HGET', ARGV[1] .. id, 'payload')
+    if type(payload) == 'string' then
+      bytes = bytes + #payload
+      if string.find(payload, '"uniqueOwner"', 1, true) then
+        table.insert(answer, payload)
+      end
+    elseif payload and not string.find(payload.err, 'WRONGTYPE', 1, true) then
+      return payload
+    end
+  end
+  gone[from] = gone[from] + 1
+  answer[1] = answer[1] + 1
+  if bytes >= $_clearBytes then
+    break
+  end
+end
+-- A server does not take back what a script did before a command that it
+-- refuses: these take nothing, and ask whether those below may. No job has
+-- an empty id.
+redis.call('DEL', ARGV[1])
+if ARGV[2] == 'stream' then
+  redis.call('XDEL', KEYS[1], '0-0')
+else
+  redis.call('LTRIM', KEYS[1], 0, -1)
+end
+for from = 2, 3 do
+  if gone[from] > 0 then
+    redis.call('ZREMRANGEBYRANK', KEYS[from], 0, gone[from] - 1)
+  end
+end
+if gone[1] > 0 and ARGV[2] ~= 'stream' then
+  redis.call('LTRIM', KEYS[1], gone[1], -1)
+end
+for i = 1, answer[1] do
+  if jobs[i][3] then
+    redis.call('XDEL', KEYS[1], jobs[i][3])
+  end
+  redis.call('DEL', ARGV[1] .. jobs[i][1])
+end
+if #jobs == take or answer[1] < #jobs then
+  answer[2] = 1
+else
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
 end
-return #ids''');
+return answer''');
 
   /// Goes on until the queue is empty, as Laravel's is after its one script.
   /// Whoever pushes faster than this deletes would keep it going for ever:
@@ -811,7 +885,8 @@ return #ids''');
     var cleared = 0;
     var since = 0; // Deleted since `before` was asked.
     while (true) {
-      final round =
+      final onCleared = this.onCleared;
+      final answer =
           (await client.eval(
                 _clear,
                 keys: [
@@ -820,12 +895,23 @@ return #ids''');
                   _reserved(queue),
                   _notify(queue),
                 ],
-                args: [_jobPrefix(queue), engine.name, _clearRound],
+                args: [
+                  _jobPrefix(queue),
+                  engine.name,
+                  _clearRound,
+                  if (onCleared != null) ...[_now, retryAfter.inMilliseconds],
+                ],
               ))!
-              as int;
+              as List<Object?>;
+      final round = answer.first! as int;
+      if (onCleared != null) {
+        for (final raw in answer.skip(2)) {
+          await _giveBackLock(raw! as String, onCleared);
+        }
+      }
       cleared += round;
       since += round;
-      if (round < _clearRound) {
+      if (answer[1] == 0) {
         return cleared;
       }
       if (since > before) {
@@ -836,6 +922,21 @@ return #ids''');
         before = left;
         since = 0;
       }
+    }
+  }
+
+  static Future<void> _giveBackLock(
+    String raw,
+    Future<void> Function(JobPayload payload) onCleared,
+  ) async {
+    final JobPayload payload;
+    try {
+      payload = JobPayload.decode(raw);
+    } on Object {
+      return; // Another release's.
+    }
+    if (payload.uniqueKey != null && payload.uniqueOwner != null) {
+      await onCleared(payload);
     }
   }
 

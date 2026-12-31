@@ -1955,6 +1955,12 @@ final class Application {
         _ => FileBasedMaintenanceMode.at(basePath),
       };
 
+  /// What the queue workers and the scheduler ask.
+  late final _MaintenanceWatch _maintenanceWatch = _MaintenanceWatch(
+    () => maintenanceMode,
+    () => logger,
+  );
+
   /// A boot with `APP_MAINTENANCE_DRIVER=cache` fails on a store that is
   /// not defined, instead of every request, and warns, outside `testing`,
   /// about a store in the process's own memory.
@@ -2030,6 +2036,7 @@ final class Application {
             lockStore: lockStore,
             signalStore: signalStore,
             logger: logger,
+            isDownForMaintenance: _maintenanceWatch.isDown,
           )
           ..extend('sync', SyncQueue.new)
           ..extend('memory', MemoryQueue.new)
@@ -2074,6 +2081,7 @@ final class Application {
     container: container,
     signalStore: container.make<CacheManager>().store(),
     onResult: onResult,
+    isDownForMaintenance: _maintenanceWatch.isDown,
   );
 
   /// The id a rate limit counts by, null for a guest.
@@ -5793,6 +5801,84 @@ final class _GateAbilities implements AbilityChecker {
   @override
   Future<bool> allows(String ability, List<Object?> arguments) =>
       _gate.allows(ability, arguments);
+}
+
+/// Whether the application is down, for what runs without a request: the
+/// queue workers before each job, the scheduler before each task.
+///
+/// The `down` file is looked at every time. A store is asked at most once a
+/// second, whatever it said and also when it said nothing: a busy worker
+/// does not ask it for each job, nor a scheduler that waits five seconds for
+/// it for each task. All who ask during a read get the answer of that one.
+/// One that does not end is given up after five seconds: the next may run
+/// beside it, and what it says later counts for nothing. A store that cannot
+/// be read, or does not answer in time, keeps the state read last, as
+/// `PreventRequestsDuringMaintenance` does: an outage must not send the
+/// workers into the migration they were held for. Before any read has
+/// succeeded the application counts as down.
+final class _MaintenanceWatch {
+  _MaintenanceWatch(this._driver, this._logger);
+
+  final MaintenanceModeDriver Function() _driver;
+  final Logger Function() _logger;
+
+  static const Duration _interval = Duration(seconds: 1);
+  static const Duration _readTimeout = Duration(seconds: 5);
+
+  /// Null before any read succeeded.
+  bool? _down;
+  final Stopwatch _sinceRead = Stopwatch();
+  bool _failing = false;
+  SharedResult<bool>? _reading;
+
+  Future<bool> isDown() async {
+    final driver = _driver();
+    if (driver is FileBasedMaintenanceMode) {
+      return driver.file.active;
+    }
+    if (_reading == null &&
+        _sinceRead.isRunning &&
+        _sinceRead.elapsed < _interval) {
+      return _down ?? true;
+    }
+    final reading = _reading ??= SharedResult.detached(() async {
+      try {
+        return await _read(driver);
+      } finally {
+        _reading = null;
+      }
+    }, name: 'maintenance state');
+    return reading.value;
+  }
+
+  Future<bool> _read(MaintenanceModeDriver driver) async {
+    try {
+      final down = _down = await driver.active().timeout(_readTimeout);
+      if (_failing) {
+        _failing = false;
+        _logger().notice(
+          'Maintenance mode: the ${driver.runtimeType} can be read again; the '
+          'application is ${down ? 'down' : 'up'}.',
+        );
+      }
+    } on Object catch (error, stackTrace) {
+      if (!_failing) {
+        _failing = true;
+        _logger().error(
+          'Maintenance mode: the ${driver.runtimeType} could not be read; '
+          'queue workers and scheduled tasks '
+          '${_down == false ? 'go on' : 'wait'} until it can be read.',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    } finally {
+      _sinceRead
+        ..reset()
+        ..start();
+    }
+    return _down ?? true;
+  }
 }
 
 /// The application's maintenance driver, resolved at its first use: the
