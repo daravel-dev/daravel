@@ -47,6 +47,9 @@ final class SwitchedStore implements CacheStore {
   /// While true, a write fails for its caller and is kept in [late], as a
   /// command that timed out but reaches the server afterwards.
   bool timesOut = false;
+
+  /// The key that is not forgotten: the store fails between two writes.
+  String? keeps;
   final List<Future<void> Function()> late = [];
 
   Future<T> _write<T>(Future<T> Function() run) {
@@ -92,7 +95,11 @@ final class SwitchedStore implements CacheStore {
       _write(() => _store.forever(key, value));
 
   @override
-  Future<bool> forget(String key) => _write(() => _store.forget(key));
+  Future<bool> forget(String key) => _write(
+    () => key == keeps
+        ? throw const SocketException('Not this one')
+        : _store.forget(key),
+  );
 
   @override
   Future<void> flush() => _write(_store.flush);
@@ -248,6 +255,28 @@ void main() {
       await laravelKeeps();
       await (await Role.findByName('other')).givePermissionTo('posts.edit');
       expect(await kept.exists(), isFalse, reason: 'one given to a role');
+    });
+  });
+
+  test('and is not told of before that list is dropped', () async {
+    final shared = SwitchedStore();
+    final a = await server(shared: shared);
+    await seed(a);
+    await a.run(() async {
+      final kept = '${Cache.store().prefix}spatie.permission.cache';
+      await shared.forever(kept, 'a:0:{}');
+      final before = await version(a);
+      shared.keeps = kept;
+      await expectLater(
+        Permission.findOrCreate('posts.edit'),
+        throwsA(isA<SocketException>()),
+      );
+      expect(await version(a), before, reason: 'nobody was told');
+      shared.keeps = null;
+      await nextRead();
+      await (await User.definition.query().find(1))!.hasRole('admin');
+      expect(await shared.get(kept), isNull);
+      expect(await version(a), isNot(before));
     });
   });
 

@@ -302,8 +302,12 @@ final class PermissionRegistrar {
       version >= _firstVersion && !_replaced.contains(version);
 
   /// Writes [version], which tells the other servers of every change up to
-  /// [change].
+  /// [change]. Laravel's list goes first: while that fails, the change is one
+  /// that nobody was told of, and is told again.
   Future<void> _write(CacheRepository store, int version, int change) async {
+    if (_unannounced != 0) {
+      await store.forget(_laravelKey);
+    }
     await store.forever(_versionKey, version);
     if (_unannounced <= change) {
       _unannounced = 0;
@@ -387,10 +391,8 @@ final class PermissionRegistrar {
     _checkedAt = _wallClock();
     var written = false;
     try {
-      final store = _shared();
-      await _write(store, version, change);
+      await _write(_shared(), version, change);
       written = true;
-      await store.forget(_laravelKey);
     } finally {
       await _publish(written ? version : null);
     }
