@@ -2434,19 +2434,25 @@ class MySQLConnection {
   }
 
   /// Daravel: the auto-prepared statement of [key], which becomes the most
-  /// recently used; null as well when it is to be prepared again for its age
+  /// recently used once the cache is half full: with more room than that
+  /// nothing is about to be dropped, and each statement would be taken out and
+  /// put back. Null as well when it is to be prepared again for its age
   /// ([PreparedStmt._isOld]), as of [at], or now.
   PreparedStmt? _knownStmt(_StmtKey key, {int? at}) {
-    final known = _autoPreparedStmtCache.remove(key);
+    final known = _autoPreparedStmtCache[key];
     if (known == null) {
       return null;
     }
     if (known._isOld(at ?? ReadBatch.now)) {
+      _autoPreparedStmtCache.remove(key);
       _deferPreparedStmtClose(known._preparedPacket.stmtID);
       return null;
     }
     _autoPreparedCacheHits++;
-    _autoPreparedStmtCache[key] = known;
+    if (_autoPreparedStmtCache.length * 2 >= _autoPreparedStmtCacheCapacity) {
+      _autoPreparedStmtCache.remove(key);
+      _autoPreparedStmtCache[key] = known;
+    }
     return known;
   }
 

@@ -398,6 +398,26 @@ void main() {
       expect(stats.evictions, 0);
     });
 
+    test('a full cache drops the statement not used for longest', () async {
+      final small = await _open(autoPreparedStatementCacheCapacity: 4);
+      addTearDown(small.close);
+      Future<void> run(String name) async {
+        final r = await small.execute('select ? as $name', [1]);
+        expect(r.rows.single.colAt(0), '1');
+      }
+
+      // `a` again when the cache is full, so `b` is the oldest.
+      for (final name in ['a', 'b', 'c', 'd', 'a', 'e']) {
+        await run(name);
+      }
+      expect(small.autoPreparedStatementCacheStats.misses, 5);
+      expect(small.autoPreparedStatementCacheStats.evictions, 1);
+      await run('a');
+      expect(small.autoPreparedStatementCacheStats.misses, 5);
+      await run('b');
+      expect(small.autoPreparedStatementCacheStats.misses, 6);
+    });
+
     test('values and NULLs alternate on one cached statement', () async {
       final values = <Object?>[1, null, 'a', 2.5, true, null, -7, 'ção'];
       for (final v in values) {
