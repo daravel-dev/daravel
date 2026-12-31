@@ -1,37 +1,61 @@
-# Temporary: one test many times, on the state before and on the present one, on a machine that is busy.
-name: One test many times (temporary)
+# Temporary: the HTTP suites of a branch in work, on both systems and both engines.
+name: HTTP suites (temporary)
 on:
   push:
     branches: [zz-uji-138]
 permissions:
   contents: read
 jobs:
-  census:
+  http:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-latest, windows-latest]
+        part: [0, 1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/daravel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: 3.14.0
+      - run: dart pub get
+      - run: |
+          files=$(find test/http -name '*_test.dart' | LC_ALL=C sort | awk -v s=${{ matrix.part }} '(NR - 1) % 5 == s')
+          echo "$files" | wc -l
+          dart test --reporter=expanded $files
+  native:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2]
+        include:
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=0}
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=1}
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=2}
+          - {backend: core, tests: test/core_websocket_suite_test.dart}
+          - {backend: core, tests: test/core test/native_stop_test.dart test/native_disconnect_test.dart test/native_lifecycle_test.dart test/native_workers_test.dart test/native_swap_test.dart test/native_first_request_test.dart test/scope_end_test.dart}
+          - {backend: relic, tests: test/daravel_http_suite_test.dart --total-shards=2 --shard-index=0}
+          - {backend: relic, tests: test/daravel_http_suite_test.dart --total-shards=2 --shard-index=1}
     defaults:
       run:
         shell: bash
+        working-directory: packages/daravel_native
+    env:
+      DARAVEL_ENGINE: native
+      DARAVEL_TEST_TRANSPORT: socket
+      HTTP_NATIVE_BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
           sdk: 3.14.0
+      - run: dart pub get
       - run: |
           ulimit -n 65536 || true
-          for s in B=551d2bc4abcd6735d91c335b831802169df96ae6 F=7164fd245cb6a4a1392136c1ecb6b9d818628ce9; do n=${s%%=*}
-            git worktree add -q --detach /tmp/w-$n ${s#*=}; mkdir -p /tmp/w-$n/packages/daravel/test/zz_sementara
-            cp packages/daravel/test/zz_sementara/repeat_census_*_test.dart /tmp/w-$n/packages/daravel/test/zz_sementara/
-            (cd /tmp/w-$n && dart pub get > /dev/null)
-          done
-          for round in 1 2 3 4 5 6 7 8 9 10 11 12; do for n in B F; do cd /tmp/w-$n/packages/daravel
-            dart test -r expanded --no-color -j 4 test/zz_sementara/repeat_census_1_test.dart test/zz_sementara/repeat_census_2_test.dart test/zz_sementara/repeat_census_3_test.dart test/zz_sementara/repeat_census_4_test.dart \
-              --name "a storm that is too much for the time" > /tmp/out 2>&1 || true
-            echo "== $n round $round: $(tail -1 /tmp/out)"; grep -A 3 "\[E\]" /tmp/out | grep -E "Expected|Actual|\{" | cut -c1-330 | head -40 || true
-          done; done
+          dart test --reporter=expanded ${{ matrix.tests }}
