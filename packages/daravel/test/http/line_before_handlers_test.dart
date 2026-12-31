@@ -18,8 +18,8 @@ void main() {
   late ServerEngine engine;
   late MemoryHandler log;
 
-  /// How many handlers have begun.
-  late int begun;
+  /// The work of each handler that has begun, in that order.
+  final begun = <int>[];
 
   /// Called as each of them begins.
   late void Function() onBegun;
@@ -28,7 +28,7 @@ void main() {
   late Duration behind;
 
   setUp(() {
-    begun = 0;
+    begun.clear();
     onBegun = () {};
     behind = Duration.zero;
   });
@@ -47,10 +47,11 @@ void main() {
           api: (router) {
             router
               ..any('/work/{ms}', (request) {
-                begun++;
+                final ms = request.param<int>('ms');
+                begun.add(ms);
                 onBegun();
                 final clock = Stopwatch()..start();
-                while (clock.elapsedMilliseconds < request.param<int>('ms')) {}
+                while (clock.elapsedMilliseconds < ms) {}
                 return 'done';
               })
               ..ws('/ws', (socket, request) {});
@@ -168,11 +169,48 @@ void main() {
     });
   }
 
-  test('a limit of less than 50 ms holds as well', () async {
+  test('a limit of less than 50 ms holds in a storm as well', () async {
     await serve(maxQueueDelay: const Duration(milliseconds: 20));
-    final port = engine.port!;
-    // Each waits for the other one's 45 ms.
-    expect(await _refusedOf(port, clients: 2, path: '/work/45'), isTrue);
+    // Three times what one worker can do, for a second.
+    final answers = await _burst(
+      engine.port!,
+      10,
+      '/work/10',
+      then: List.filled(300, '/work/10'),
+      every: const Duration(microseconds: 3333),
+    );
+    expect({for (final answer in answers) answer.status}, {200, 503});
+    final waits = [
+      for (final answer in answers)
+        if (answer.status == 200) answer.at - answer.sentAt,
+    ]..sort();
+    expect(waits[waits.length ~/ 2], lessThan(250));
+  });
+
+  test('what one has waited before it was read counts as well', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 100));
+    // They come behind 200 ms of work, and have as much themselves.
+    final answers = await _burst(
+      engine.port!,
+      1,
+      '/work/200',
+      then: List.filled(40, '/work/5'),
+    );
+    expect({for (final answer in answers) answer.status}, {200, 503});
+  });
+
+  test('who comes meanwhile is begun behind all of them', () async {
+    await serve();
+    // 300 ms of work, and another one after 100.
+    final answers = await _burst(
+      engine.port!,
+      60,
+      '/work/5',
+      then: ['/work/1'],
+      every: const Duration(milliseconds: 100),
+    );
+    expect({for (final answer in answers) answer.status}, {200});
+    expect(begun, [...List.filled(60, 5), 1]);
   });
 
   test('the access log counts the wait in line', () async {
@@ -193,12 +231,12 @@ void main() {
     await serve();
     int? atTimer;
     onBegun = () {
-      if (begun == 1) {
-        Timer(const Duration(milliseconds: 20), () => atTimer = begun);
+      if (begun.length == 1) {
+        Timer(const Duration(milliseconds: 20), () => atTimer = begun.length);
       }
     };
     await _burst(engine.port!, 100, '/work/5');
-    expect(begun, 100);
+    expect(begun, hasLength(100));
     expect(atTimer, lessThan(40));
   });
 
@@ -220,7 +258,7 @@ void main() {
     await serve();
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -229,7 +267,7 @@ void main() {
     await stopped;
     expect(answers, hasLength(200));
     expect({for (final answer in answers) answer.status}, {200});
-    expect(begun, 200);
+    expect(begun, hasLength(200));
   });
 
   test('a stop refuses all others once one of those in line has waited for '
@@ -237,7 +275,7 @@ void main() {
     await serve(maxQueueDelay: const Duration(milliseconds: 200));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -246,7 +284,7 @@ void main() {
     await stopped;
     expect(answers, hasLength(400));
     expect({for (final answer in answers) answer.status}, {200, 503});
-    expect(begun, lessThan(100));
+    expect(begun.length, lessThan(100));
   });
 
   test('a stop in a storm refuses who comes behind too many others, and none '
@@ -264,7 +302,7 @@ void main() {
       }
       // Those that came before it was known for one are through by then.
       if (stopped == null && storm.elapsedMilliseconds > 800) {
-        before = begun;
+        before = begun.length;
         stopped = engine.stop();
       }
     };
@@ -278,7 +316,7 @@ void main() {
     await stopped;
     // 400 ms of work stood in line.
     expect(before, greaterThan(0));
-    expect(begun - before, greaterThan(6));
+    expect(begun.length - before, greaterThan(6));
   });
 
   test('a WebSocket handshake that comes in a stop does not wait behind those '
@@ -286,7 +324,7 @@ void main() {
     await serve(drainGrace: const Duration(seconds: 1));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -313,7 +351,7 @@ void main() {
     await serve(shutdownTimeout: const Duration(seconds: 3));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -328,31 +366,6 @@ void main() {
 const String _handshake =
     'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
     'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n';
-
-/// Whether one of so many [clients] is refused within ten seconds, each of which
-/// asks for [path] again and again.
-Future<bool> _refusedOf(
-  int port, {
-  required int clients,
-  required String path,
-}) => Isolate.run(() async {
-  final client = HttpClient();
-  final clock = Stopwatch()..start();
-  var isRefused = false;
-  await Future.wait([
-    for (var n = 0; n < clients; n++)
-      () async {
-        while (!isRefused && clock.elapsed < const Duration(seconds: 10)) {
-          final request = await client.get('127.0.0.1', port, path);
-          final response = await request.close();
-          await response.drain<void>();
-          isRefused = isRefused || response.statusCode == 503;
-        }
-      }(),
-  ]);
-  client.close();
-  return isRefused;
-});
 
 /// An answer, in the order they came: 0 for a connection that ended without
 /// one. The times are in milliseconds.

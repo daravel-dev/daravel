@@ -1876,15 +1876,6 @@ final class ServerEngine {
         _line.takesLonger(nowUs, thanUs: patience.limitUs);
   }
 
-  /// One that comes at [nowUs] has its turn at once, for which it has waited
-  /// for [waitedUs]. Where others wait in [_line], theirs is what counts: they
-  /// came before it.
-  void _hadTurnAt(int nowUs, int waitedUs) {
-    if (!_line.isNotEmpty) {
-      _patience?.hadTurn(waitedUs, nowUs);
-    }
-  }
-
   /// Closes all connections of a stop whose time is over, whose own timer is
   /// late: it waits behind thousands of requests that would all be read. A
   /// forced stop closes them itself, and so does the one of a
@@ -2324,7 +2315,6 @@ final class ServerEngine {
     }
     final nowUs = ServeClock.read();
     final waitedUs = _currentLagUs(nowUs);
-    _hadTurnAt(nowUs, waitedUs);
     _countShed(
       method,
       path,
@@ -3656,18 +3646,15 @@ final class ServerEngine {
     final exempt = _isExempt(httpRequest);
     // It lay behind whatever the event loop is late for.
     final waitedUs = _currentLagUs(arrived);
-    if (!exempt) {
-      if (_isBehindLoop(arrived) && !_isLateHandshake(httpRequest)) {
-        if (_isLineTooLong(arrived)) {
-          _shedRequest(httpRequest, connection, number, isAtDoor: true);
-        } else if (!_refusesHeaders(httpRequest)) {
-          _line.add(
-            _HeldRequest(httpRequest, connection, number, arrived - waitedUs),
-          );
-        }
-        return;
+    if (!exempt && _isBehindLoop(arrived) && !_isLateHandshake(httpRequest)) {
+      if (_isLineTooLong(arrived)) {
+        _shedRequest(httpRequest, connection, number, isAtDoor: true);
+      } else if (!_refusesHeaders(httpRequest)) {
+        _line.add(
+          _HeldRequest(httpRequest, connection, number, arrived - waitedUs),
+        );
       }
-      _hadTurnAt(arrived, waitedUs);
+      return;
     }
     if (_mustShed(httpRequest, arrived, waitedUs, exempt: exempt)) {
       _shedRequest(httpRequest, connection, number, loopUs: waitedUs);

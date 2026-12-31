@@ -281,19 +281,17 @@ extension _TransportServing on ServerEngine {
         _doctorAskedOf(exchange, path, headers);
     // It lay behind whatever the event loop is late for.
     final waitedUs = _currentLagUs(arrived);
-    if (!exempt) {
-      if (_line.holds(_inFlight, arrived) &&
-          !_isOver &&
-          !_isBehindAt(arrived, waitedUs) &&
-          !_isLateUpgrade(exchange, headers)) {
-        if (_isLineTooLong(arrived)) {
-          _refuseExchange(exchange, path, isAtDoor: true);
-        } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
-          _line.add(_HeldExchange(exchange, headers, path, arrived - waitedUs));
-        }
-        return;
+    if (!exempt &&
+        _line.holds(_inFlight, arrived) &&
+        !_isOver &&
+        !_isBehindAt(arrived, waitedUs) &&
+        !_isLateUpgrade(exchange, headers)) {
+      if (_isLineTooLong(arrived)) {
+        _refuseExchange(exchange, path, isAtDoor: true);
+      } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
+        _line.add(_HeldExchange(exchange, headers, path, arrived - waitedUs));
       }
-      _hadTurnAt(arrived, waitedUs);
+      return;
     }
     if (_mustRefuse(exchange, headers, arrived, waitedUs, exempt: exempt)) {
       _refuseExchange(exchange, path, loopUs: waitedUs);
