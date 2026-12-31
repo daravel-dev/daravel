@@ -588,10 +588,10 @@ final class AuthManager {
   /// The authenticated user of the guard, or null.
   Future<T?> user<T extends Authenticatable>({String? guard}) async {
     final asked = this.guard(guard);
-    if (_keepsUser(asked)) {
+    if (asked is RequestGuard<Authenticatable> && _keepsUser(asked)) {
       final state = AuthScope.state();
       if (state.resolved.contains(asked.name)) {
-        return state.users[asked.name] as T?;
+        return asked.heldIn(state) as T?;
       }
     }
     return await asked.user() as T?;

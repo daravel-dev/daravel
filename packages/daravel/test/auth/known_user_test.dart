@@ -45,6 +45,26 @@ final class _OwnGuard extends RequestGuard<Member> {
   Future<bool> check() async => !closed;
 }
 
+/// Somebody who may be authenticated, and is no [Member].
+final class _Machine implements Authenticatable {
+  const _Machine();
+
+  @override
+  Object get authIdentifier => 1;
+
+  @override
+  String get authIdentifierName => 'id';
+
+  @override
+  String? get authPassword => null;
+
+  @override
+  String get authPasswordName => 'password';
+
+  @override
+  String? get rememberToken => null;
+}
+
 /// Who `Auth.user()` says is there, once a guard has said it before.
 void main() {
   late Application app;
@@ -132,6 +152,24 @@ void main() {
     expect(await get('/own'), '2');
     own.closed = true;
     expect(await get('/own'), 401);
+  });
+
+  test('a user of another kind is none of the guard', () async {
+    await app.run(() async {
+      // A guard around the one of the tokens, which goes by its name.
+      ClosureGuard<Authenticatable>(
+        name: 'token',
+        resolver: (_) => null,
+      ).setUser(const _Machine());
+      expect(
+        () => Auth.manager.guard('token').user(),
+        throwsA(isA<TypeError>()),
+      );
+      expect(
+        () => Auth.user<Authenticatable>(guard: 'token'),
+        throwsA(isA<TypeError>()),
+      );
+    });
   });
 
   test('a user is known until another is set, or none', () async {

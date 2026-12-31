@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../database/orm/keys.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -606,11 +608,17 @@ abstract base class RequestGuard<T extends Authenticatable>
   /// anew: a user that a guard it wraps has found is not kept.
   Future<T?> resolveUser(Request request);
 
+  /// The user that [state] holds under the [name] of this guard. One of
+  /// another kind than the guard's own, set by a guard of the same name, is
+  /// a [TypeError], for whoever asks.
+  @internal
+  T? heldIn(AuthState state) => state.users[name] as T?;
+
   @override
   Future<T?> user() async {
     final state = AuthScope.state();
     if (state.resolved.contains(name)) {
-      return state.users[name] as T?;
+      return heldIn(state);
     }
     final request = AuthScope.request();
     // The zone marks what runs inside this resolve: a guard of the same
