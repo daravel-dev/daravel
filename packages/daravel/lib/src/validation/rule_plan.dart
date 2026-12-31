@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
@@ -21,7 +19,7 @@ import 'validated_data.dart';
 /// That a value is then looked at twice cannot be seen: the rules that
 /// [validated] runs do nothing but look at the input.
 ///
-/// The others (`exists`, `unique`, `email`) are for [refusals], once all of
+/// The others (`exists`, `unique`, `email`) are for a [PlanRun], once all of
 /// those have passed: each runs once, in the order of the `Validator`, which
 /// gets the answers of those that failed and does not run them again.
 final class RulePlan {
@@ -33,7 +31,7 @@ final class RulePlan {
 
   final List<_Attribute> _attributes;
 
-  /// Those with a rule for [refusals].
+  /// Those with a rule for a [PlanRun].
   final List<_Attribute> _waiting;
 
   /// Another plan of the same [_place].
@@ -148,7 +146,7 @@ final class RulePlan {
   }
 
   /// What the rules name of [input], when every one that only looks at it
-  /// passes; else null. [input] is only read. It is valid once [refusals]
+  /// passes; else null. [input] is only read. It is valid once a [PlanRun]
   /// has found nothing either, where the plan [waits].
   ValidatedData? validated(Map<String, Object?> input) {
     final result = <String, Object?>{};
@@ -168,54 +166,73 @@ final class RulePlan {
     return ValidatedData(result);
   }
 
-  /// Whether there are rules for [refusals].
+  /// Whether there are rules for a [PlanRun].
   bool get waits => _waiting.isNotEmpty;
 
-  /// Runs the rules that [validated] left, on the [input] that it passed:
-  /// null when they pass too, else rules for a `Validator` that fail as those
-  /// did, for their errors.
-  Future<Map<String, Object>?> refusals(
-    Map<String, Object?> input,
-    Container? container,
-  ) async {
-    Map<String, Object>? refusals;
-    final waiting = _waiting;
-    for (var i = 0; i < waiting.length; i++) {
-      final attribute = waiting[i];
-      final value = input[attribute.key];
-      if (value == null &&
-              (attribute._isNullable || !input.containsKey(attribute.key)) ||
-          value is String && isBlank(value)) {
-        continue;
-      }
-      final context = attribute._context(
-        value,
-        input,
-        present: true,
-        container: container,
-      );
-      List<Rule>? failed;
+  /// Runs the rules that [validated] left, on the [input] that it passed.
+  PlanRun run(Map<String, Object?> input, Container? container) =>
+      PlanRun._(_waiting, input, container);
+}
+
+/// The rules of a [RulePlan] that wait, one after the other. The caller awaits
+/// each, for it has a future of its own already and this needs none:
+///
+/// ```dart
+/// for (var answer = run.next(); answer != null; answer = run.next()) {
+///   run.take(await answer);
+/// }
+/// ```
+final class PlanRun {
+  PlanRun._(this._waiting, this._input, this._container);
+
+  final List<_Attribute> _waiting;
+  final Map<String, Object?> _input;
+  final Container? _container;
+
+  // The attribute, and the rule of it that is next.
+  int _at = 0;
+  int _next = 0;
+  ValidationContext? _context;
+  List<Rule>? _failed;
+
+  /// Null when all have passed, else rules for a `Validator` that fail as
+  /// those did, for their errors.
+  Map<String, Object>? refusals;
+
+  /// The answer of the next rule, for [take]; null when none is left.
+  Future<String?>? next() {
+    while (_at < _waiting.length) {
+      final attribute = _waiting[_at];
       final rules = attribute._waiting;
-      for (var j = 0; j < rules.length; j++) {
-        final rule = rules[j];
+      final context = _context ??= attribute._asked(_input, _container);
+      while (context != null && _next < rules.length) {
+        final rule = rules[_next++];
         // As in the Validator: no query for what another rule refused.
-        if (failed != null && rule is! EmailRule) {
-          continue;
-        }
-        final answer = rule.passes(context);
-        final failure = answer is Future<String?> ? await answer : answer;
-        if (failure != null) {
-          (failed ??= []).add(_Refused(rule, failure));
-          if (attribute._isBail) {
-            break;
-          }
+        if (_failed == null || rule is EmailRule) {
+          final answer = rule.passes(context);
+          return answer is Future<String?> ? answer : Future.value(answer);
         }
       }
-      if (failed != null) {
-        (refusals ??= {})[attribute.key] = failed;
-      }
+      _at++;
+      _next = 0;
+      _context = null;
+      _failed = null;
     }
-    return refusals;
+    return null;
+  }
+
+  /// Notes the [failure] that [next] gave, if it was one.
+  void take(String? failure) {
+    if (failure == null) {
+      return;
+    }
+    final attribute = _waiting[_at];
+    final refused = _Refused(attribute._waiting[_next - 1], failure);
+    final failed = _failed ??= (refusals ??= {})[attribute.key] = <Rule>[];
+    failed.add(refused);
+    if (attribute._isBail) {
+      _next = attribute._waiting.length;
+    }
   }
 }
 
@@ -276,7 +293,7 @@ final class _Attribute {
   final List<Rule> _always;
   final List<Rule> _filled;
 
-  /// The rules for [RulePlan.refusals], in their order.
+  /// The rules for a [PlanRun], in their order.
   final List<Rule> _waiting;
 
   static List<Rule> _those(List<Rule> rules, {required bool implicit}) =>
@@ -305,6 +322,15 @@ final class _Attribute {
     numeric: _isNumeric,
     isArray: _isArray,
   );
+
+  /// The context of the rules that wait; null when [input] has nothing for them.
+  ValidationContext? _asked(Map<String, Object?> input, Container? container) {
+    final value = input[key];
+    return value == null && (_isNullable || !input.containsKey(key)) ||
+            value is String && isBlank(value)
+        ? null
+        : _context(value, input, present: true, container: container);
+  }
 
   bool _passes(
     Object? value,

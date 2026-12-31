@@ -251,6 +251,31 @@ void main() {
     }),
   );
 
+  test(
+    'a form request goes the same way',
+    () => app.run(() async {
+      const form = _Form();
+      for (var i = 0; i < 3; i++) {
+        final passed = await outcome(
+          () => form.validateRequest(post('{"id":1,"email":"new@x.io"}')),
+        );
+        expect((passed.first! as List<Object?>).first, {
+          'id': 1,
+          'email': 'new@x.io',
+        });
+        expect(passed, hasLength(3));
+        final refused = await outcome(
+          () => form.validateRequest(post('{"id":9,"email":"b@x.io"}')),
+        );
+        expect((refused.first! as List<Object?>).first, {
+          'id': ['The selected id is invalid.'],
+          'email': ['No second address'],
+        });
+        expect(refused, hasLength(3));
+      }
+    }),
+  );
+
   test('texts with a value of the request do not pile up', () {
     return app.run(() async {
       for (var id = 0; id < 5000; id++) {
@@ -303,4 +328,17 @@ void main() {
       }
     }),
   );
+}
+
+final class _Form extends FormRequest {
+  const _Form();
+  @override
+  Map<String, Object> rules(Request request) => {
+    'id': 'required|exists:users,id',
+    'email': 'required|email|unique:users',
+  };
+  @override
+  Map<String, String> messages() => const {'unique': 'No second :attribute'};
+  @override
+  Map<String, String> attributes() => const {'email': 'address'};
 }

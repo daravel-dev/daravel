@@ -2094,9 +2094,13 @@ final class Request {
       _checkLocale();
       final data = plan.validated(fields);
       if (data != null) {
-        refusals = plan.waits
-            ? await plan.refusals(fields, Container.currentOrNull)
-            : null;
+        if (plan.waits) {
+          final run = plan.run(fields, Container.currentOrNull);
+          for (var answer = run.next(); answer != null; answer = run.next()) {
+            run.take(await answer);
+          }
+          refusals = run.refusals;
+        }
         if (refusals == null) {
           return data;
         }
