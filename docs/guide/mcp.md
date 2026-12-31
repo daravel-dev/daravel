@@ -383,7 +383,9 @@ With `mcpAppCommands` (from `package:daravel_mcp/commands.dart`) in
 `bootstrap/commands.dart`, `dartisan mcp:app [name]` serves one of the servers given to `withMcp` over
 stdin and stdout, for a desktop client: in the AOT bundle too. stdout
 carries only protocol messages; logs and `print` go to stderr.
-`--user=<id>` authenticates every message as that user.
+`--user=<id>` authenticates every message as that user; the command ends with
+an error when nobody has that id, and a message is answered with an error once
+the user is deleted.
 
 ```json
 {

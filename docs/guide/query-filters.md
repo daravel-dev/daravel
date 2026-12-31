@@ -152,8 +152,13 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.scopeValue('name')` | A model scope, given the filter's value after `alias` and `withDefault` (Daravel-only) |
 | `Filter.macro('name')` | A type registered with `FilterMacroRegistry.register` |
 
-Each takes `.alias('q')`, `.withDefault(value)` and `.required()`; the first
-two do nothing on `range` and `dateRange`. The names with an underscore
+Each takes `.alias('q')`, `.withDefault(value)` and `.required()`. With an
+alias, a filter no longer reads its declared name; a `range` with the alias `v`
+reads `v_min` and `v_max`. `dateRange` names its parameters itself, so an alias
+does nothing there. The default of these two is a list of the two ends, for a
+request without either, and `null` leaves an end open:
+`Filter.range().withDefault([100, null])`. Required, they need one of the two
+ends; the declared name alone (`?views=1`) is none. The names with an underscore
 (`enum_`, `in_`, `null_`) avoid Dart keywords.
 
 With both ends, `Filter.dateRange()` compares with the start of the last day,
@@ -208,7 +213,8 @@ throws, at the first sort.
 `PostQueryFilter().validationRules` gives a form request the rules of the
 listing parameters and each filter (laravel-teorion's
 `HasQueryFilterRules`); `openApiParameters` describes them for an API
-reference.
+reference. A range has its two ends there (`views_min`, `views_max`); a filter
+that you declare by the name of one of them describes that parameter instead.
 
 With `TEORION_AUDIT_ENABLED=true`, each listing dispatches `QueryAudited`
 with a fingerprint (SHA-256 of the filter, the model and the request's

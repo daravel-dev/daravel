@@ -49,6 +49,25 @@ final class ReceiptMail extends Mailable with ShouldQueue {
   ];
 }
 
+final class SlowMail extends Mailable with ShouldQueue {
+  SlowMail({this.connection});
+
+  @override
+  final String? connection;
+
+  @override
+  String? get queue => 'slow';
+
+  @override
+  Duration? get delay => const Duration(minutes: 5);
+
+  @override
+  Envelope envelope() => const Envelope(subject: 'Slow');
+
+  @override
+  MailContent content() => const MailContent(text: 'Slow');
+}
+
 final class PlainMail extends Mailable {
   @override
   Envelope envelope() => const Envelope(subject: 'Plain');
@@ -142,6 +161,33 @@ void main() {
       expect(await DB.table('jobs').count(), 0);
     },
   );
+
+  test('queue and later go by the settings of the mailable too', () async {
+    Clock.freeze();
+    addTearDown(Clock.restore);
+    Future<(Object?, int)> pushed() async {
+      final row = (await DB.table('jobs').get()).single;
+      await DB.table('jobs').delete();
+      final seconds = Clock.now().millisecondsSinceEpoch ~/ 1000;
+      return (row['queue'], (row['available_at']! as int) - seconds);
+    }
+
+    final pending = Mail.to(teo);
+    await pending.queue(SlowMail());
+    expect(await pushed(), ('slow', 300));
+    await Mail.queue(SlowMail()..addRecipients(to: [MailAddress('a@b.test')]));
+    expect(await pushed(), ('slow', 300));
+    await pending.later(const Duration(minutes: 1), SlowMail());
+    expect(await pushed(), ('slow', 60));
+
+    // What the call says goes before it.
+    await pending.queue(SlowMail(), queue: 'high');
+    expect(await pushed(), ('high', 300));
+    await pending.queue(SlowMail(connection: 'sync'));
+    expect(await DB.table('jobs').count(), 0);
+    await pending.queue(SlowMail(connection: 'sync'), connection: 'database');
+    expect(await pushed(), ('slow', 300));
+  });
 
   test('queue and later on any mailable', () async {
     Clock.freeze();

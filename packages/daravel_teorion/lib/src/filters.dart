@@ -43,21 +43,25 @@ abstract base class Filter {
   /// The column filtered for the parameter [param].
   String resolveColumn(String param) => column ?? param;
 
-  /// Reads the value from `?<alias>=` instead of the declared name.
+  /// Reads the value from `?<alias>=` instead of the declared name; [range]
+  /// reads `<alias>_min` and `<alias>_max`. [dateRange] names its parameters
+  /// itself and has no use for it.
   Filter alias(String name) {
     _alias = name;
     return this;
   }
 
   /// The value used when the parameter is missing (laravel-teorion's
-  /// `default()`).
+  /// `default()`). That of [range] and [dateRange] is a list of the two ends,
+  /// `[from, to]`, for a request without either; null leaves an end open.
   Filter withDefault(Object? value) {
     _default = value;
     _hasDefault = true;
     return this;
   }
 
-  /// A missing parameter answers 400 ([RequiredFilterMissingException]).
+  /// A missing parameter answers 400 ([RequiredFilterMissingException]); of a
+  /// [range] and a [dateRange] one end is enough.
   Filter required([bool required = true]) {
     _required = required;
     return this;
@@ -65,6 +69,10 @@ abstract base class Filter {
 
   /// The query parameter read: the alias, or [declared].
   String readKey(String declared) => _alias ?? declared;
+
+  /// The query parameters that ask for this filter: [readKey], but the two
+  /// ends of a [range] or a [dateRange].
+  List<String> parameters(String declared) => [readKey(declared)];
 
   /// Whether a default applies when the parameter is absent.
   bool get hasDefault => _hasDefault;
@@ -196,6 +204,15 @@ bool _truthy(Object? value) => switch (value) {
 
 bool _filled(Object? value) => value != null && '$value'.isNotEmpty;
 
+/// The default of a range's two ends, for a request without either: a list
+/// of two, where null leaves an end open. Another default is that of no end
+/// (laravel-teorion's ranges need the declared parameter, and `default(true)`
+/// stands for it there).
+(Object?, Object?) _defaultEnds(Filter filter) => switch (filter.defaultValue) {
+  [final from, final to] => (from, to),
+  _ => (null, null),
+};
+
 List<Object?> _list(Object? value) => switch (value) {
   final List<Object?> list => list,
   final Map<Object?, Object?> map => map.values.toList(),
@@ -317,6 +334,9 @@ final class _DateRange extends Filter {
   final String fromParam;
   final String toParam;
 
+  @override
+  List<String> parameters(String declared) => [fromParam, toParam];
+
   // laravel-teorion only runs it when the declared parameter is there too.
   @override
   Future<bool> presentIn(Request request, String param) async =>
@@ -334,8 +354,11 @@ final class _DateRange extends Filter {
     Request request,
   ) async {
     final column = resolveColumn(param);
-    final from = await request.input<Object?>(fromParam);
-    final to = await request.input<Object?>(toParam);
+    var from = await request.input<Object?>(fromParam);
+    var to = await request.input<Object?>(toParam);
+    if (!_filled(from) && !_filled(to)) {
+      (from, to) = _defaultEnds(this);
+    }
     final hasFrom = from != null && '$from'.isNotEmpty;
     final hasTo = to != null && '$to'.isNotEmpty;
     if (hasFrom && hasTo) {
@@ -366,9 +389,18 @@ final class _Range extends Filter {
   _Range(super.column);
 
   @override
+  List<String> parameters(String declared) {
+    final key = readKey(declared);
+    return ['${key}_min', '${key}_max'];
+  }
+
+  Future<Object?> _end(Request request, String param, String end) =>
+      request.input<Object?>('${readKey(param)}_$end');
+
+  @override
   Future<bool> presentIn(Request request, String param) async =>
-      _filled(await request.input<Object?>('${param}_min')) ||
-      _filled(await request.input<Object?>('${param}_max'));
+      _filled(await _end(request, param, 'min')) ||
+      _filled(await _end(request, param, 'max'));
 
   @override
   Future<void> apply(
@@ -378,8 +410,11 @@ final class _Range extends Filter {
     Request request,
   ) async {
     final column = resolveColumn(param);
-    final min = await request.input<Object?>('${param}_min');
-    final max = await request.input<Object?>('${param}_max');
+    var min = await _end(request, param, 'min');
+    var max = await _end(request, param, 'max');
+    if (!_filled(min) && !_filled(max)) {
+      (min, max) = _defaultEnds(this);
+    }
     if (min != null && '$min'.isNotEmpty) {
       query.where(column, '>=', min);
     }

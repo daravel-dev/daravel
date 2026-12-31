@@ -896,6 +896,11 @@ pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
 
+Itu kebalikan dari Laravel, di mana web server melihat `public/` lebih dulu dan
+file selalu menang. Di sini `get('/{slug}', ...)` juga menjawab `/app.js`, di
+mana pun route itu didaftarkan: jauhkan nama seperti itu dari parameternya
+dengan `.where('slug', '[^.]+')`, dan file yang menjawab.
+
 Untuk single page application yang hasil build-nya disajikan dari root,
 `get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path
 tanpa titik, termasuk `/` dan `/users/42/edit`, dan membiarkan `/favicon.ico` serta

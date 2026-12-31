@@ -838,6 +838,11 @@ missing directory aborts the boot. Several `withStatic` calls add directories;
 `asset` uses the first that has the file, and `prefix: '/'` serves from the root
 without hiding your routes.
 
+That is the other way round than under Laravel, where the web server looks into
+`public/` first and a file always wins. Here `get('/{slug}', ...)` answers
+`/app.js` too, wherever it is registered: keep such names out of the parameter,
+with `.where('slug', '[^.]+')`, and the file answers.
+
 For a single page application whose build is served from the root,
 `get('/{any}', page).where('any', '[^.]*')` gives the page for every path without a
 dot, `/` and `/users/42/edit` among them, and leaves `/favicon.ico` and

@@ -1,9 +1,39 @@
 import '../foundation/config.dart';
+import '../foundation/config_validator.dart';
 import '../foundation/env.dart';
 import 'message.dart';
 
 /// Mail configuration, from the keys of Laravel 12's `config/mail.php`.
 final class MailConfig implements ConfigSection {
+  /// Boot check: warns of a `MAIL_SCHEME` or `MAIL_ENCRYPTION` that is none,
+  /// which counts as `smtp`: the mail may go out without TLS. Laravel refuses
+  /// such a scheme when it sends.
+  static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
+    if (!config.hasSection<MailConfig>() ||
+        config.section<MailConfig>().mailer != 'smtp') {
+      return const [];
+    }
+    final scheme = _orNull(env, 'MAIL_SCHEME');
+    final encryption = _orNull(env, 'MAIL_ENCRYPTION');
+    final unknown = switch ((
+      scheme?.toLowerCase(),
+      encryption?.toLowerCase(),
+    )) {
+      (null, null || 'ssl' || 'tls') || ('smtp' || 'smtps', _) => null,
+      (null, _) => 'MAIL_ENCRYPTION=$encryption',
+      _ => 'MAIL_SCHEME=$scheme',
+    };
+    return [
+      if (unknown != null)
+        ConfigIssue(
+          ConfigIssueLevel.warning,
+          '$unknown is not known and counts as smtp. Set MAIL_SCHEME to smtp '
+          '(STARTTLS when the server offers it) or smtps (TLS from the '
+          'start, port 465); MAIL_ENCRYPTION=tls requires STARTTLS.',
+        ),
+    ];
+  }
+
   /// Mail settings; usually from `.env` (`MAIL_*`).
   const MailConfig({
     required this.mailer,

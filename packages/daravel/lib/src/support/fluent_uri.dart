@@ -159,13 +159,14 @@ final class DaravelUri {
       ? listOrMap.asMap()
       : listOrMap as Map<Object?, Object?>;
 
-  /// Removes a key, or a list of them.
+  /// Removes a key, or a list of them; `filter.status` names what is below
+  /// `filter`, as in [withQuery].
   DaravelUri withoutQuery(Object keys) {
-    final names = keys is List ? keys.cast<String>() : [keys as String];
-    return replaceQuery({
-      for (final MapEntry(:key, :value) in query.entries)
-        if (!names.contains(key)) key: value,
-    });
+    final left = _deepCopy(query);
+    for (final key in keys is List ? keys.cast<String>() : [keys as String]) {
+      _remove(left, key);
+    }
+    return replaceQuery(left);
   }
 
   /// A copy whose query is exactly [values].
@@ -210,6 +211,31 @@ Map<String, Object?> _deepCopy(Map<String, Object?> source) => {
   for (final MapEntry(:key, :value) in source.entries)
     key: value is Map<String, Object?> ? _deepCopy(value) : value,
 };
+
+void _remove(Map<String, Object?> target, String key) {
+  final dot = key.indexOf('.');
+  if (dot == -1 || target.containsKey(key)) {
+    target.remove(key);
+    return;
+  }
+  final name = key.substring(0, dot);
+  final below = switch (target[name]) {
+    final Map<String, Object?> map => map,
+    // By its indexes, which the rest of a list keeps in PHP.
+    final List<Object?> list => {
+      for (final (i, item) in list.indexed) '$i': item,
+    },
+    _ => null,
+  };
+  if (below == null) {
+    return;
+  }
+  final before = below.length;
+  _remove(below, key.substring(dot + 1));
+  if (below.length != before) {
+    target[name] = below;
+  }
+}
 
 void _set(Map<String, Object?> target, List<String> path, Object? value) {
   if (path.length == 1) {

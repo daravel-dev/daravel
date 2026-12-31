@@ -473,6 +473,44 @@ void main() {
     });
   });
 
+  test('a scheme or an encryption that is none says so at boot', () async {
+    const known = 'smtp (STARTTLS when the server offers it) or smtps';
+    for (final (env, said) in [
+      ({'MAIL_SCHEME': 'tls'}, 'MAIL_SCHEME=tls'),
+      ({'MAIL_SCHEME': 'ssl', 'MAIL_PORT': '465'}, 'MAIL_SCHEME=ssl'),
+      ({'MAIL_ENCRYPTION': 'starttls'}, 'MAIL_ENCRYPTION=starttls'),
+      ({'MAIL_SCHEME': 'smtps'}, null),
+      ({'MAIL_SCHEME': 'SMTP', 'MAIL_ENCRYPTION': 'tls'}, null),
+      ({'MAIL_SCHEME': 'null', 'MAIL_ENCRYPTION': 'ssl'}, null),
+      ({'MAIL_SCHEME': 'tls', 'MAIL_MAILER': 'log'}, null),
+      (const <String, String>{}, null),
+    ]) {
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'MAIL_MAILER': 'smtp',
+            ...env,
+          })
+          .create();
+      await app.boot();
+      final issues = [
+        for (final check in app.configChecks)
+          for (final issue in check(
+            app.container.make<Env>(),
+            app.container.make<ConfigRepository>(),
+          ))
+            if (issue.message.startsWith('MAIL_')) issue,
+      ];
+      await app.shutdown();
+      expect(issues.length, said == null ? 0 : 1, reason: '$env');
+      for (final issue in issues) {
+        expect(issue.isError, isFalse, reason: 'it does not stop the boot');
+        expect(issue.message, allOf(startsWith(said!), contains(known)));
+      }
+    }
+  });
+
   group('the Mail facade in an application', () {
     late Application app;
 

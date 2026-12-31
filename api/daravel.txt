@@ -9863,6 +9863,9 @@ member MailChannel.send(1) required Notification
 member MailChannel.send(2) required String
 member MailConfig.appName field final String
 member MailConfig.appUrl field final String
+member MailConfig.check static method -> Iterable<ConfigIssue>
+member MailConfig.check(0) required Env
+member MailConfig.check(1) required ConfigRepository
 member MailConfig.from field final MailAddress
 member MailConfig.host field final String
 member MailConfig.implicitTls field final bool

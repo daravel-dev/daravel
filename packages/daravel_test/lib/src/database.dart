@@ -24,8 +24,12 @@ import 'command.dart' as command show dartisan;
 /// ```
 ///
 /// Fakes (`Event.fake()`, `Queue.fake()`) and the [Clock] are restored after
-/// every test. Application transactions inside a test become savepoints and
-/// their after-commit callbacks still fire.
+/// every test. Those of `Mail`, `Notifications`, `Broadcast` and `Storage`
+/// go back to what they were before it: what the test or a `setUp` faked is
+/// taken out, what a `setUpAll` faked for its tests stays, and so with a disk
+/// that is registered with `Storage.manager.extend`. `Http.fake()` is
+/// left as it is. Application transactions inside a test become savepoints
+/// and their after-commit callbacks still fire.
 final class DatabaseTestHarness {
   DatabaseTestHarness._(this._create, {this.seed = false});
 
@@ -76,6 +80,27 @@ final class DatabaseTestHarness {
     });
   }
 
+  // ignore_for_file: invalid_use_of_internal_member (the fakes in place)
+  void Function()? _putBack;
+
+  /// Remembers which fakes and which disks are in place. No mailer is made for
+  /// it: what has not been made yet has no fake.
+  void _setUp() {
+    final container = app.container;
+    final mail = container.resolved<Mailer>()?.faked;
+    final notifications = container.resolved<NotificationManager>()?.faked;
+    final broadcasts = container.resolved<BroadcastManager>()?.faked;
+    final putDisksBack = container.make<StorageManager>().hold();
+    _putBack = () {
+      container.resolved<Mailer>()?.faked = mail;
+      container.resolved<NotificationManager>()?.faked = notifications;
+      container.resolved<BroadcastManager>()?.faked = broadcasts;
+      putDisksBack();
+    };
+  }
+
+  void _tearDown() => _putBack?.call();
+
   Future<void> _tearDownAll() async {
     await _app?.shutdown();
     _app = null;
@@ -118,6 +143,8 @@ DatabaseTestHarness refreshDatabase(
 }) {
   final harness = DatabaseTestHarness._(create, seed: seed);
   t.setUpAll(harness._setUpAll);
+  t.setUp(harness._setUp);
+  t.tearDown(harness._tearDown);
   t.tearDownAll(harness._tearDownAll);
   return harness;
 }

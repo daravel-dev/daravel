@@ -910,6 +910,28 @@ final class StorageManager {
     return _disks[resolved] = factory();
   }
 
+  /// Remembers the disks of now. The function it returns puts back each one
+  /// that has been faked or registered since, and takes out the new ones
+  /// (`refreshDatabase`).
+  @internal
+  void Function() hold() {
+    final factories = {..._factories};
+    final disks = {..._disks};
+    return () {
+      for (final name in {...factories.keys, ..._factories.keys}) {
+        final factory = factories[name];
+        final disk = disks[name];
+        // One that the first use has made since is of the same registration.
+        if (identical(_factories[name], factory) &&
+            (disk == null || identical(_disks[name], disk))) {
+          continue;
+        }
+        factory == null ? _factories.remove(name) : _factories[name] = factory;
+        disk == null ? _disks.remove(name) : _disks[name] = disk;
+      }
+    };
+  }
+
   /// Replaces [name] with an in-memory disk for tests.
   MemoryDisk fake([String? name]) {
     final resolved = name ?? config.defaultDisk;
