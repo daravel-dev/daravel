@@ -81,7 +81,8 @@ Future<void> expectLinear(
 /// slow for a character on one of CI's, all of them, for a minute. Work
 /// [linear], known to be that, goes through its memory in the same way; once
 /// the growth is over [limit], it takes its turns too, and what it grows by
-/// beyond [factor] is the machine's and does not count. Quadratic work is as
+/// beyond [factor] is the machine's and does not count. That is known once
+/// it had three turns. Quadratic work is as
 /// far over the limit there as anywhere.
 Future<Growth> measureGrowth(
   int size,
@@ -131,7 +132,8 @@ Future<Growth> measureGrowth(
   }
 
   double growthOf(_Pair pair) => factor * pair.middle.large / pair.middle.small;
-  double machine() => known == null || known.turns.isEmpty
+  // Not before three turns: one is as good or bad as the moment it had.
+  double machine() => known == null || known.turns.length < 3
       ? 1
       : max(1, growthOf(known) / factor);
   double growth() => growthOf(work) / machine();
