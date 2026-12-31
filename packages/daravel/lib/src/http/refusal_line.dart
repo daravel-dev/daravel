@@ -54,7 +54,9 @@ final class RefusalLine {
   static const int _longestUs = 1500000;
 
   /// How long a turn lasts at most, and how much time can be saved up for one.
-  static const int _turnUs = LoopLine.turnUs;
+  /// It has to be as long as a turn of those that are let in ([LoopLine.size]):
+  /// with a shorter one, fewer could be told than have come meanwhile.
+  TurnSize size = .small;
 
   /// What a refusal costs at least.
   static const int _leastUs = 25;
@@ -114,7 +116,7 @@ final class RefusalLine {
 
   /// The server stops: nobody comes back any more. So whoever comes is told at
   /// once, and those that wait as fast as they can be without the others
-  /// noticing, 5 ms in each turn.
+  /// noticing, for the length of a turn in each.
   void stop() => _isStopping = true;
 
   /// All that wait are told now: the server closes their connections.
@@ -165,7 +167,7 @@ final class RefusalLine {
 
   bool _hasTime(int nowUs) {
     _allowedUs = math.min(
-      _turnUs.toDouble(),
+      size.us.toDouble(),
       _allowedUs + (nowUs - _sinceUs) * _share,
     );
     _sinceUs = nowUs;
@@ -184,7 +186,7 @@ final class RefusalLine {
     tell();
     final toldUs = _clock();
     _allowedUs = math.max(
-      -_turnUs.toDouble(),
+      -size.us.toDouble(),
       _allowedUs - math.max(_leastUs, 3 * (toldUs - nowUs)),
     );
     return toldUs;
@@ -201,7 +203,7 @@ final class RefusalLine {
     _isPlanned = false;
     var now = _clock();
     _look(now);
-    final endUs = now + _turnUs;
+    final endUs = now + size.us;
     try {
       while (_line.isNotEmpty &&
           now < endUs &&

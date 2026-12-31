@@ -8,7 +8,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel/src/http/loop_line.dart';
 import 'package:daravel/src/http/request_framing.dart';
 import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
@@ -142,7 +141,10 @@ void main() {
     void spend(int us) => ServeClock.heldAt = ServeClock.heldAt! + us;
 
     /// Uses up the time there is for them.
-    void useUp() => engine.refusals.add(() => spend(LoopLine.turnUs));
+    void useUp() {
+      final refusals = engine.refusals;
+      refusals.add(() => spend(refusals.size.us));
+    }
 
     /// One of each kind that takes a way of its own through the server: seen
     /// and unseen by `dart:io`, without a body to answer with, and with one to

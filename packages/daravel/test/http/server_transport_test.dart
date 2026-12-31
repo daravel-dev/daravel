@@ -783,6 +783,28 @@ void main() {
       });
     }
 
+    test('as many as 256 are begun in a turn of the event loop, four times as '
+        'many as on dart:io', () async {
+      // Whatever they take here, by this clock it is nothing.
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      final (_, fake) = await serve();
+      final answers = [
+        for (var n = 0; n < 700; n++)
+          fake.send(_FakeExchange('GET', '/turn?n=$n')),
+      ];
+      final begun = <int>[];
+      for (var before = 0; before < 700; before = turns.length) {
+        await Future<void>.delayed(Duration.zero);
+        begun.add(turns.length - before);
+      }
+      // The first eight, with those of the next turn.
+      expect(begun.where((count) => count > 0), [24, 32, 64, 128, 256, 196]);
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], everyElement(200));
+    });
+
     test('HTTP_MAX_IN_FLIGHT: those that wait for something are in flight, '
         'and who came with them is refused', () async {
       // There is time to tell all of them, however slow this machine is.

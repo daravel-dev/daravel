@@ -90,6 +90,19 @@ void main() {
       expect(await worker.turn(), hasLength(10));
     });
 
+    test('begins up to 256 where it is a large one, or as many as are done in '
+        '10 ms', () async {
+      worker = _Worker(size: .large)..come(1000);
+      final turns = [for (var n = 0; n < 6; n++) await worker.turn()];
+      expect(turns.map((turn) => turn.length), [16, 32, 64, 128, 256, 256]);
+      worker = _Worker(size: .large)
+        ..first = _ms
+        ..isDone = true
+        ..come(100);
+      expect(worker.begun, hasLength(10));
+      expect(await worker.turn(), hasLength(10));
+    });
+
     test('begins fewer than the last, if that was too long at all', () async {
       worker
         ..later = 900
@@ -577,6 +590,12 @@ List<int> _range(int from, int to) => [for (var n = from; n < to; n++) n];
 
 /// Begins whoever comes, or has their turn. All times are in microseconds.
 final class _Worker {
+  _Worker({TurnSize? size}) {
+    if (size != null) {
+      line.size = size;
+    }
+  }
+
   late final LoopLine<int> line = LoopLine(
     begin: _begin,
     isFull: () => isFull,

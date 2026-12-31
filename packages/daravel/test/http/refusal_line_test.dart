@@ -58,6 +58,19 @@ void main() {
       expect(worker.told, hasLength(1 + 25));
     });
 
+    test('finds 10 ms where a turn is a large one', () {
+      worker
+        ..line.size = .large
+        ..refuse(1)
+        ..now += 10000 * _ms
+        ..refuse(60);
+      expect(worker.told, hasLength(1 + 50));
+      worker
+        ..now += 10000 * _ms
+        ..turn();
+      expect(worker.told, hasLength(61));
+    });
+
     test('counts for 25 µs at least, whatever is seen here of what it '
         'costs', () {
       worker

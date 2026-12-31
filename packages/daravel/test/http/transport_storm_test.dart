@@ -12,6 +12,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/loop_line.dart';
 import 'package:daravel/src/http/loop_patience.dart';
 import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
@@ -63,7 +64,7 @@ void main() {
         final each = work + (parts + 20) * _Loop._hop;
         // A turn of the event loop. The longest is that of a handful that is
         // begun before it is known what one of them takes, with the next turn.
-        final turn = 5 * _ms + each;
+        final turn = TurnSize.large.us + each;
         final longest = 8 * each + turn;
         expect(storm.requests.map((one) => one.status).toSet(), {200, 503});
         // Nobody is refused before, as nobody is in a burst.
@@ -85,8 +86,8 @@ void main() {
         }
         expect(storm.wait(200, .5, from: _known), lessThan(_limit + 2 * turn));
         final late = _known + since + longest;
-        expect(storm.wait(503, .5, from: late), lessThan(_limit ~/ 4));
-        expect(storm.wait(503, 1, from: late), lessThan(_limit * 3 ~/ 2));
+        expect(storm.wait(503, .5, from: late), lessThan(_limit ~/ 2));
+        expect(storm.wait(503, 1, from: late), lessThan(_limit * 3));
         expect(storm.probes.map((one) => one.status), everyElement(200));
         expect(storm.probeWait(.5), lessThan(turn + each));
         expect(storm.probeWait(1), lessThan(longest));
@@ -271,7 +272,7 @@ void main() {
     printOnFailure('$storm');
     expect({for (final one in storm.requests) one.status}, {200, 503});
     expect(storm.wait(503, .5, from: 2 * _second), lessThan(_limit ~/ 2));
-    expect(storm.wait(503, .99, from: 2 * _second), lessThan(_limit * 3 ~/ 2));
+    expect(storm.wait(503, .99, from: 2 * _second), lessThan(_limit * 3));
     expect(storm.atWork(from: 3 * _second), greaterThan(.6));
   });
 

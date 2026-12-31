@@ -11,6 +11,29 @@ import 'serve_clock.dart';
 @internal
 enum LoopTurn { refused, done, atWork }
 
+/// How much a worker begins in one turn of the event loop, before it sees to
+/// what has come meanwhile: the reply of a database, a timer, others who
+/// connect. That is [most] at the most, and no more after [us] microseconds.
+@internal
+enum TurnSize {
+  /// For `dart:io`. A client that connects takes several turns there, to be
+  /// accepted, read and answered, so it waits for each of them: with turns as
+  /// long as the [large] ones, the slowest of a hundred waited twice as long in
+  /// a storm, and more of them ran into their timeout.
+  small(most: 64, us: 5000),
+
+  /// For a [ServerTransport], which reads from all connections in one turn. It
+  /// has to go round all of them however little is done in between, so where
+  /// thousands of them are busy, the native engine answered up to 13 % less with
+  /// [small] turns.
+  large(most: 256, us: 10000);
+
+  const TurnSize({required this.most, required this.us});
+
+  final int most;
+  final int us;
+}
+
 /// The line for the event loop: of those that come together, more than a
 /// handful, each handful is begun in a turn of its own, in the order they came.
 ///
@@ -25,9 +48,9 @@ enum LoopTurn { refused, done, atWork }
 ///
 /// When the next turn comes, all of the last handful have ended or wait for
 /// something. The time until then says how large the next one may be, so that
-/// a turn lasts for [turnUs] or a little longer: longer once, by those that
-/// were begun by then, when what comes takes more than what came before. They
-/// are not begun one by one: a turn costs something, the processor does the
+/// a turn lasts as long as its [size] says, or a little longer: longer once, by
+/// those that were begun by then, when what comes takes more than what came
+/// before. They are not begun one by one: a turn costs something, the processor does the
 /// same step for many of them faster than all the steps for each, and what they
 /// ask of a database in one turn is sent together.
 @internal
@@ -56,11 +79,8 @@ final class LoopLine<T> {
   /// The first handful: so many are begun before it is known what they take.
   static const int atOnce = 8;
 
-  /// The largest handful.
-  static const int most = 64;
-
-  /// How long a turn should last at most.
-  static const int turnUs = 5000;
+  /// The largest handful, and how long a turn should last at most.
+  TurnSize size = .small;
 
   /// For how long the last turn says what the next ones may begin.
   static const int _knownUs = 1000000;
@@ -160,7 +180,7 @@ final class LoopLine<T> {
       return true;
     }
     final begun = atWork - _before;
-    final isHeld = begun >= _handful || nowUs - _cameUs >= turnUs || _isFull();
+    final isHeld = begun >= _handful || nowUs - _cameUs >= size.us || _isFull();
     _begun = isHeld ? begun : begun + 1;
     _sinceUs = _cameUs;
     if (_begun >= atOnce) {
@@ -206,11 +226,11 @@ final class LoopLine<T> {
     if (_begun <= 0) {
       return;
     }
-    final fit = _begun * turnUs ~/ math.max(1, nowUs - _sinceUs);
+    final fit = _begun * size.us ~/ math.max(1, nowUs - _sinceUs);
     if (fit < _begun) {
       _handful = math.max(1, fit);
     } else if (_begun == _handful && fit >= 2 * _handful) {
-      _handful = math.min(most, 2 * _handful);
+      _handful = math.min(size.most, 2 * _handful);
     }
     _learnedUs = nowUs;
   }
@@ -237,7 +257,7 @@ final class LoopLine<T> {
     final refuses = _isFull();
     try {
       while (_line.isNotEmpty &&
-          now - _sinceUs < turnUs &&
+          now - _sinceUs < size.us &&
           (refuses || _begun < _handful && !_isFull())) {
         final turn = _begin(_line.removeFirst(), now);
         final beganUs = now;

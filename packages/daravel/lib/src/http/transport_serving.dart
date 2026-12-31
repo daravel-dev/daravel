@@ -37,6 +37,7 @@ extension _TransportServing on ServerEngine {
       return true;
     }
     _listener = listener;
+    _line.size = _refused.size = .large;
     _transportName = name;
     _transportClosesWithIsolate = transport.info.closesWithIsolate;
     kernel.defaultTimeout = options.requestTimeout;
