@@ -63,7 +63,7 @@ same() { # name before after
 }
 RAN="select side, n from runs order by id"
 JOBS="select id, queue, payload, attempts, reserved_at, available_at from jobs"
-LARAVELS="$JOBS where payload like '%TablesJob%' order by id"
+LARAVELS="$JOBS where payload like '%CallQueuedHandler%' order by id"
 
 for major in $VERSIONS; do
   image_for "$major" || {
@@ -117,10 +117,10 @@ for major in $VERSIONS; do
   dartisan queue:work --stop-when-empty --queue=default >/dev/null
   check "Daravel runs its own job" '[{"side":"daravel","n":11}]' "$(rows "$RAN")"
   same "Laravel's jobs stay: waiting, delayed, past retry_after" "$before" "$(rows "$LARAVELS")"
-  before=$(rows "$JOBS where payload not like '%TablesJob%'")
+  before=$(rows "$JOBS where payload not like '%CallQueuedHandler%'")
   artisan queue:work --stop-when-empty --queue=default --tries=3 >/dev/null
   check "Laravel runs its own, the abandoned one too" '{"side":"laravel","n":1},{"side":"laravel","n":3}]' "$(rows "$RAN")"
-  same "Daravel's delayed job stays" "$before" "$(rows "$JOBS where payload not like '%TablesJob%'")"
+  same "Daravel's delayed job stays" "$before" "$(rows "$JOBS where payload not like '%CallQueuedHandler%'")"
   sql "delete from jobs"; sql "delete from runs"
 
   echo " failed_jobs"
@@ -238,9 +238,11 @@ for major in $VERSIONS; do
     sql "delete from visits"
     laravel visits "$zone" L "$times" >/dev/null
     daravel visits "$zone" D "$times" >/dev/null
-    stored="select at, day, level from visits where side ="
+    # A DATE of a server keeps the day alone; SQLite keeps the text it gets.
+    stored="select at, date(day) as day, level from visits where side ="
     same "$zone: Daravel stores the dates and enums Laravel stores" "$(rows "$stored 'L' order by id")" "$(rows "$stored 'D' order by id")"
     same "and reads them as Laravel does" "$(laravel visits "$zone" L)" "$(daravel visits "$zone" L)"
+    same "and Laravel reads Daravel's as Daravel does" "$(daravel visits "$zone" D)" "$(laravel visits "$zone" D)"
   done
 
   echo " cursors"
