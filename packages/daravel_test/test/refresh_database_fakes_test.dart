@@ -16,72 +16,107 @@ Application _create() =>
 
 /// What a test fakes is taken out after it; what a `setUpAll` has faked for
 /// the tests of the file stays.
+///
+/// Each group has one test, and looks in its `tearDownAll` at what is there
+/// after it: no order of the tests puts the look before it.
 void main() {
   tearDownAll(() => _dir.deleteSync(recursive: true));
   final db = refreshDatabase(_create);
-  late MemoryDisk shared;
-  late MailFake mail;
 
   Mailer mailer() => App.make<Mailer>();
   bool isFaked(Object? fake) => fake != null;
 
-  db.test('nothing is faked before a test asks for it', () {
-    expect(Storage.disk('local'), isA<LocalDisk>());
-    Mail.fake();
-    Notifications.fake();
-    Broadcast.fake();
-    Storage.fake();
-    expect(Storage.disk('local'), isA<MemoryDisk>());
-  });
-
-  db.test('the fakes of the test before are gone', () {
-    expect(isFaked(mailer().faked), isFalse, reason: 'Mail');
-    expect(isFaked(Notifications.manager.faked), isFalse, reason: 'Notif.');
-    expect(isFaked(Broadcast.manager.faked), isFalse, reason: 'Broadcast');
-    expect(Storage.disk('local'), isA<LocalDisk>());
-  });
-
-  group('faked once for a group', () {
+  /// Declares [body] as the one test of a group, and [after] as what is so
+  /// when it is over. [before] is the `setUpAll` of the group.
+  void testThen(
+    String description, {
+    required void Function() body,
+    required void Function() after,
+    void Function()? before,
+  }) => group(description, () {
     late void Function() putDisksBack;
+    var ran = false;
     setUpAll(
       () => db.app.run(() {
         putDisksBack = Storage.manager.hold();
-        mail = Mail.fake();
-        shared = Storage.fake('public');
+        before?.call();
       }),
     );
-    // The tests outside the group may come after it.
     tearDownAll(
       () => db.app.run(() {
-        Mail.restore();
-        putDisksBack();
+        try {
+          expect(ran, isTrue);
+          after();
+        } finally {
+          Mail.restore();
+          putDisksBack();
+        }
       }),
     );
+    db.test('in the test', () {
+      body();
+      ran = true;
+    });
+  });
 
-    db.test('a test may put its own in their place', () async {
-      expect(Storage.disk('public'), same(shared));
-      expect(mailer().faked, same(mail));
+  testThen(
+    'the fakes of a test are gone after it',
+    body: () {
+      expect(Storage.disk('local'), isA<LocalDisk>());
       Mail.fake();
-      Storage.fake('public');
-      expect(Storage.disk('public'), isNot(same(shared)));
-    });
+      Notifications.fake();
+      Broadcast.fake();
+      Storage.fake();
+      expect(Storage.disk('local'), isA<MemoryDisk>());
+    },
+    after: () {
+      expect(isFaked(mailer().faked), isFalse, reason: 'Mail');
+      expect(isFaked(Notifications.manager.faked), isFalse, reason: 'Notif.');
+      expect(isFaked(Broadcast.manager.faked), isFalse, reason: 'Broadcast');
+      expect(Storage.disk('local'), isA<LocalDisk>());
+    },
+  );
 
-    db.test('those of the group are there again', () {
+  group('faked once for a group:', () {
+    late MemoryDisk shared;
+    late MailFake mail;
+
+    void fakes() {
+      mail = Mail.fake();
+      shared = Storage.fake('public');
+    }
+
+    void areThere() {
       expect(Storage.disk('public'), same(shared));
       expect(mailer().faked, same(mail));
-    });
+    }
 
-    db.test('a test may register disks', () {
-      expect(Storage.disk('public'), same(shared));
-      Storage.manager
-        ..extend('public', () => MemoryDisk('public'))
-        ..extend('extra', () => MemoryDisk('extra'));
-      expect(Storage.disk('public'), isNot(same(shared)));
-    });
+    testThen(
+      'a test may put its own in their place',
+      before: fakes,
+      body: () {
+        areThere();
+        Mail.fake();
+        Storage.fake('public');
+        expect(Storage.disk('public'), isNot(same(shared)));
+      },
+      after: areThere,
+    );
 
-    db.test('and after it they are what they were', () {
-      expect(Storage.disk('public'), same(shared));
-      expect(Storage.manager.diskNames, isNot(contains('extra')));
-    });
+    testThen(
+      'a test may register disks',
+      before: fakes,
+      body: () {
+        areThere();
+        Storage.manager
+          ..extend('public', () => MemoryDisk('public'))
+          ..extend('extra', () => MemoryDisk('extra'));
+        expect(Storage.disk('public'), isNot(same(shared)));
+      },
+      after: () {
+        areThere();
+        expect(Storage.manager.diskNames, isNot(contains('extra')));
+      },
+    );
   });
 }
