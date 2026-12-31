@@ -736,6 +736,13 @@ void main() {
         maxBufferedBytes: null,
       ).listen((chunk) => chunks.add(utf8.decode(chunk)));
       await pumpEventQueue();
+      int beats() => chunks.where((c) => c.contains('keep-alive')).length;
+      // One each 20 ms to a client that reads: it would be fifteen below.
+      for (var i = 1; i <= 3; i++) {
+        pass(const Duration(milliseconds: 20));
+        await pumpEventQueue();
+        expect(beats(), i);
+      }
       client.pause();
       channel.publish([const SseEvent('1', event: 'n')]);
       pass(const Duration(milliseconds: 300));
@@ -743,10 +750,7 @@ void main() {
       chunks.clear();
       client.resume();
       await pumpEventQueue();
-      expect(
-        chunks.where((c) => c.contains('keep-alive')).length,
-        lessThanOrEqualTo(1),
-      );
+      expect(beats(), lessThanOrEqualTo(1));
       expect(chunks, contains('event: n\ndata: 1\n\n'));
       await client.cancel();
     }),
@@ -2141,7 +2145,12 @@ Future<void> _byHand(
         if (duration == Duration.zero) {
           return parent.createTimer(zone, duration, callback);
         }
-        final timer = _HandTimer(Clock.now().add(duration), callback);
+        final timer = _HandTimer(Clock.now().add(duration), (_) => callback());
+        timers.add(timer);
+        return timer;
+      },
+      createPeriodicTimer: (self, parent, zone, period, callback) {
+        final timer = _HandTimer(Clock.now().add(period), callback, period);
         timers.add(timer);
         return timer;
       },
@@ -2150,22 +2159,30 @@ Future<void> _byHand(
 }
 
 final class _HandTimer implements Timer {
-  _HandTimer(this.due, this._callback);
+  _HandTimer(this.due, this._callback, [this._period]);
 
-  final DateTime due;
-  final void Function() _callback;
+  DateTime due;
+  final void Function(Timer timer) _callback;
+
+  /// Of a periodic timer.
+  final Duration? _period;
 
   @override
   bool isActive = true;
 
   @override
-  int get tick => isActive ? 0 : 1;
+  int tick = 0;
 
   @override
   void cancel() => isActive = false;
 
   void ring() {
-    isActive = false;
-    _callback();
+    tick++;
+    if (_period case final period?) {
+      due = due.add(period);
+    } else {
+      isActive = false;
+    }
+    _callback(this);
   }
 }
