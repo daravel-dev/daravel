@@ -2717,8 +2717,7 @@ tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
 di log; reporter Anda (`withExceptions`) tetap menerimanya.
 
 Worker queue dan scheduler ikut berhenti, seperti di Laravel (sejak 1.38.0;
-sebelumnya hanya request), sehingga tidak ada yang mengerjakan tabel yang
-hendak Anda migrasikan:
+sebelumnya hanya request):
 
 - Worker (`queue:work`, yang tertanam di server, dan milik Horizon) tidak
   mengambil job baru. Prosesnya tidak berakhir: ia menunggu, memeriksa lagi
@@ -2733,25 +2732,30 @@ hendak Anda migrasikan:
   `evenInMaintenanceMode()` tetap berjalan. Task yang bertugas mengakhiri
   maintenance itu sendiri (`schedule.command('up')`) memerlukannya.
 
-**Job masih berjalan saat `down` selesai.** Job yang sudah dimulai worker
-berjalan sampai akhir, selama apa pun itu, dan sesaat kemudian worker masih
-bisa memulai job lagi: satu job bila ia sedang memeriksa queue-nya, dan dengan
-store bersama ([Beberapa server](#beberapa-server)) berapa pun jumlahnya selama
-paling lama satu detik, karena hasil pembacaannya disimpan selama itu. Task
-scheduler yang sudah dimulai juga berjalan terus. Jadi, sebelum migrasi yang
-tidak boleh bertemu dengan job, pilih salah satu:
+**`down` tidak menunggu job yang sedang berjalan, dan bukan sebuah lock.** Job
+atau task yang sudah dimulai berjalan sampai akhir. Worker tidak mengambil job
+baru setelah ia membaca bahwa aplikasi sedang down: satu atau dua detik
+kemudian, selama queue dan maintenance store menjawab. Selama store itu tidak
+menjawab ([Beberapa server](#beberapa-server)), yang berlaku adalah keadaan
+terakhir yang diketahui worker, dan worker yang terakhir tahu aplikasi sedang
+up terus mengambil job.
 
-- tunggu satu atau dua detik setelah `down`, lalu tunggu job yang sedang
-  berjalan. `dartisan horizon:list` menunjukkan worker Horizon mana yang
-  sibuk. Untuk `queue:work` tidak ada command yang menunjukkannya; di queue
-  `database`, baris tabel `jobs` yang `reserved_at`-nya terisi adalah job yang
-  sedang dipegang worker; atau
-- hentikan worker setelah `down`. Process manager menunggu `queue:work` ketika
-  Anda menghentikan service-nya, dan `dartisan horizon:terminate --wait`
-  menunggu Horizon; keduanya mematikan job yang berjalan lebih lama dari batas
-  waktunya (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`), jadi atur batas itu
-  di atas job terlama Anda. Worker yang sementara itu dijalankan lagi
-  mendapati aplikasi sedang down, lalu menunggu.
+Pekerjaan yang tidak boleh bertemu dengan job yang sedang berjalan, misalnya
+migrasi yang mengubah tabel yang sedang dipakai, mengharuskan worker
+dihentikan. Daftar worker yang sibuk atau job yang sedang dipegang tidak bisa
+menggantikannya: daftar itu bisa sudah berumur beberapa detik, dan sebuah job
+bisa dimulai sesudahnya.
+
+1. `dartisan down`.
+2. Hentikan worker dan scheduler: service-nya lewat process manager, Horizon
+   juga bisa dengan `dartisan horizon:terminate --wait`, dan yang tertanam
+   bersama servernya. Masing-masing menunggu job yang sedang berjalan sampai
+   batas waktunya (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`,
+   `SHUTDOWN_TIMEOUT`), lalu memutus job yang lebih lama dari itu: atur batas
+   itu di atas job terlama Anda. Worker yang sementara itu dijalankan lagi
+   oleh process manager akan menunggu: ia membaca bahwa aplikasi sedang down,
+   dan menganggapnya down bila tidak bisa membacanya.
+3. Jalankan migrasi, jalankan lagi semuanya, lalu `dartisan up`.
 
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;

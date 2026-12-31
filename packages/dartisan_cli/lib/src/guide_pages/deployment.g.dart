@@ -2515,8 +2515,7 @@ an HTTP date for `retry`) is sent too; any other text is not. Laravel's
 errors; a reporter of yours (`withExceptions`) hears of them.
 
 The queue workers and the scheduler stop as well, as Laravel's do (since
-1.38.0; before, only requests did), so nothing works on the tables that you
-take the application down to migrate:
+1.38.0; before, only requests did):
 
 - A worker (`queue:work`, the embedded one, Horizon's) takes no new job. It
   does not end: it waits, looks again every `--sleep` and goes on after `up`.
@@ -2530,23 +2529,26 @@ take the application down to migrate:
   `evenInMaintenanceMode()` runs. One that is to end the maintenance itself
   (`schedule.command('up')`) needs it.
 
-**Jobs still run when `down` returns.** What a worker has begun goes on to its
-end, however long that takes, and for a moment it may begin more: one job when
-it was just asking its queues, and with a shared store
-([Several servers](#several-servers)) any number for up to a second, since it
-keeps what it read for that long. A task of the scheduler that has begun goes
-on as well. So before a migration that a job must not meet, either
+**`down` does not wait for running jobs, and it is no lock.** A job or a task
+that has begun goes on to its end. Workers take no new ones once they have
+read that the application is down: a second or two later, as long as the
+queue and the maintenance store answer. While that store does not
+([Several servers](#several-servers)), what a worker knew last holds, and one
+that knew the application as up goes on taking jobs.
 
-- wait a second or two after `down`, and then for the jobs that run.
-  `dartisan horizon:list` shows which workers of Horizon are busy. No command
-  shows it for `queue:work`; on the `database` queue the rows of `jobs` with
-  a `reserved_at` are the jobs that workers have; or
-- stop the workers after `down`. A process manager waits for `queue:work`
-  when you stop its service, and `dartisan horizon:terminate --wait` for
-  Horizon; both kill what runs longer than their time limit
-  (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`), so set that above your
-  longest job. One that is started again meanwhile finds the application down
-  and waits.
+What must not meet a running job, a migration that changes a table in use,
+say, needs the workers stopped. No list of busy workers or reserved jobs
+replaces that: it may be some seconds old, and a job may begin after it.
+
+1. `dartisan down`.
+2. Stop the workers and the scheduler: their services with the process
+   manager, Horizon also with `dartisan horizon:terminate --wait`, embedded
+   ones with their server. Each waits for its running jobs, up to a time
+   limit (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`, `SHUTDOWN_TIMEOUT`),
+   and cuts off what takes longer: set it above your longest job. One that
+   the process manager starts again meanwhile waits: it reads that the
+   application is down, and takes it for down when it cannot read that.
+3. Migrate, start them again, and `dartisan up`.
 
 `down` and `up` boot the application, in the project's root even when run
 from a directory under it, to find where maintenance mode is kept; if a
