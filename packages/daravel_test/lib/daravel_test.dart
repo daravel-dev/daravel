@@ -389,19 +389,20 @@ final class TestClient {
         request.attributes[ExceptionHandler.rethrowAttribute] = true;
       }
       final capture = _Capture();
+      var bodyBytes = const <int>[];
       final handled = await app.handle(
         request,
         prepare: () => capture.prepare(request, user, guard, sessionData),
+        // As the server does: the body first, then `terminate()` and the
+        // deferred callbacks, also after a body that failed.
+        answered: (response) async {
+          try {
+            bodyBytes = await response.bodyBytes();
+          } finally {
+            await app.kernel.terminate(request, response);
+          }
+        },
       );
-      final bodyBytes = await handled.bodyBytes();
-      if (handled.body is StreamBody) {
-        // The scope of a streamed response ends once its body has been
-        // read, and the guards are read where it is disposed.
-        await capture.done.future.timeout(
-          const Duration(seconds: 10),
-          onTimeout: () {},
-        );
-      }
       response = capture.response(
         status: handled.status,
         headers: handled.headers,

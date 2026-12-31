@@ -2933,7 +2933,12 @@ final class Application {
   /// Handles one request inside a fresh request scope (used by the server
   /// engine and the test client).
   /// [prepare] runs inside the request scope before the kernel (the test
-  /// client uses it for `actingAs`).
+  /// client uses it for `actingAs`), and [answered] with the response once
+  /// the kernel has given it, before the scope ends: the test client reads
+  /// the body there and then runs what the server engine runs after a
+  /// response (`kernel.terminate`), which this method leaves to its caller.
+  /// The body of a response given to [answered] is its to read, and the
+  /// scope has ended when the call returns.
   ///
   /// A response with a streamed body keeps the request's scope, and what
   /// the scope holds (its uploaded files, whatever its `onDispose`
@@ -2945,6 +2950,7 @@ final class Application {
   Future<Response> handle(
     Request request, {
     FutureOr<void> Function()? prepare,
+    FutureOr<void> Function(Response response)? answered,
   }) async {
     // Not awaited again by every request: a boot happens once.
     if (!_booted) {
@@ -2956,6 +2962,10 @@ final class Application {
       scope.onDispose(request.releaseRefusedBody);
       await prepare?.call();
       final response = await kernel.handle(request);
+      if (answered != null) {
+        await answered(response);
+        return response;
+      }
       if (response.body case StreamBody(:final stream, :final contentLength)) {
         // The server engine writes a streamed body inside the request's
         // scope; so does this path: the scope ends once the body is read
