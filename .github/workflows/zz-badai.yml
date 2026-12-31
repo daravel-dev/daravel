@@ -1,0 +1,22 @@
+# Temporary: storms on a machine that does nothing else.
+name: Storms (temporary)
+on:
+  push:
+    branches: [zz-badai-138f]
+permissions:
+  contents: read
+jobs:
+  storm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        us: [1000, 5000]
+        factors: ["2", "5 10"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci2.sh io ${{ matrix.us }} 2 "${{ matrix.factors }}"

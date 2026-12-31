@@ -1350,7 +1350,11 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// How long what was read last had lain in the system, in microseconds: until
   /// the connection was accepted, or behind others in the event loop. `null`
   /// where the system does not say. A system call, once for what was read.
+  static final bool _zzAsks = Platform.environment["ZZ_KERNEL"] != "off";
   int? get waitedUs {
+    if (!_zzAsks) {
+      return null;
+    }
     if (!_isAskedWait) {
       _isAskedWait = true;
       _waitedUs = _sinceBytesUs;

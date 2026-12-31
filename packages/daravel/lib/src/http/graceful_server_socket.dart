@@ -286,6 +286,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// ([RequestFramingSocket.waitedUs]): it is refused for that when its turn
   /// comes, and need not be handed on before.
   bool knowsWaits = false;
+  static final String? _zzWay = Platform.environment["ZZ_PORSI"];
 
   int _acceptedBefore = 0;
   final Stopwatch _turnTime = Stopwatch();
@@ -389,7 +390,7 @@ final class GracefulServerSocket extends StreamView<Socket>
       }
       return;
     }
-    if (_isHurried) {
+    if (_isHurried || _zzWay == "none") {
       _connections.add(connection);
       return;
     }
@@ -402,7 +403,7 @@ final class GracefulServerSocket extends StreamView<Socket>
       return;
     }
     _waiting.add(connection);
-    if (_waiting.length > mostWaiting && !knowsWaits) {
+    if (_waiting.length > mostWaiting && !knowsWaits && _zzWay != "keep") {
       _handOnAll();
     }
   }
