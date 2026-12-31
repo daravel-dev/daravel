@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/lock_time.dart';
+
 /// `RouteEntry.idempotent()`: what an application sees when a request with
 /// an `Idempotency-Key` comes again.
 
@@ -742,21 +744,28 @@ void main() {
       await const CreateCacheTable().up(
         SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
       );
+      addTearDown(Clock.restore);
       for (final at in [0, 500, 950]) {
-        final now = DateTime.now().millisecond;
-        await Future<void>.delayed(Duration(milliseconds: (at - now) % 1000));
+        final second = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        Clock.travelTo(DateTime.fromMillisecondsSinceEpoch(second * 1000 + at));
         runs = 0;
         gate = Completer();
         final first = send('/orders', key: 'from-$at');
         await pumpEventQueue();
-        for (final watch = Stopwatch()..start(); watch.elapsed.inSeconds < 3;) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          final repeat = await send('/orders', key: 'from-$at').timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => fail('from $at, ${watch.elapsed}: it runs twice'),
-          );
-          expect(repeat.status, 409);
-        }
+        await lockTime(
+          const Duration(seconds: 3),
+          each: (passed) async {
+            Response? repeat;
+            unawaited(
+              send('/orders', key: 'from-$at').then((it) => repeat = it),
+            );
+            while (repeat == null && runs < 2) {
+              await Future<void>.delayed(Duration.zero);
+            }
+            expect(runs, 1, reason: 'from $at, $passed: it runs twice');
+            expect(repeat!.status, 409);
+          },
+        );
         gate!.complete();
         expect((await first).status, 201);
         expect(runs, 1);
@@ -797,10 +806,12 @@ void main() {
       await const CreateCacheTable().up(
         SchemaBuilder(await app.container.make<DatabaseManager>().executor()),
       );
+      addTearDown(Clock.restore);
+      Clock.freeze();
       final late_ = gate = Completer();
       expect((await send('/orders')).status, 503);
       // Longer than the lock lasts by itself.
-      await Future<void>.delayed(const Duration(milliseconds: 3200));
+      await lockTime(const Duration(milliseconds: 3200));
       expect((await send('/orders')).status, 409);
       late_.complete();
       await pumpEventQueue();

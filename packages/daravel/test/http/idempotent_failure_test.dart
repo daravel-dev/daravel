@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/lock_time.dart';
+
 /// `RouteEntry.idempotent()` when the first request fails: one key runs the
 /// handler at most once, since a handler that fails may have written before
 /// it did. Only what failed before the handler gives the key back.
@@ -289,11 +291,13 @@ void main() {
           })
           .idempotent(store: 'database', lockFor: const Duration(seconds: 2)),
     );
+    addTearDown(Clock.restore);
+    Clock.freeze();
     expect((await send('/orders')).status, 201);
     Future<void> back() =>
         app.run(() => DB.statement('alter table cache_gone rename to cache'));
     // Longer than the lock lasts by itself: its table works.
-    await Future<void>.delayed(const Duration(milliseconds: 3000));
+    await lockTime(const Duration(seconds: 3));
     expect((await send('/orders')).status, 503, reason: 'cannot be read');
     await back();
     final soon = await send('/orders');
