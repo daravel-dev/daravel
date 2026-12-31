@@ -459,16 +459,30 @@ abstract base class Model extends _ModelHooks {
   late Map<String, Object?> _original = Map<String, Object?>.of(
     modelDefinition.attributes,
   );
-  bool _attributesShared = false;
+  bool get _attributesShared => _flags & _hasSharedAttributes != 0;
+  set _attributesShared(bool isSo) => _flag(_hasSharedAttributes, isSo);
   // The same for [relations]: [_writableRelations] copies a shared map.
   // Most models have none: these share an empty one, which nobody changes.
   RelationMap _relations = _noRelations;
-  bool _relationsShared = true;
+  bool get _relationsShared => _flags & _hasSharedRelations != 0;
+  set _relationsShared(bool isSo) => _flag(_hasSharedRelations, isSo);
   static final RelationMap _noRelations = RelationMap();
 
   // Whether the model holds a row that was read, rather than one the
   // application made and set [exists] on.
-  bool _wasRead = false;
+  bool get _wasRead => _flags & _isRow != 0;
+  set _wasRead(bool isSo) => _flag(_isRow, isSo);
+
+  // The three above in one field, as a page holds many models. A bit each.
+  int _flags = _hasSharedRelations;
+  static const int _hasSharedAttributes = 1,
+      _hasSharedRelations = 2,
+      _isRow = 4;
+
+  @pragma('vm:prefer-inline')
+  void _flag(int bit, bool isSo) =>
+      _flags = isSo ? _flags | bit : _flags & ~bit;
+
   Map<String, Object?> get _row => _written ?? _original;
 
   // Null until the first write: a page of rows is read far more often than
@@ -509,9 +523,20 @@ abstract base class Model extends _ModelHooks {
       isSo ? _forWrites.isRestoring = true : _writes?.isRestoring = false;
 
   // Made when an instance is given names of its own: most never are.
-  Set<String>? _hiddenExtra;
-  Set<String>? _visibleExtra;
-  Set<String>? _appendsExtra;
+  _OwnNames? _names;
+
+  Set<String>? get _hiddenExtra => _names?.hidden;
+  set _hiddenExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).hidden = names;
+
+  Set<String>? get _visibleExtra => _names?.visible;
+  set _visibleExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).visible = names;
+
+  Set<String>? get _appendsExtra => _names?.appends;
+  set _appendsExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).appends = names;
+
   _ManagerRef? _managerRef;
 
   // Where a response being written has the model already ([_JsonPlans]).
@@ -1143,7 +1168,8 @@ abstract base class Model extends _ModelHooks {
         '${digits.substring(exponent + 1)}';
   }
 
-  Map<String, Object?> _changes = const {};
+  Map<String, Object?> get _changes => _writes?.changes ?? const {};
+  set _changes(Map<String, Object?> changes) => _forWrites.changes = changes;
 
   /// Whether the last update by `save()`, `increment()` or `decrement()`
   /// changed [key] (any attribute without it); see [getChanges].
@@ -3247,6 +3273,13 @@ class RecordNotFound implements Exception {
 /// Convenience alias used by generated code.
 typedef Models<T extends Model> = ModelCollection<T>;
 
+/// The names a [Model] was given beyond those of its definition.
+final class _OwnNames {
+  Set<String>? hidden;
+  Set<String>? visible;
+  Set<String>? appends;
+}
+
 /// What a [Model] keeps for its writes alone, made by the first of them.
 final class _Writes {
   /// What the row holds, from the moment a save or increment wrote it until
@@ -3278,6 +3311,9 @@ final class _Writes {
 
   /// The insert that is on its way.
   _PendingInsert? inserting;
+
+  /// What the last save changed ([Model.getChanges]).
+  Map<String, Object?> changes = const {};
 
   /// Whether a [Model.forceDelete] is at its delete.
   bool isForceDeleting = false;
