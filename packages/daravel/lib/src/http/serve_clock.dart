@@ -42,3 +42,16 @@ abstract final class ServeClock {
     return heldAt ?? _micros() - start;
   }
 }
+
+/// How long it is since [start], by [ServeClock].
+@internal
+final class ServeWatch {
+  int? _since;
+
+  void start() => _since ??= ServeClock.read();
+
+  Duration get elapsed => switch (_since) {
+    final since? => Duration(microseconds: ServeClock.read() - since),
+    null => Duration.zero,
+  };
+}

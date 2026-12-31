@@ -1,0 +1,66 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/http/loop_line.dart
+  000000000000 LoopLine.holds: Serving.Come
+  000000000000 LoopLine.arrives: Serving.Come
+  000000000000 LoopLine.add: Serving.Wait
+  000000000000 LoopLine._plan: Serving.Wait Serving.Turn
+  000000000000 LoopLine._take: Serving.Turn
+packages/daravel/lib/src/http/refusal_line.dart
+  000000000000 RefusalLine.add: Serving.Refuse
+  000000000000 RefusalLine.stop: Serving.Stop
+  000000000000 RefusalLine.tellAll: Serving.Closed
+  000000000000 RefusalLine._tell: Serving.Refuse Serving.Tell
+  000000000000 RefusalLine._plan: Serving.Refuse Serving.Tell
+  000000000000 RefusalLine._take: Serving.Tell
+packages/daravel/lib/src/http/handler_gate.dart
+  000000000000 HandlerGate.limit: Serving.Limit
+  000000000000 HandlerGate._hasTurn: Serving.HasTurn
+  000000000000 HandlerGate.isAtMost: Serving.AtMost
+  000000000000 HandlerGate._letIn: Serving.NextIn
+  000000000000 HandlerGate._leaveLine: Serving.NextIn Serving.SendAway
+  000000000000 HandlerGate.sendAway: Serving.SendAway
+  000000000000 HandlerGate.sendAllAway: Serving.Ended
+  000000000000 HandlerGate.enter: Serving.LetIn
+  000000000000 HandlerGate.stepAside: Serving.Aside
+  000000000000 HandlerGate.leave: Serving.Leave
+packages/daravel/lib/src/http/graceful_server_socket.dart
+  000000000000 GracefulServerSocket.isLate: Serving.Late
+  000000000000 GracefulServerSocket.refuseRest: Serving.Counted
+  000000000000 GracefulServerSocket._stopAccepting: Serving.Closes Serving.Late
+packages/daravel/lib/src/http/server_engine.dart
+  000000000000 ServerEngine._isLate: Serving.Late
+  000000000000 ServerEngine._isTimeOver: Serving.TimeOver
+  000000000000 ServerEngine._isOver: Serving.Over
+  000000000000 ServerEngine._isFull: Serving.Full
+  000000000000 ServerEngine._overloadedAt: Serving.Come Serving.Turn
+  000000000000 ServerEngine._mustShed: Serving.Come Serving.Turn
+  000000000000 ServerEngine._endOverdue: Serving.Overdue
+  000000000000 ServerEngine._cutOff: Serving.Cut
+  000000000000 ServerEngine._shedRequest: Serving.Refuse
+  000000000000 ServerEngine._tellShed: Serving.Tell Serving.Told
+  000000000000 ServerEngine._notLetIn: Serving.Woken
+  000000000000 ServerEngine._countShed: Serving.Counted
+  000000000000 ServerEngine.stop: Serving.Stop Serving.Force
+  000000000000 ServerEngine._drain: Serving.Stop Serving.Closes Serving.Closed Serving.Waits Serving.Cut Serving.Ended
+  000000000000 ServerEngine._handle: Serving.Come
+  000000000000 ServerEngine._isBehindLoop: Serving.Come
+  000000000000 ServerEngine._letIn: Serving.LetIn Serving.Woken Serving.Answers Serving.Written Serving.Released
+packages/daravel/lib/src/http/transport_serving.dart
+  000000000000 _TransportServing._stopTransport: Serving.Closes Serving.Closed Serving.Fails Serving.Waits Serving.Cut
+  000000000000 _TransportServing._begin: Serving.Turn
+  000000000000 _TransportServing._handleExchange: Serving.Come
+  000000000000 _TransportServing._mustRefuse: Serving.Come Serving.Turn
+  000000000000 _TransportServing._admit: Serving.LetIn
+  000000000000 _TransportServing._refuseExchange: Serving.Refuse
+  000000000000 _TransportServing._released: Serving.Released
+  000000000000 _TransportServing._lookIdle: Serving.LookIdle
+  000000000000 _TransportServing._answerEarly: Serving.Told
+  000000000000 _Serving.run: Serving.Woken
+  000000000000 _Serving._afterWait: Serving.Woken
+  000000000000 _Serving._leave: Serving.Answers
+  000000000000 _Serving._send: Serving.Written
+  000000000000 _Serving._sentLater: Serving.Written
+  000000000000 _Serving._finish: Serving.Released
+  000000000000 _Serving.release: Serving.Released

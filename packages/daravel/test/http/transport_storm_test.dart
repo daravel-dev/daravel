@@ -2,8 +2,8 @@
 /// one turn of the event loop, as the native engine does: more requests come
 /// than the worker can answer, whatever it does.
 ///
-/// The event loop and its clock are the test's ([_Loop]): only the work of the
-/// handlers takes time. So a storm has the same course on every machine.
+/// The event loop and its clock are the test's ([SimulatedLoop]): only the work
+/// of the handlers takes time. So a storm has the same course on every machine.
 library;
 
 import 'dart:async';
@@ -16,6 +16,8 @@ import 'package:daravel/src/http/loop_line.dart';
 import 'package:daravel/src/http/loop_patience.dart';
 import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
+
+import 'support/simulated_loop.dart';
 
 const int _ms = 1000;
 const int _second = 1000 * _ms;
@@ -61,7 +63,7 @@ void main() {
           length: 6 * _second,
         );
         printOnFailure('$storm');
-        final each = work + (parts + 20) * _Loop._hop;
+        final each = work + (parts + 20) * SimulatedLoop.hop;
         // A turn of the event loop. The longest is that of a handful that is
         // begun before it is known what one of them takes, with the next turn.
         final turn = TurnSize.large.us + each;
@@ -288,102 +290,6 @@ void main() {
   });
 }
 
-/// An event loop whose time stands still but for the work done on it, and
-/// [_hop] for each step after an `await`.
-///
-/// As in an isolate, one event runs at a time, all microtasks right after it,
-/// and what came due meanwhile follows in the order it did.
-final class _Loop {
-  /// The time now: [ServeClock] is held at it, and a handler's work moves it.
-  int get now => ServeClock.heldAt!;
-
-  final SplayTreeSet<_Event> _events = SplayTreeSet();
-  int _posted = 0;
-
-  _Event at(int due, void Function() run) {
-    final event = _Event(due, _posted++, run);
-    _events.add(event);
-    return event;
-  }
-
-  static const int _hop = 2;
-
-  /// Timers that are events of this loop.
-  late final ZoneSpecification zone = ZoneSpecification(
-    createTimer: (_, _, _, duration, run) =>
-        _LoopTimer(this, duration, (_) => run(), isPeriodic: false),
-    createPeriodicTimer: (_, _, _, duration, run) =>
-        _LoopTimer(this, duration, run, isPeriodic: true),
-    runUnary: <R, T>(_, parent, zone, run, value) {
-      ServeClock.heldAt = now + _hop;
-      return parent.runUnary(zone, run, value);
-    },
-  );
-
-  /// Runs what is due by [until], and what comes due by then.
-  Future<void> run(int until) async {
-    while (_events.isNotEmpty && _events.first.due <= until) {
-      final event = _events.first;
-      _events.remove(event);
-      ServeClock.heldAt = max(now, event.due);
-      event.run();
-      // A turn of the real event loop: every microtask has run after it.
-      await Zone.root.run(() => Future<void>.delayed(Duration.zero));
-    }
-  }
-}
-
-final class _Event implements Comparable<_Event> {
-  _Event(this.due, this._number, this.run);
-
-  final int due;
-  final int _number;
-  final void Function() run;
-
-  @override
-  int compareTo(_Event other) =>
-      due == other.due ? _number - other._number : due - other.due;
-}
-
-final class _LoopTimer implements Timer {
-  _LoopTimer(
-    this._loop,
-    Duration duration,
-    this._run, {
-    required bool isPeriodic,
-  }) : _everyUs = isPeriodic ? max(1, duration.inMicroseconds) : null {
-    _post(_loop.now + max(0, duration.inMicroseconds));
-  }
-
-  final _Loop _loop;
-  final void Function(Timer timer) _run;
-  final int? _everyUs;
-  _Event? _event;
-
-  void _post(int due) => _event = _loop.at(due, () {
-    _event = null;
-    tick++;
-    if (_everyUs case final every?) {
-      _post(max(due + every, _loop.now));
-    }
-    _run(this);
-  });
-
-  @override
-  int tick = 0;
-
-  @override
-  bool get isActive => _event != null;
-
-  @override
-  void cancel() {
-    if (_event case final event?) {
-      _loop._events.remove(event);
-      _event = null;
-    }
-  }
-}
-
 /// What came of a storm.
 final class _Storm {
   _Storm._(this.work, this.length);
@@ -424,7 +330,7 @@ final class _Storm {
     ServeClock.heldAt = 0;
     addTearDown(() => ServeClock.heldAt = null);
     final storm = _Storm._(work, length);
-    final loop = _Loop();
+    final loop = SimulatedLoop();
     final transport = _BatchTransport();
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withHttpEngine('batches', (_) => transport)
@@ -630,7 +536,7 @@ final class _Exchange implements ServerTransportExchange {
     : target = Uri.parse(target);
 
   final int due;
-  final _Loop _loop;
+  final SimulatedLoop _loop;
 
   /// When it was handed over, and when the server has begun it: it looks for
   /// the body then.

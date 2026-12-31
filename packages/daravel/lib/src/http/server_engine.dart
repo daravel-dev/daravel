@@ -1213,22 +1213,32 @@ final class ServerEngine {
   final Completer<void> _force = Completer<void>();
 
   /// Runs from the moment a stop begins, for [ServeOptions.shutdownTimeout].
-  final Stopwatch _sinceStop = Stopwatch();
+  final ServeWatch _sinceStop = ServeWatch();
 
-  /// In the stop of a [ServerTransport], from the moment on at which it accepts
-  /// nobody else: when those that have been read, and have yet to begin, are
-  /// refused, on the clock [_sinceStop]. At once when one of them had to be,
-  /// for what it has waited ([_countShed]).
+  /// In a stop, from its grace on: when those that have been read, and have yet
+  /// to begin, are refused, on the clock [_sinceStop] ([_refuseAfter]). At once
+  /// with a [ServerTransport] that accepts nobody else, when one of them had to
+  /// be, for what it has waited ([_countShed]). `dart:io` has
+  /// [GracefulServerSocket.isLate] for that, and this for those of a stop in
+  /// which nobody waited when the last call ended: they have come on connections
+  /// that were there.
   Duration? _lateAt;
 
   /// Whether a stop has more to answer than it has time for: they are refused
   /// ([GracefulServerSocket.isLate], [_lateAt]).
   bool get _isLate {
-    if (_socket case final socket?) {
-      return socket.isLate;
-    }
     final lateAt = _lateAt;
-    return lateAt != null && _sinceStop.elapsed >= lateAt;
+    return (_socket?.isLate ?? false) ||
+        lateAt != null && _sinceStop.elapsed >= lateAt;
+  }
+
+  /// The [grace] of a stop begins, and it refuses who is left once half of the
+  /// time has gone by that there is after it. Worked out before: when the grace
+  /// has gone by, an event loop that is late may come back long after that, and
+  /// has then the less time to refuse them.
+  void _refuseAfter(Duration grace) {
+    final ends = _sinceStop.elapsed + grace;
+    _lateAt = ends + (options.shutdownTimeout - ends) ~/ 2;
   }
 
   /// Whether the time of the stop is over. Asked wherever a request is let in,
@@ -1253,6 +1263,11 @@ final class ServerEngine {
   /// What the drain waits on during its grace: completed when the grace is
   /// over, or by a forced stop.
   Completer<void>? _grace;
+
+  /// Whether a stop accepts nobody else and waits for those that are there
+  /// ([ServeOptions.drainDelay], which comes before, is no part of the grace).
+  @visibleForTesting
+  bool get isInGrace => _grace != null && _lateAt != null;
 
   /// The zones of the requests in flight: a stop asked from one of them,
   /// or from a scope opened within it, comes from a request this server is
@@ -2410,7 +2425,7 @@ final class ServerEngine {
     }
     if (!isAtDoor && (most == null || _inFlight < most)) {
       _socket?.refuseRest();
-      if (_lateAt != null) {
+      if (_listener != null && _closed.isCompleted) {
         _lateAt = Duration.zero;
       }
     }
@@ -3109,6 +3124,7 @@ final class ServerEngine {
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
+          _refuseAfter(grace);
           var isAllRead = false;
           if (grace > Duration.zero && !_forced) {
             final waited = _grace = Completer<void>();
@@ -3245,7 +3261,7 @@ final class ServerEngine {
   /// stop was forced. Nor when a handler held up the last turn, for what came
   /// meanwhile lies behind the timer: a few more turns are for that, and no
   /// more, as handlers may go on like this.
-  Future<bool> _untilAllAreRead(Stopwatch drainWatch) async {
+  Future<bool> _untilAllAreRead(ServeWatch drainWatch) async {
     bool isOver() => _forced || drainWatch.elapsed >= options.shutdownTimeout;
     var quiet = 0;
     while (!isOver() && quiet < 16) {

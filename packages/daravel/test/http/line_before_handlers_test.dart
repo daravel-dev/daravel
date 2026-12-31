@@ -363,6 +363,31 @@ void main() {
     expect(answers, hasLength(400));
     expect({for (final answer in answers) answer.status}, {200, 503});
   });
+
+  test('nor any of those who come only once it has begun', () async {
+    await serve(
+      drainGrace: const Duration(seconds: 1),
+      shutdownTimeout: const Duration(seconds: 3),
+    );
+    late final Future<void> stopped;
+    // Eight seconds of work. Nobody waits when the stop accepts nobody else, so
+    // it judges each for itself: those that wait then are of the test before.
+    final answers = await _burstAfter(engine.port!, 400, '/work/20', () async {
+      await _until(
+        () => engine.openConnections == 400,
+        orElse: () => '${engine.openConnections} of 400 connections are open',
+      );
+      stopped = engine.stop();
+      await _until(
+        () => engine.isInGrace,
+        orElse: () => 'the grace of the stop has not begun',
+      );
+      expect(begun, isEmpty);
+    });
+    await stopped;
+    expect(answers, hasLength(400));
+    expect({for (final answer in answers) answer.status}, {200, 503});
+  });
 }
 
 const String _handshake =
@@ -373,11 +398,52 @@ const String _handshake =
 /// one. The times are in milliseconds.
 typedef _Answer = ({String path, int status, int sentAt, int at});
 
+/// Waits until [isSo], for ten seconds at most.
+Future<void> _until(
+  bool Function() isSo, {
+  required String Function() orElse,
+}) async {
+  final watch = Stopwatch()..start();
+  while (!isSo()) {
+    if (watch.elapsed > const Duration(seconds: 10)) {
+      fail(orElse());
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+/// A [_burst] that has its connections, and sends nothing until [before] is
+/// done. Fails with the first of the two that does.
+Future<List<_Answer>> _burstAfter(
+  int port,
+  int count,
+  String path,
+  Future<void> Function() before,
+) async {
+  final connected = ReceivePort();
+  final answers = _burst(port, count, path, connected: connected.sendPort);
+  final failed = Completer<List<_Answer>>();
+  connected.listen((go) async {
+    try {
+      await before();
+      (go as SendPort).send(null);
+    } on Object catch (error, stackTrace) {
+      failed.completeError(error, stackTrace);
+    }
+  });
+  try {
+    return await Future.any([answers, failed.future]);
+  } finally {
+    connected.close();
+  }
+}
+
 /// Asks [count] times for [path] in one go, on a connection of its own each
 /// that the server has accepted before, and for each of [then] when all of
 /// those are sent and [after] of them answered, one [every] so often, however
-/// late the timers of this machine are. From another isolate, for this one is
-/// busy.
+/// late the timers of this machine are. It tells [connected] when it has its
+/// connections, and goes on once that has answered. From another isolate, for
+/// this one is busy.
 Future<List<_Answer>> _burst(
   int port,
   int count,
@@ -385,12 +451,19 @@ Future<List<_Answer>> _burst(
   List<String> then = const [],
   int after = 0,
   Duration every = Duration.zero,
+  SendPort? connected,
 }) => Isolate.run(() async {
   final paths = [for (var n = 0; n < count; n++) path, ...then];
   final sockets = await Future.wait([
     for (final _ in paths) Socket.connect('127.0.0.1', port),
   ]);
-  await Future<void>.delayed(const Duration(milliseconds: 500));
+  if (connected != null) {
+    final go = ReceivePort();
+    connected.send(go.sendPort);
+    await go.first;
+  } else {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
   final answers = <_Answer>[];
   final all = <Future<void>>[];
   final clock = Stopwatch()..start();

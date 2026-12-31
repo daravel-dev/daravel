@@ -1374,7 +1374,11 @@ server menguras koneksinya dengan urutan berikut:
    masih dalam perjalanan tetap dipertahankan dan dijawab, paling lama
    `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi `SHUTDOWN_TIMEOUT`).
    Request yang sudah tiba saat itu tetap dibaca dan dijawab, juga di mesin
-   yang sedang terlambat karena beban.
+   yang sedang terlambat karena beban. Bila jumlahnya melebihi waktu yang ada,
+   request yang masih menunggu event loop saat separuh waktu setelah
+   `drainGrace` sudah lewat juga mendapat `503`. Request yang sudah menunggu
+   handler ([`HTTP_MAX_CONCURRENCY`](#konkurensi-handler)) tidak ditolak karena
+   itu: ia masih bisa dimulai sampai `SHUTDOWN_TIMEOUT` habis.
 3. Selama drain, setiap respons membawa `Connection: close`, sehingga
    klien keep-alive membuka koneksi berikutnya di tempat lain, bukan
    mengirimnya lewat koneksi yang akan ditutup.

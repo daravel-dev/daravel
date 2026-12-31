@@ -1259,7 +1259,11 @@ drains in this order:
    just before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,
-   also on a machine that is late with it.
+   also on a machine that is late with it. If that is more than the server has
+   time for, whoever still waits for the event loop when half of the time after
+   `drainGrace` has gone by gets a `503` as well. One that waits for a handler
+   already ([`HTTP_MAX_CONCURRENCY`](#handler-concurrency)) is not refused for
+   that: it can still be started until `SHUTDOWN_TIMEOUT` is over.
 3. Every response during the drain carries `Connection: close`, so a
    keep-alive client opens its next connection elsewhere instead of
    sending it on one about to close.

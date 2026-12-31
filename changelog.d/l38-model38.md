@@ -1,0 +1,3 @@
+### Fixed
+
+- A stop on `dart:io` no longer cuts off requests that came on open connections after it had begun, when there were more of them than it had time for: they were served until `SHUTDOWN_TIMEOUT` was over, and the others saw their connection close without an answer. Once half of the time that is left after `ServeOptions.drainGrace` has gone by, those that still wait for the event loop get their `503` with `Retry-After`, as those get that had waited when the stop began, and as on the native engine. It takes a burst of more work than that within the grace, and an `HTTP_MAX_QUEUE_DELAY` that is not much shorter than the stop.
