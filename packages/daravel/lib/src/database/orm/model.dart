@@ -1370,8 +1370,16 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (exists && _lacksKey && _hasUnsaved) {
-      _requireKey();
+    if (exists && _lacksKey) {
+      if (_hasUnsaved) {
+        _requireKey();
+      }
+      // What is set from here on is for the next save. A listener's changes
+      // are this one's, and refused below.
+      if (_unheard) {
+        _dropUnwrittenGenerated();
+        return _finishSave(wrote: false);
+      }
     }
     if (_unheard) {
       await null;

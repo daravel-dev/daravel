@@ -6,7 +6,7 @@ import 'package:daravel/src/database/query/write_texts.dart';
 import 'package:test/test.dart';
 
 /// Quotes with brackets, and says it is SQLite's dialect.
-final class _Bracketed extends QueryGrammar {
+class _Bracketed extends QueryGrammar {
   @override
   SqlDialect get dialect => .sqlite;
   @override
@@ -17,6 +17,19 @@ final class _Bracketed extends QueryGrammar {
   String get quoteClose => ']';
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Writes its inserts in its own way.
+final class _WithHint extends _Bracketed {
+  @override
+  CompiledQuery compileInsert(
+    String table,
+    List<Map<String, Object?>> rows, {
+    bool ignore = false,
+  }) {
+    final plain = super.compileInsert(table, rows, ignore: ignore);
+    return CompiledQuery('/* mine */ ${plain.sql}', plain.bindings);
+  }
 }
 
 QueryAst _where(
@@ -340,6 +353,17 @@ void main() {
       'INSERT INTO "t" ("a") VALUES (?) RETURNING "t"."id"',
     );
     expect(insert(custom), 'INSERT INTO [t] ([a]) VALUES (@p1) RETURNING [id]');
+  });
+
+  test('a grammar of the application that writes its inserts itself does so '
+      'for one that gives back its key', () {
+    for (final value in [1, RawExpression('now()')]) {
+      final row = {'a': value};
+      final insert = _WithHint().compileInsertGetId('t', row, 'id');
+      final plain = _Bracketed().compileInsertGetId('t', row, 'id');
+      expect(insert.sql, '/* mine */ ${plain.sql}');
+      expect(insert.bindings, plain.bindings);
+    }
   });
 
   test('nor does a grammar under the name of another dialect', () {

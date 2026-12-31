@@ -236,10 +236,16 @@ class MySQLConnection {
 
   /// Daravel: how often one of them was asked for ([PreparedStmt._used]).
   int _stmtUses = 0;
+
+  /// Daravel: the auto-prepared statements that go next, with the number of
+  /// the last use that each had then ([_longestUnused]).
+  final ListQueue<(_StmtKey, int)> _unused = ListQueue<(_StmtKey, int)>();
+  static const _unusedPerLook = 32;
   final ListQueue<int> _deferredStmtCloseIds = ListQueue<int>();
   int _autoPreparedCacheHits = 0;
   int _autoPreparedCacheMisses = 0;
   int _autoPreparedCacheEvictions = 0;
+  int _autoPreparedCacheLooks = 0;
   int _preparesSent = 0;
 
   Map<String, String> _connectAttributes = const {};
@@ -429,6 +435,10 @@ class MySQLConnection {
   /// Daravel: how often [autoPreparedStatementCacheStats] has changed what it
   /// counts apart from the hits.
   int get prepareAttempts => _autoPreparedCacheMisses + _preparesSent;
+
+  /// Daravel: how often all auto-prepared statements were gone through to
+  /// find the ones not used for longest ([_longestUnused]).
+  int get autoPreparedCacheLooks => _autoPreparedCacheLooks;
 
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
@@ -2425,15 +2435,7 @@ class MySQLConnection {
     _autoPreparedStmtCache[key] = stmt.._used = ++_stmtUses;
 
     if (_autoPreparedStmtCache.length > _autoPreparedStmtCacheCapacity) {
-      var oldestKey = key;
-      var used = stmt._used;
-      _autoPreparedStmtCache.forEach((other, kept) {
-        if (kept._used < used) {
-          oldestKey = other;
-          used = kept._used;
-        }
-      });
-      final oldestStmt = _autoPreparedStmtCache.remove(oldestKey);
+      final oldestStmt = _autoPreparedStmtCache.remove(_longestUnused());
       if (oldestStmt != null) {
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(oldestStmt._preparedPacket.stmtID);
@@ -2441,6 +2443,40 @@ class MySQLConnection {
     }
 
     return (stmt, values);
+  }
+
+  /// Daravel: the key of the auto-prepared statement not used for longest.
+  ///
+  /// A look through all of them finds the next [_unusedPerLook] as well. Each
+  /// goes in its turn unless it was used since, which its number tells: every
+  /// other statement has a higher number than they had, so the first that
+  /// still has its own is the lowest of all.
+  _StmtKey _longestUnused() {
+    while (true) {
+      while (_unused.isNotEmpty) {
+        final (key, used) = _unused.removeFirst();
+        if (_autoPreparedStmtCache[key]?._used == used) {
+          return key;
+        }
+      }
+      _autoPreparedCacheLooks++;
+      final lowest = <(_StmtKey, int)>[];
+      _autoPreparedStmtCache.forEach((key, stmt) {
+        final used = stmt._used;
+        if (lowest.length == _unusedPerLook) {
+          if (used > lowest.last.$2) {
+            return;
+          }
+          lowest.removeLast();
+        }
+        var at = lowest.length;
+        while (at > 0 && lowest[at - 1].$2 > used) {
+          at--;
+        }
+        lowest.insert(at, (key, used));
+      });
+      _unused.addAll(lowest);
+    }
   }
 
   /// Daravel: the auto-prepared statement of [key], which becomes the most
