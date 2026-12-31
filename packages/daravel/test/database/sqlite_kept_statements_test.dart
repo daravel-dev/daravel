@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/database/transaction_level.dart' show GivenUpLevel;
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
@@ -361,4 +363,108 @@ void main() {
     expect((await driver.select(sql, [null])).single['v'], null);
     expect((await driver.select(sql, ['abc'])).single['v'], 3);
   });
+
+  group('a kept SELECT, though SQLite answers at once,', () {
+    const sql = 'SELECT count(*) AS n FROM notes';
+    late List<Future<List<Map<String, Object?>>> Function()> ways;
+
+    setUp(() async {
+      ways = [
+        () => driver.select(sql),
+        () => driver.selectColumns(sql, const []),
+      ];
+      for (final ask in [...ways, ...ways]) {
+        expect((await ask()).single['n'], 5);
+      }
+      expect(driver.keptStatements, 1);
+    });
+
+    test('waits for a transaction that it is no part of', () async {
+      final hasWritten = Completer<void>(), mayEnd = Completer<void>();
+      final transaction = driver.transaction((tx) async {
+        await tx.execute('DELETE FROM notes');
+        for (final rows in [
+          await tx.select(sql),
+          await driver.selectColumns(sql, const []),
+        ]) {
+          expect(rows.single['n'], 0);
+        }
+        hasWritten.complete();
+        await mayEnd.future;
+        throw const FormatException('Taken back.');
+      });
+      await hasWritten.future;
+      final answers = [for (final ask in ways) ask()];
+      mayEnd.complete();
+      await expectLater(transaction, throwsFormatException);
+      for (final answer in answers) {
+        expect((await answer).single['n'], 5);
+      }
+    });
+
+    test('is not run for work that was given up', () async {
+      for (final ask in ways) {
+        await runZoned(
+          () => expectLater(ask(), throwsFormatException),
+          zoneValues: {TransactionLevel.zoneKey: _GivenUp()},
+        );
+      }
+    });
+
+    test('fails in its future', () async {
+      const sql = "SELECT json_extract(?, '\$') AS v";
+      for (final ask in <Future<Object?> Function(String, List<Object?>)>[
+        driver.select,
+        driver.selectColumns,
+      ]) {
+        await ask(sql, ['1']);
+        await ask(sql, ['1']);
+        final failing = ask(sql, ['{']);
+        await expectLater(failing, throwsA(isA<SqliteException>()));
+      }
+    });
+  });
+
+  test(
+    'a value of Dart is bound as the text or number it stands for',
+    () async {
+      for (final (value, bound) in <(Object, Object)>[
+        (true, 1),
+        (false, 0),
+        (DateTime.utc(2026, 1, 2, 3, 4, 5), '2026-01-02 03:04:05'),
+        (_Fruit.pear, 'pear'),
+        ({'a': 1}, '{"a":1}'),
+        ([1, 2], '[1,2]'),
+        (1.5, 1.5),
+      ]) {
+        const sql = 'SELECT ? AS v';
+        final bindings = [value];
+        for (var i = 0; i < 3; i++) {
+          expect((await driver.select(sql, bindings)).single['v'], bound);
+        }
+        expect(bindings, [value]);
+      }
+      await expectLater(
+        driver.select('SELECT ? AS v', [Object()]),
+        throwsArgumentError,
+      );
+    },
+  );
+}
+
+enum _Fruit { pear }
+
+/// The level of a transaction that nobody waits for any more.
+final class _GivenUp implements GivenUpLevel {
+  @override
+  void throwIfGivenUp() => throw const FormatException('Given up.');
+
+  @override
+  bool get isLeftBehind => false;
+
+  @override
+  bool get hasFailed => false;
+
+  @override
+  void failed(Object error, StackTrace stackTrace) {}
 }
