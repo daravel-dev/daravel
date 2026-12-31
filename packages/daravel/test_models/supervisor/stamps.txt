@@ -14,7 +14,7 @@ packages/daravel/lib/src/server/process_supervisor.dart
   26bb0f7cd5ee ProcessSupervisor._respawn: Stop.Respawn
   a1d4c8e1d29a ProcessSupervisor._spawn: Stop.Started
   f987022eb9f3 ProcessSupervisor._onSignal: Stop.StopNow Stop.Second
-  28a63d280041 ProcessSupervisor.stop: Stop.StopNow Stop.Tick Stop.Second
+  1e365a4ebc9f ProcessSupervisor.stop: Stop.StopNow Stop.Tick Stop.Second
   c09a2b985a4e ProcessSupervisor._drain: Stop.StopNow Stop.Started Stop.Retire
   cb713f00a232 ProcessSupervisor._finishIfStopped: Stop.Finish
   09b3a3d857a2 ProcessSupervisor._endedHere: Stop.Exit Stop.Retire

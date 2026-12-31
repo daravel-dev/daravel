@@ -48,9 +48,9 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   8bb02ec0ae7e MySQLConnection._stopCommand: Shared.LateAlone
   56bd72644753 MySQLConnection._timeLimit: Shared.Grace
   43ae62c4fecf MySQLConnection._send: Kept.Send
-  328c86d6094d MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
-  df6b884540b3 MySQLConnection._knownStmt: Kept.One Kept.Add
-  50c95dfd360a MySQLConnection._prepareMakingRoom: Kept.Refused
+  93dcf9762f6d MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
+  0b1a00d4f6a3 MySQLConnection._knownStmt: Kept.One Kept.Add
+  4a4320db045d MySQLConnection._prepareMakingRoom: Kept.Refused
   9a300a64ca96 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
   d450e9ce9484 PreparedStmt._isOld: Kept.Old
 
