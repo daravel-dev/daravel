@@ -479,14 +479,17 @@ void main() {
     });
 
     test('keys of .env, by id, beside those given in code', () async {
+      final calls = <String>[];
       ApplicationBuilder setup(ApplicationBuilder builder) =>
           builder.withTeobiefyProfiles(
             keys: {'v1': _php.key},
-            keysFromEnv: (env) => {
-              'v2': env.string('TEOBIEFY_ENCRYPTION_KEY_V2'),
+            keysFromEnv: (env) {
+              calls.add('keys');
+              return {'v2': env.string('TEOBIEFY_ENCRYPTION_KEY_V2')};
             },
-            signingKeysFromEnv: (env) => {
-              's1': env.string('TEOBIEFY_SIGNING_KEY_S1'),
+            signingKeysFromEnv: (env) {
+              calls.add('signing keys');
+              return {'s1': env.string('TEOBIEFY_SIGNING_KEY_S1')};
             },
           );
       final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
@@ -505,6 +508,10 @@ void main() {
       final profiles = app.container.make<TeobiefyProfiles>();
       expect(profiles.encryption.active().$1, 'v2');
       expect(profiles.signing.active().$1, 's1');
+      expect(calls, [
+        'keys',
+        'signing keys',
+      ], reason: 'what is checked is used');
 
       // One that is missing stops the boot, by its name.
       File('${base.path}/.env').deleteSync();
