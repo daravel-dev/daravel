@@ -1860,6 +1860,7 @@ final class ServerEngine {
   int _lineTooLongUs(int nowUs) {
     final patience = _patience;
     if (patience == null ||
+        !LoopPatience.hasDoor ||
         !_line.isNotEmpty ||
         !patience.isStorm(nowUs - _line.first.since, nowUs)) {
       return 0;

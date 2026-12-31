@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:meta/meta.dart';
 
 /// Who has waited for the event loop for too long when their turn comes, and
@@ -28,7 +30,10 @@ import 'package:meta/meta.dart';
 @internal
 final class LoopPatience {
   /// One with a limit of [limitUs] microseconds.
-  LoopPatience(this.limitUs) : mostUs = limitUs * 3 ~/ 2;
+  LoopPatience(this.limitUs)
+    : mostUs = hasDoor ? limitUs * 3 ~/ 2 : limitUs;
+
+  static final bool hasDoor = Platform.environment['ZZ_DOOR'] != '0';
 
   final int limitUs;
 
