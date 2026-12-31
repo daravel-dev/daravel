@@ -94,6 +94,30 @@ void main() {
         return other.run(() => Queue.manager.connection().clear('default'));
       }
 
+      /// The url of a user who may do what clearing takes, on the keys of this
+      /// test alone, but not [command].
+      Future<String> urlWithout(String command) async {
+        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
+        addTearDown(client.close);
+        final random = Random.secure();
+        final user = '${prefix}no_$command';
+        final password = [
+          for (var i = 0; i < 4; i++) random.nextInt(1 << 32).toRadixString(36),
+        ].join();
+        await client.command([
+          ...['ACL', 'SETUSER', user, 'reset', 'on', '>$password'],
+          '~$prefix*',
+          for (final may in const [
+            ...['select', 'ping', 'eval', 'evalsha', 'llen', 'xlen', 'zcard'],
+            ...['zrange', 'zrangebyscore', 'lrange', 'xrange', 'xpending'],
+            ...['ltrim', 'zremrangebyrank', 'xdel', 'hget', 'get', 'del'],
+          ])
+            if (may != command) '+$may',
+        ]);
+        addTearDown(() => client.command(['ACL', 'DELUSER', user]));
+        return '${Uri.parse(url).replace(userInfo: '$user:$password')}';
+      }
+
       setUp(() async {
         prefix = 'test_${Random().nextInt(1 << 32)}_';
         app = await boot(url!);
@@ -214,19 +238,10 @@ void main() {
 
       test('one of which nobody can say whether a worker has it keeps its '
           'lock', () async {
-        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
-        addTearDown(client.close);
-        final user = 'no_pending_${Random().nextInt(1 << 32)}';
-        await client.command([
-          ...['ACL', 'SETUSER', user, 'on', '>secret', '~*', '&*', '+@all'],
-          '-xpending',
-        ]);
-        addTearDown(() => client.command(['ACL', 'DELUSER', user]));
         await app.run(() async {
           await Queue.push(const _Invoice(1));
           expect(await queue.pop('default'), isNotNull);
-          final uri = Uri.parse(url).replace(userInfo: '$user:secret');
-          expect(await clearOver('$uri'), 1);
+          expect(await clearOver(await urlWithout('xpending')), 1);
           expect(await goes(1), isFalse, reason: 'it may be running');
         });
       }, skip: engine == RedisQueueEngine.list ? 'streams only' : false);
