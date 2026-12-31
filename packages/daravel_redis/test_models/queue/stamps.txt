@@ -52,7 +52,7 @@ packages/daravel/lib/src/queue/drivers.dart
   24d2a72d0091 DatabaseFailedJobProvider.find: Queue.FindEarlier Queue.RetryFind
   e4021e813a83 DatabaseFailedJobProvider._named: Queue.FindEarlier Queue.TakeBack Queue.RetryFind Queue.RetryForget
   2be804b8ae41 _failedJobRowId: Queue.TakeBack Queue.RetryFind Queue.RetryForget
-  45b6d9f513b2 CreateJobsTable.up: Queue.Log
+  8b6f38c1e1d3 CreateJobsTable.up: Queue.Log
 
 packages/daravel/lib/src/queue/queue_manager.dart
   be0eaee4bb6b JobProcessor._processHeld: Queue.Pop

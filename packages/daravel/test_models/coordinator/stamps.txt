@@ -16,7 +16,7 @@ packages/daravel/lib/src/http/rate_limiter.dart
   0ff8ca194e79 RateLimitService.handle: Quota.acquireSync Quota.GiveBack Quota.clear Direct.serve
   faad9cc55c93 RateLimitService.handleTyped: Quota.acquireSync Quota.GiveBack Quota.clear Direct.serve
   e6c759b77605 ProcessRateLimitStore._call: Direct.serve Direct.giveUp
-  b10ab69495ba ProcessRateLimitStore.attempt: Direct.giveUp
+  dc753c04626c ProcessRateLimitStore.attempt: Direct.giveUp
   db781257d46c ProcessRateLimitStore._direct: Direct.serve
   c46fa9ea30ba ProcessRateLimitStore._leased: Quota.spend Quota.discard Quota.retire Timing.read
   2625022e9685 ProcessRateLimitStore._request: Quota.acquireSync Quota.clear
