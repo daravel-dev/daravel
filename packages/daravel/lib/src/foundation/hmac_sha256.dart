@@ -1,18 +1,9 @@
-import 'dart:convert' show utf8;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:meta/meta.dart';
 
 import 'native_cipher.dart';
-import 'text_digest.dart';
-
-/// The SHA-256 of [text] in UTF-8, as 64 lower-case hex characters: what
-/// `sha256.convert(utf8.encode(text)).toString()` of `package:crypto` gives,
-/// for a short text that is hashed on every request (the secret of a token).
-/// No branch and no table lookup depends on its letters, but for whether they
-/// are ASCII.
-String sha256Hex(String text) => HmacSha256._digestHex(text);
 
 /// HMAC-SHA256 (RFC 2104) under one key, for a key that is used for every
 /// request. By the system's `libcrypto` where it can be used
@@ -91,17 +82,6 @@ final class HmacSha256 {
     return String.fromCharCodes(result);
   }
 
-  /// The digest of SHA-256 itself of [text] ([sha256Hex]).
-  static String _digestHex(String text) {
-    _state.setAll(0, _initial);
-    if (putShortText(text, _words)) {
-      _rounds(_state);
-    } else {
-      _finish(utf8.encode(text), 0);
-    }
-    return hexOfWords(_state);
-  }
-
   /// Puts the HMAC of [message] into the first 32 bytes of [result].
   void _run(Uint8List message, Uint8List result) {
     if (!_inDart &&
@@ -115,36 +95,31 @@ final class HmacSha256 {
       return;
     }
     _state.setAll(0, _inner);
-    _finish(message, _blockBytes);
-    final tail = _tail..fillRange(0, 2 * _blockBytes, 0);
-    _putState(tail);
-    tail[32] = 0x80;
-    _putLength(tail, _blockBytes, _blockBytes + 32);
-    _state.setAll(0, _outer);
-    _compress(_state, tail, 0);
-    _putState(result);
-  }
-
-  /// Takes [message] into [_state], which has seen [before] bytes already,
-  /// and what ends it: the 1 bit and the length in bits.
-  static void _finish(Uint8List message, int before) {
     final length = message.length;
     var at = 0;
     for (; at + _blockBytes <= length; at += _blockBytes) {
       _compress(_state, message, at);
     }
-    // The rest and the end, in one block or in two.
+    // The rest, the 1 bit and the length in bits, pad block included: in
+    // one block, or in two.
     final rest = length - at;
     final tail = _tail
       ..fillRange(0, 2 * _blockBytes, 0)
       ..setRange(0, rest, message, at);
     tail[rest] = 0x80;
     final blocks = rest < 56 ? 1 : 2;
-    _putLength(tail, blocks * _blockBytes, before + length);
+    _putLength(tail, blocks * _blockBytes, _blockBytes + length);
     _compress(_state, tail, 0);
     if (blocks == 2) {
       _compress(_state, tail, _blockBytes);
     }
+    tail.fillRange(0, 2 * _blockBytes, 0);
+    _putState(tail);
+    tail[32] = 0x80;
+    _putLength(tail, _blockBytes, _blockBytes + 32);
+    _state.setAll(0, _outer);
+    _compress(_state, tail, 0);
+    _putState(result);
   }
 
   static void _putState(Uint8List bytes) {
@@ -177,7 +152,9 @@ final class HmacSha256 {
   /// The SHA-256 compression function (FIPS 180-4 §6.2.2) of the block of
   /// [bytes] at [from], into [state].
   static void _compress(Uint32List state, Uint8List bytes, int from) {
+    const mask = 0xffffffff;
     final w = _words;
+    final k = _constants;
     for (var i = 0, at = from; i < 16; i++, at += 4) {
       w[i] =
           (bytes[at] << 24) |
@@ -185,14 +162,6 @@ final class HmacSha256 {
           (bytes[at + 2] << 8) |
           bytes[at + 3];
     }
-    _rounds(state);
-  }
-
-  /// [_compress] of the block that is in the first 16 of [_words].
-  static void _rounds(Uint32List state) {
-    const mask = 0xffffffff;
-    final w = _words;
-    final k = _constants;
     // A word next to itself, 64 bits: a shift of it holds the rotation in
     // its lower half.
     for (var i = 16; i < 64; i++) {

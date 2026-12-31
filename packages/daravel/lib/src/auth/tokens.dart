@@ -14,7 +14,7 @@ import '../database/query_executor.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/container.dart';
-import '../foundation/hmac_sha256.dart' show sha256Hex;
+import '../foundation/text_digest.dart';
 import '../http/request.dart';
 import 'bearer.dart';
 import 'contracts.dart';

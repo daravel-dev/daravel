@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' show Hash, sha1, sha256;
-import 'package:daravel/src/foundation/hmac_sha256.dart' show sha256Hex;
 import 'package:daravel/src/foundation/text_digest.dart';
 import 'package:test/test.dart';
 
