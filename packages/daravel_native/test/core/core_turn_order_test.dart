@@ -229,6 +229,11 @@ void main() {
         InternetAddress.loopbackIPv4,
         echo.port,
       );
+      expect(
+        NativeCore.instance!.holdsBatch,
+        isFalse,
+        reason: 'it is told, and keeps no server',
+      );
       addTearDown(socket.close);
       socket.write([7]);
       await socket
