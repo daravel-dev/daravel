@@ -215,7 +215,12 @@ multipart `POST` to a path that has a `PUT`, `PATCH` or `DELETE` route in
 Daravel is read whole to find its `_method`, also when it then goes to
 Laravel. A `bodyLimit` of those routes counts for it (the largest one), so an
 upload to Laravel above it gets `413`. With `middleware.methodOverride = false`
-it streams too, up to `HTTP_MAX_BODY`, and `_method` is no longer read. Laravel receives the client's address in
+it streams too, up to `HTTP_MAX_BODY`, and `_method` is no longer read.
+A global middleware of your own that reads a multipart form (`request.all()`) or
+`request.bodyStream()` uses the body up: such a request does not go on to Laravel, but
+is a `500` whose cause is in the log (since 1.38.0). Have it call `await request.bytes()`
+first, which keeps the body in memory, or pass over the paths of Laravel; a JSON body
+goes on as it came. Laravel receives the client's address in
 `X-Forwarded-For`, `-Proto`, `-Host` and `-Port`, so trust Daravel in its
 `TrustProxies` middleware (`$middleware->trustProxies(at: '127.0.0.1')`).
 If Laravel does not answer, the client gets 502; if it is too slow
