@@ -536,6 +536,9 @@ void teorionTests({String? databaseUrl}) {
     // The default of the dates leaves out the first post.
     expect(await ids('v_min=0'), [2, 3]);
     expect(await ids('v_min=0&$always'), [1, 2, 3]);
+    // One end alone is open at the other.
+    expect(await ids('v_min=0&start_date=2026-01-01'), [1, 2, 3]);
+    expect(await ids('v_min=0&end_date=2026-11-30'), [1]);
   });
 
   test('a required range needs one of its ends, not its name', () async {
