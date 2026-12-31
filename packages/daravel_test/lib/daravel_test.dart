@@ -580,17 +580,24 @@ final class _FailureLog implements LogHandler {
   Future<void> close() async {}
 }
 
-/// One `ServerEngine` per application for [TestTransport.socket], started on
-/// the first request and stopped when the test ends.
+/// One `ServerEngine` per application and zone for [TestTransport.socket],
+/// started on the first request and stopped when the test ends.
+///
+/// A server answers in the zone it was started in, and a transaction, among
+/// others, is a value of the zone: a request that a test makes in one belongs
+/// to it, and the requests after it do not.
 final class _SocketHarness {
   _SocketHarness._(this.app);
 
-  static final Expando<_SocketHarness> _byApp = Expando('socket harness');
+  static final Expando<Expando<_SocketHarness>> _byApp = Expando(
+    'socket harness',
+  );
 
   static _SocketHarness of(Application app) =>
-      _byApp[app] ??= _SocketHarness._(app);
+      (_byApp[app] ??= Expando())[Zone.current] ??= _SocketHarness._(app);
 
   final Application app;
+  final Zone _zone = Zone.current;
   final Map<
     String,
     (_Capture, Authenticatable?, String?, Map<String, Object?>?)
@@ -640,7 +647,7 @@ final class _SocketHarness {
   }
 
   Future<void> _stop() async {
-    _byApp[app] = null;
+    _byApp[app]?[_zone] = null;
     _client?.close(force: true);
     await _engine?.stop();
   }
@@ -716,7 +723,7 @@ final class _SocketHarness {
     final headers = Headers();
     incoming.headers.forEach((name, values) {
       for (final value in values) {
-        headers.add(name, value);
+        headers.add(name, _text(value));
       }
     });
     await _ended(token, capture);
@@ -732,6 +739,19 @@ final class _SocketHarness {
       bodyBytes: bytes,
       request: fake,
     );
+  }
+
+  /// A header [value] as it was given: it goes out as UTF-8, and
+  /// `HttpClient` makes a character of each byte.
+  static String _text(String value) {
+    if (value.codeUnits.every((unit) => unit < 0x80)) {
+      return value;
+    }
+    try {
+      return utf8.decode(latin1.encode(value));
+    } on FormatException {
+      return value;
+    }
   }
 
   /// Waits until the server is done with the request of [token].
