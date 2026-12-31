@@ -524,6 +524,7 @@ final class NativeCore implements Finalizable {
     Duration timeout,
     CoreSocketEvents events,
   ) {
+    _hearFailure();
     _core; // Of a closed one nobody would hear.
     checkPort(port);
     final id = _nextSocket++;
@@ -630,6 +631,8 @@ final class NativeCore implements Finalizable {
 
   /// Whether [_port] keeps the isolate alive.
   bool _isAlive = false;
+  @visibleForTesting
+  bool get holdsIsolate => _isAlive;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -675,6 +678,7 @@ final class NativeCore implements Finalizable {
     required Duration body,
     required Duration stall,
   }) {
+    _hearFailure();
     // The end of the server before this one, if it waits to be said.
     _say();
     final core = _core;
@@ -809,6 +813,7 @@ final class NativeCore implements Finalizable {
     _waiting = _pushed = 0;
     _length = 0;
     _held = 0;
+    _heldFor = null;
     _generation++;
     _cutSockets();
     _keepAlive();
@@ -817,6 +822,13 @@ final class NativeCore implements Finalizable {
     } finally {
       _schedule();
     }
+  }
+
+  /// Tells of a failure that waits for its turn ([_turnAtOnce]) now. Before a
+  /// socket or a server is registered: it is on the new core, and would be
+  /// told that it is gone with those of the old one.
+  void _hearFailure() {
+    if (_held == _broken && !_closed) _failed();
   }
 
   /// Tells every socket that it is gone.
@@ -930,9 +942,10 @@ final class NativeCore implements Finalizable {
   int _held = 0;
   CoreHttpEvents? _heldFor;
 
-  /// Whether a batch was fetched and waits to be handed out.
+  /// Whether a batch was fetched and waits to be handed out, or its server is
+  /// kept for that.
   @visibleForTesting
-  bool get holdsBatch => _held != 0;
+  bool get holdsBatch => _held != 0 || _heldFor != null;
 
   /// The turn after a batch whose requests are all answered: now, for nobody
   /// else has anything to say. What it brings is handed out through the event
@@ -940,6 +953,8 @@ final class NativeCore implements Finalizable {
   /// get a turn. Mostly it brings nothing, and that saves a message.
   void _turnAtOnce() {
     final n = _cross(_in.bytes.length, 0);
+    // The end of the last closed socket may have come with it, of which the
+    // helper says nothing then.
     if (_isLeaving) _keepAlive();
     if (n == 0) return; // The helper posts to the port.
     // Also [_broken]: listeners hear of that in a turn of its own too.

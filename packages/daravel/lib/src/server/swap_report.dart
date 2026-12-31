@@ -25,12 +25,16 @@ final class SwapReport {
 
   /// The report of the launcher on [port] of the application at [basePath],
   /// whose swap takes [limit] at most. Null, with a warning in the log, where
-  /// none can be kept: the server runs and swaps without it.
+  /// none can be kept: the server runs and swaps without it. Where another
+  /// launcher holds it for longer than [wait], [onHeld] is called instead of
+  /// the warning, if there is one.
   static Future<SwapReport?> open(
     String basePath, {
     required int port,
     required Duration limit,
     required Logger logger,
+    Duration wait = const Duration(seconds: 2),
+    void Function()? onHeld,
   }) async {
     FileMutex? lock;
     try {
@@ -43,7 +47,12 @@ final class SwapReport {
       final name = p.join(directory, 'server-$port');
       final held = File('$name.lock');
       lock = await FileMutex.open(held, slot: _lockedByte);
-      if (!await lock.lockAlone(const Duration(seconds: 2))) {
+      if (!await lock.lockAlone(wait)) {
+        if (onHeld != null) {
+          await lock.close();
+          onHeld();
+          return null;
+        }
         throw FileSystemException('Another server holds it', held.path);
       }
       final report = SwapReport._(File('$name.json'), lock, logger, limit);
@@ -296,11 +305,9 @@ Future<bool> _isHeld(File lock) async {
   }
 }
 
-/// The ports on which the server with `APP_PORT` [port] of the application at
-/// [basePath] serves now: others after every other swap. Empty when it does
-/// not tell.
-@internal
-Future<List<int>> servingPorts(String basePath, int port) async {
+/// What the server with `APP_PORT` [port] of the application at [basePath]
+/// tells of itself; null when none runs here, or it does not tell.
+Future<_Reported?> _reportedHere(String basePath, int port) async {
   final name = p.join(basePath, 'storage', 'framework', 'server-$port');
   final lock = File('$name.lock');
   try {
@@ -309,16 +316,69 @@ Future<List<int>> servingPorts(String basePath, int port) async {
       if (reported != null &&
           reported.isOf(lock) &&
           reported.host == Platform.localHostname) {
-        return reported.ports;
+        return reported;
       }
     }
   } on FileSystemException {
     // Not to be read by this user.
   }
-  return const [];
+  return null;
+}
+
+/// The ports on which the server with `APP_PORT` [port] of the application at
+/// [basePath] serves now: others after every other swap. Empty when it does
+/// not tell.
+@internal
+Future<List<int>> servingPorts(String basePath, int port) async =>
+    (await _reportedHere(basePath, port))?.ports ?? const [];
+
+/// A server of an application, as it tells of itself: its `APP_PORT`, the pid
+/// of its launcher, whether that is stopping, and the ports it serves on, also
+/// while a process of its is started again. None before it serves.
+typedef RunningServer = ({int appPort, int pid, bool stops, List<int> ports});
+
+/// The server with `APP_PORT` [port] and a launcher of the application at
+/// [basePath], when it runs here.
+Future<RunningServer?> runningServer(String basePath, int port) async =>
+    switch (await _reportedHere(basePath, port)) {
+      final server? => (
+        appPort: port,
+        pid: server.pid,
+        stops: server.state == 'stopping',
+        ports: server.ports,
+      ),
+      _ => null,
+    };
+
+/// All of them, where the directory of the reports can be listed.
+/// One that was killed is none, though its report is still there.
+Future<List<RunningServer>> runningServers(String basePath) async {
+  final running = <RunningServer>[];
+  final directory = Directory(p.join(basePath, 'storage', 'framework'));
+  final List<FileSystemEntity> files;
+  try {
+    files = directory.listSync();
+  } on FileSystemException {
+    return running; // Not there, or not to be read by this user.
+  }
+  for (final file in files) {
+    if (_portOf(file.path) case final port?) {
+      if (await runningServer(basePath, port) case final server?) {
+        running.add(server);
+      }
+    }
+  }
+  return running;
 }
 
 final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
+
+/// The `APP_PORT` whose report the file at [path] is; null for another file.
+int? _portOf(String path) =>
+    switch (int.tryParse(_reportName.firstMatch(p.basename(path))?[1] ?? '')) {
+      final port? when port > 0 && port < 1 << 16 => port,
+      _ => null,
+    };
 
 /// Asks the server of the application at the first of [basePaths] that has
 /// one (that on [port], when several run) to swap to the release its path
@@ -353,11 +413,10 @@ Future<SwapAnswer> requestSwap(
         continue;
       }
       for (final file in Directory(directory).listSync().whereType<File>()) {
-        final match = _reportName.firstMatch(p.basename(file.path));
-        if (match == null) {
+        final at = _portOf(file.path);
+        if (at == null) {
           continue;
         }
-        final at = int.parse(match[1]!);
         final lock = File(p.setExtension(file.path, '.lock'));
         if ((port ?? at) == at && await _isHeld(lock)) {
           final reported = _Reported.read(file, at);

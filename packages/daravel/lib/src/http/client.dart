@@ -23,6 +23,7 @@ import 'headers.dart';
 import 'http_exceptions.dart' show HttpException;
 import 'request.dart' show Request;
 import 'response.dart' show Response;
+import 'unzipped.dart';
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
 ///
@@ -276,7 +277,8 @@ final class HttpClientFactory {
     io.HttpClient Function()? clientFactory,
     math.Random? random,
     Future<void> Function(Duration wait)? sleep,
-  }) : _clientFactory = clientFactory ?? io.HttpClient.new,
+  }) : _clientFactory = clientFactory ?? _plainClient,
+       _unzips = clientFactory == null,
        _random = random ?? math.Random(),
        _sleep = sleep ?? _delay;
 
@@ -286,6 +288,14 @@ final class HttpClientFactory {
   static Future<void> _delay(Duration wait) => Future<void>.delayed(wait);
 
   final io.HttpClient Function() _clientFactory;
+
+  /// Whether the client gives the answers as they were sent, to be
+  /// uncompressed here ([Unzipped]).
+  final bool _unzips;
+
+  static io.HttpClient _plainClient() =>
+      io.HttpClient()..autoUncompress = false;
+
   io.HttpClient? _client;
   HttpFake? _fake;
   bool _preventStray = false;
@@ -555,9 +565,10 @@ final class HttpClientFactory {
       final followed = <(Uri, bool)>[];
       while (followRedirects && incoming.isRedirect) {
         redirected?.call();
-        // To its end, so that the connection can be used again.
+        // To its end, so that the connection can be used again. What it says is
+        // of no interest.
         await _readBody(
-          _decoded(incoming),
+          _unzips ? incoming : _decoded(incoming),
           restFor(incoming),
           null,
           request.url,
@@ -884,13 +895,21 @@ final class HttpClientFactory {
   /// The body of [incoming]. One that is not compressed as its
   /// `Content-Encoding` says fails with a [FormatException] in dart:io: it is
   /// a failure of the server like any other, as in Laravel.
-  static Stream<List<int>> _decoded(io.HttpClientResponse incoming) =>
-      incoming.handleError(
-        (Object _) => throw const io.HttpException(
-          'The body is not compressed as its Content-Encoding says',
-        ),
-        test: (error) => error is FormatException,
-      );
+  Stream<List<int>> _decoded(io.HttpClientResponse incoming) {
+    final isZipped =
+        _unzips &&
+        incoming.compressionState ==
+            io.HttpClientResponseCompressionState.compressed;
+    final body = isZipped
+        ? Stream<List<int>>.eventTransformed(incoming, Unzipped.new)
+        : incoming;
+    return body.handleError(
+      (Object _) => throw const io.HttpException(
+        'The body is not compressed as its Content-Encoding says',
+      ),
+      test: (error) => error is FormatException,
+    );
+  }
 
   /// Closes the connection of a response whose body nobody listens to.
   static void _closeUnread(io.HttpClientResponse incoming) => unawaited(

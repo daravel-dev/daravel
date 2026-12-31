@@ -49,6 +49,12 @@ Future<Object?> createCharge(String apiKey) async {
   diulang oleh `retry`. Pihak lain mungkin sudah menerimanya: kirim
   idempotency key bersama pembayaran, dan jalankan panggilan yang tidak boleh
   terputus di dalam `CancellationToken.uncancellable`.
+- Jawaban gzip yang body-nya berakhir di tengah, karena server-nya mati atau
+  sesuatu di jalan memotongnya, melempar `ConnectionException`. Di Laravel
+  jawaban itu menjadi respons dengan body yang pendek: curl tidak menyadari
+  bahwa body-nya terpotong. Klien buatan sendiri
+  (`HttpClientFactory(clientFactory:)`) mendekompresi sendiri: di sana potongan
+  itu tidak disadari, dan redirect yang halamannya berisi gzip rusak gagal.
 - `retry(times, delay:, when:)` mencoba hingga `times` kali bila koneksi
   gagal atau respons 4xx/5xx, atau bila `when(response, error)`
   menghendakinya, lalu mengembalikan respons terakhir. `retry` di Laravel

@@ -46,24 +46,50 @@ void main() {
     };
   });
 
-  Future<Process> serve(
-    Map<String, String> settings, {
-    String until = 'Proxy upstream',
-  }) async {
+  /// Starts the server, which writes to [to] and is killed after the test. The
+  /// second one is over when all that it wrote is there.
+  Future<(Process, Future<void>)> start(
+    Map<String, String> settings,
+    StringBuffer to,
+  ) async {
     final server = await Process.start(
       Platform.resolvedExecutable,
       [program],
       environment: {...environment, ...settings},
     );
-    for (final stream in [server.stdout, server.stderr]) {
-      stream.transform(utf8.decoder).listen(output.write);
-    }
-    int? code;
-    unawaited(server.exitCode.then((value) => code = value));
+    final written = [
+      for (final stream in [server.stdout, server.stderr])
+        stream.transform(utf8.decoder).forEach(to.write),
+    ].wait;
     addTearDown(() async {
       server.kill(ProcessSignal.sigkill);
       await server.exitCode.timeout(const Duration(seconds: 20));
     });
+    return (server, written);
+  }
+
+  /// Starts the server where it is to fail, and returns what it says.
+  Future<String> refused(Map<String, String> settings) async {
+    final said = StringBuffer();
+    final (server, written) = await start(settings, said);
+    // Its last words may come after its end.
+    final code = await written
+        .then((_) => server.exitCode)
+        .timeout(
+          const Duration(minutes: 1),
+          onTimeout: () => fail('It serves:\n$said'),
+        );
+    expect(code, isNot(0), reason: '$said');
+    return '$said';
+  }
+
+  Future<Process> serve(
+    Map<String, String> settings, {
+    String until = 'Proxy upstream',
+  }) async {
+    final (server, _) = await start(settings, output);
+    int? code;
+    unawaited(server.exitCode.then((value) => code = value));
     final waited = Stopwatch()..start();
     while (!'$output'.contains(until)) {
       if (code != null || waited.elapsed > const Duration(minutes: 2)) {
@@ -74,19 +100,33 @@ void main() {
     return server;
   }
 
+  Future<void> until(Future<bool> Function() isSo) async {
+    final waited = Stopwatch()..start();
+    while (!await isSo()) {
+      if (waited.elapsed > const Duration(minutes: 1)) {
+        fail('It does not come to that:\n$output');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
   Future<ProcessResult> swap([List<String> options = const []]) => Process.run(
     Platform.resolvedExecutable,
     [program, 'serve:swap', ...options],
     environment: environment,
   );
 
-  Future<Object?> served(int port) async {
+  Future<Object?> served(
+    int port, [
+    String what = 'version',
+    String path = '/version',
+  ]) async {
     final client = HttpClient();
     try {
-      final request = await client.get('127.0.0.1', port, '/version');
+      final request = await client.get('127.0.0.1', port, path);
       final response = await request.close();
       final body = await utf8.decodeStream(response);
-      return (jsonDecode(body) as Map<String, Object?>)['version'];
+      return (jsonDecode(body) as Map<String, Object?>)[what];
     } finally {
       client.close(force: true);
     }
@@ -126,6 +166,135 @@ void main() {
     expect('$output', isNot(contains('Proxy upstream')));
     expect(await served(port), '1');
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  group('a second server on the port', () {
+    const settings = {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'};
+
+    test('ends and names the one that serves there', () async {
+      await serve(settings);
+      // Not that of `dart`, which on Windows starts the program as its child.
+      final report = jsonDecode(
+        File(
+          p.join(directory.path, 'storage', 'framework', 'server-$port.json'),
+        ).readAsStringSync(),
+      );
+      final {'pid': Object? pid} = report as Map<String, Object?>;
+      expect(
+        await refused(settings),
+        allOf(contains('pid $pid '), contains('port $port')),
+      );
+      expect(await served(port), '1');
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'ends as well where the first serves on its other port since a '
+      'swap',
+      () async {
+        await serve(settings);
+        release('2');
+        final swapped = await swap();
+        expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
+        expect(await refused(settings), contains('serves on port ${port + 1}'));
+        expect(await served(port + 1), '2');
+      },
+      testOn: '!windows', // It has no SIGHUP.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test('ends as well while the process of the first is started '
+        'again', () async {
+      await serve(settings);
+      // The next process of it does not listen before this file is gone.
+      final held = File(p.join(directory.path, 'held'))..createSync();
+      addTearDown(() {
+        if (held.existsSync()) held.deleteSync();
+      });
+      Process.killPid(await served(port, 'pid') as int, ProcessSignal.sigkill);
+      Future<bool> listens() =>
+          served(port).then((_) => true, onError: (Object _) => false);
+      await until(() async => !await listens());
+      expect(await refused(settings), contains('serves on port $port'));
+      expect(await listens(), isFalse);
+      held.deleteSync();
+      await until(listens);
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('serves beside one with another APP_PORT, unless that has its '
+        'port', () async {
+      var other = port;
+      while ((other - port).abs() < 8) {
+        other = await freePorts();
+      }
+      const two = {
+        'APP_PROCESSES': '2',
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+      };
+      await serve(two);
+      output.clear();
+      await serve({...settings, 'APP_PORT': '$other'});
+      expect(await served(port), '1');
+      expect(await served(other), '1');
+      expect(
+        await refused({...settings, 'APP_PORT': '${port + 1}'}),
+        allOf(
+          contains('APP_PORT=$port '),
+          contains('listens on port ${port + 1}.'),
+        ),
+      );
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'can be swapped though the one before it took long to stop',
+      () async {
+        final first = await serve(settings);
+        output.clear();
+        // The first one has its last request until this file is there.
+        final answer = File(p.join(directory.path, 'answer'));
+        addTearDown(() {
+          if (answer.existsSync()) answer.deleteSync();
+        });
+        final slow = served(port, 'version', '/slow');
+        final asked = File(p.join(directory.path, 'asked'));
+        await until(() async => asked.existsSync());
+        asked.deleteSync();
+        String state() {
+          final report = File(
+            p.join(directory.path, 'storage', 'framework', 'server-$port.json'),
+          );
+          return report.existsSync() ? report.readAsStringSync() : '';
+        }
+
+        first.kill();
+        await serve(settings);
+        expect(state(), contains('"stopping"'), reason: 'it is the first one');
+        answer.createSync();
+        expect(await slow, '1');
+        expect(await first.exitCode, 0);
+        await until(() async => state().contains('"serving"'));
+        release('2');
+        final swapped = await swap();
+        expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
+        expect(await served(port + 1), '2');
+      },
+      testOn: '!windows', // Where a signal ends it at once.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
+    test(
+      'takes it over from one that stops',
+      () async {
+        final first = await serve(settings);
+        output.clear();
+        release('2');
+        first.kill();
+        await serve(settings);
+        expect(await first.exitCode, 0);
+        expect(await served(port), '2');
+      },
+      testOn: '!windows', // Where a signal ends it at once.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  });
 
   for (final settings in [
     {'APP_PROCESSES': '2', 'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true'},
