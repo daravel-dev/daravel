@@ -13,6 +13,12 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.36.2. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.37.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.37 requires Dart 3.14 or later, as 1.36 does.
+
+1.37 is above all a release of mends, more than 400 of them. The source was read once more from end to end, and what was wrong in queues, transactions, migrations, sessions, files, payments and the add-on packages is put right. New are `dartisan profile`, which shows where the time of one route goes, `HTTP_SEND_TIMEOUT` for clients that take nothing of their answer, and a `dartisan schema:diff` that compares keys, indexes, foreign keys and checks.
+
+Look at these first when you upgrade: `dartisan migrate:rollback --step=N` takes back N migrations and no longer N batches; on PostgreSQL `truncate()` is refused for a table that a foreign key refers to; middleware run in Laravel's order, so a guest gets the `401` of `auth` before `throttle` counts; of two routes that can answer one path, another one may answer now; and a command of your own named `profile` needs another name. "Upgrading to 1.37" in the guide goes through all of them, with a search for each.
+
 ### Added
 
 ### Changed
