@@ -41,6 +41,27 @@ final class Note extends Model {
   ModelDefinition<Note> get modelDefinition => Note.definition;
 }
 
+enum Level { low, high }
+
+/// The Laravel side's `TablesVisit`, for the zone it is asked with.
+final class Visit extends Model {
+  static late final String zone;
+  static final ModelDefinition<Visit> definition = ModelDefinition<Visit>(
+    table: 'visits',
+    factory: Visit.new,
+    timestamps: false,
+    guarded: const [],
+    casts: {
+      'at': Cast.dateTimeIn(zone),
+      'day': Cast.dateIn(zone),
+      'level': Cast.enumeration(Level.values),
+    },
+  );
+
+  @override
+  ModelDefinition<Visit> get modelDefinition => Visit.definition;
+}
+
 /// Fails until the table `runs` has a row of the side `mended`.
 final class TablesJob extends Job {
   TablesJob(this.n, {this.fails = false});
@@ -145,6 +166,7 @@ Application createApp() => Application.configure(basePath: '/shared/daravel')
             )
             .name('signed');
         router.get('/open', (_) => 'open');
+        router.get('/free/{page}', (_) => 'free');
       },
     )
     .create();
@@ -269,6 +291,26 @@ Future<Object?> _step(Application app, List<String> args) async {
         ..remove('updated_at');
     case 'note-restore': // <title>
       return {'restored': await (await note(trashed: true))?.restore()};
+    case 'visits': // <Laravel's app.timezone> <side> [times, to write them]
+      Visit.zone = args[1];
+      for (final time in args.length > 3 ? args[3].split(',') : const []) {
+        final at = DateTime.parse('$time');
+        final visit = Visit()
+          ..forceFill({
+            'side': args[2],
+            'at': at,
+            'day': at,
+            'level': Level.high,
+          });
+        await visit.save();
+      }
+      final visits = await Visit.definition
+          .query()
+          .select(['at', 'day', 'level'])
+          .where('side', args[2])
+          .orderBy('id')
+          .get();
+      return [for (final visit in visits) visit.toJson()];
     case 'page': // [cursor]
       final page = await DB
           .table('pages')

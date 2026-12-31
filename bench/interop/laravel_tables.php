@@ -9,6 +9,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Foundation\Http\Middleware\PreventRequestsDuringMaintenance;
 use Illuminate\Http\Request;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Artisan;
@@ -71,12 +72,31 @@ class TablesNote extends Model
     ];
 }
 
+enum TablesLevel: string
+{
+    case Low = 'low';
+    case High = 'high';
+}
+
+/** Rows of an application whose app.timezone is the first argument. */
+class TablesVisit extends Model
+{
+    protected $table = 'visits';
+
+    protected $guarded = [];
+
+    public $timestamps = false;
+
+    protected $casts = ['at' => 'datetime', 'day' => 'date', 'level' => TablesLevel::class];
+}
+
 $step = $argv[1];
 
 if ($step === 'request') { // <uri> [cookie]: through the HTTP kernel.
     $app->booted(function () {
         Route::get('/signed/{name}', fn (Request $request) => URL::hasValidSignature($request, false) ? 'valid' : 'invalid');
         Route::get('/open', fn () => 'open');
+        Route::get('/free/{page}', fn () => 'free');
     });
     parse_str(strtr($argv[3] ?? '', ['; ' => '&', '+' => '%2B']), $cookies);
     $response = $app->make(Illuminate\Contracts\Http\Kernel::class)
@@ -101,6 +121,10 @@ switch ($step) {
     case 'artisan': // <command and its arguments>: its exit code and output.
         // The options of the command line are read again by some commands.
         $_SERVER['argv'] = array_merge(['artisan'], array_slice($argv, 2));
+        $app->bind(PreventRequestsDuringMaintenance::class, fn () => new class($app) extends PreventRequestsDuringMaintenance
+        {
+            protected $except = ['/free/*'];
+        });
         $output = new Symfony\Component\Console\Output\BufferedOutput;
         $code = $kernel->handle(new Symfony\Component\Console\Input\ArgvInput($_SERVER['argv']), $output);
         echo "exit=$code ", preg_replace('/\s+/', ' ', $output->fetch()), "\n";
@@ -119,6 +143,9 @@ switch ($step) {
             $t->id(), $t->string('title'), $t->text('secret')->nullable(), $t->text('secrets')->nullable(),
             $t->text('options')->nullable(), $t->boolean('done')->default(false), $t->decimal('price')->nullable(),
             $t->dateTime('due_at')->nullable(), $t->date('day')->nullable(), $t->timestamps(), $t->softDeletes(),
+        ]);
+        Schema::create('visits', fn ($t) => [
+            $t->id(), $t->string('side'), $t->dateTime('at'), $t->date('day'), $t->string('level'),
         ]);
         DB::table('users')->insert(['id' => 7, 'name' => 'Ana', 'email' => 'ana@example.com', 'password' => 'x']);
         echo app()->version(), ' PHP ', PHP_VERSION, "\n";
@@ -209,6 +236,15 @@ switch ($step) {
 
     case 'note-restore': // <title>
         echo $json(['restored' => TablesNote::onlyTrashed()->where('title', $argv[2])->first()?->restore()]);
+        break;
+
+    case 'visits': // <app.timezone> <side> [times, to write them]
+        date_default_timezone_set($argv[2]);
+        foreach (array_filter(explode(',', $argv[4] ?? '')) as $time) {
+            $at = Illuminate\Support\Carbon::parse($time)->timezone($argv[2]);
+            TablesVisit::create(['side' => $argv[3], 'at' => $at, 'day' => $at, 'level' => TablesLevel::High]);
+        }
+        echo $json(TablesVisit::where('side', $argv[3])->orderBy('id')->get(['at', 'day', 'level']));
         break;
 
     case 'page': // [cursor]: two notes a page, by a date and the id.

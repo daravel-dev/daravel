@@ -18,7 +18,8 @@
 # E. notifications, both ways, with read_at.
 # F. Signed URLs of a path, both ways, with an end and without.
 # G. The down file of a shared storage/framework, both ways.
-# H. Models: encrypted, JSON, decimal and date casts, and soft deletes.
+# H. Models: encrypted, JSON, decimal, enum and date casts, dates of a time
+#    zone, and soft deletes.
 # I. Cursors of cursorPaginate, both ways.
 set -uo pipefail
 
@@ -209,6 +210,7 @@ for major in $VERSIONS; do
   check "Daravel is down with Laravel" '"status":503,"retry":"60","refresh":"15"' "$down"
   cookie=$(sed -E 's/.*"cookies":"([^"]*)".*/\1/' <<<"$(daravel request /rahasia)")
   check "Laravel's secret opens Daravel" '"body":"open"' "$(daravel request /open "$cookie")"
+  check "and a page that Laravel leaves open is open" '"body":"free"' "$(daravel request /free/1)"
   artisan up >/dev/null
   check "and up again" '"body":"open"' "$(daravel request /open)"
   dartisan down --secret=rahasia --retry=60 --refresh=15 >/dev/null
@@ -228,6 +230,18 @@ for major in $VERSIONS; do
   check "Laravel does not see what Daravel deleted" 'null' "$(laravel note-read "D deleted")"
   check "Daravel restores it" '"restored":true' "$(daravel note-restore "L deleted")"
   check "Laravel restores it" '"restored":true' "$(laravel note-restore "D deleted")"
+
+  # The hour New York has twice, the one it has not, and a day that is
+  # another one in UTC.
+  times=2026-11-01T05:30:00Z,2026-11-01T06:30:00Z,2026-03-08T07:30:00Z,2026-01-14T20:00:00Z
+  for zone in Asia/Makassar America/New_York; do
+    sql "delete from visits"
+    laravel visits "$zone" L "$times" >/dev/null
+    daravel visits "$zone" D "$times" >/dev/null
+    stored="select at, day, level from visits where side ="
+    same "$zone: Daravel stores the dates and enums Laravel stores" "$(rows "$stored 'L' order by id")" "$(rows "$stored 'D' order by id")"
+    same "and reads them as Laravel does" "$(laravel visits "$zone" L)" "$(daravel visits "$zone" L)"
+  done
 
   echo " cursors"
   first=$(laravel page)
