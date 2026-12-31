@@ -134,15 +134,19 @@ fuzz_target!(|b: &[u8]| {
                 None if client.take().is_some() => c.shutdown(std::net::Shutdown::Write).unwrap_or(()),
                 None => quiet += 1,
             }
-            turn(&mut say, &mut open, Duration::from_micros(200));
+            // What was written on this machine is there at once, and a turn that
+            // has nothing to say waits a whole millisecond, however little it is
+            // given: only the last does, for what comes late.
+            let wait = if quiet == 3 { Duration::from_millis(1) } else { Duration::ZERO };
+            turn(&mut say, &mut open, wait);
         }
         let mut here = Some(c);
         // Dart settles every request, also one that came behind another and
         // has its turn only now: one that nobody answers would keep its place,
         // and after ten of them the core takes nobody in.
-        for turns in 0.. {
+        for turns in 0u64.. {
             open.drain().for_each(|id| _ = react(&mut say, id, *seed % 5));
-            let stay = turn(&mut say, &mut open, Duration::from_millis(turns.min(1)));
+            let stay = turn(&mut say, &mut open, Duration::from_millis((turns / 4).min(1)));
             if let Some(mut c) = here.take() {
                 let _ = c.read(&mut [0; 1 << 16]);
             } else if stay == 0 {
