@@ -390,6 +390,17 @@ final class BroadcastAuthorization {
   final ChannelRegistry channels;
   final AuthManager _auth;
 
+  /// Writes the details of a member: what PHP has as an array may be a set
+  /// here, or what `where` gives.
+  static final JsonEncoder _userInfo = JsonEncoder(
+    (Object? value) => switch (value) {
+      Iterable<Object?>() => value.toList(),
+      DateTime() || Enum() || BigInt() => Response.jsonValue(value),
+      // ignore: avoid_dynamic_calls (as jsonEncode does)
+      _ => (value as dynamic).toJson(),
+    },
+  );
+
   /// Answers `POST /broadcasting/auth` with a signed authorization, or 403.
   Future<Response> handle(Request request) async {
     final input = await request.all();
@@ -442,10 +453,24 @@ final class BroadcastAuthorization {
       });
     }
     // As pusher-php-server: the user id as a string, user_info when given.
-    final channelData = jsonEncode({
-      'user_id': '${user!.authIdentifier}',
-      if (result is! bool) 'user_info': result,
-    });
+    final String channelData;
+    try {
+      channelData = _userInfo.convert({
+        'user_id': '${user!.authIdentifier}',
+        if (result is! bool) 'user_info': result,
+      });
+    } on JsonUnsupportedObjectError catch (error, stackTrace) {
+      // A 500 as in Laravel, where json_encode cannot take it either.
+      Error.throwWithStackTrace(
+        StateError(
+          'The callback for the channel [$channel] gave a value of type '
+          '${error.unsupportedObject.runtimeType}, which has no JSON: the '
+          "user's details are true, or a map of strings, numbers, booleans, "
+          'dates, lists, maps and objects with a toJson().',
+        ),
+        stackTrace,
+      );
+    }
     return Response.json(
       PusherSignature.authorizeChannel(
         key: config.appKey,

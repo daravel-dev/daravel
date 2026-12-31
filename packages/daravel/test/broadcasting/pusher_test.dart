@@ -79,6 +79,20 @@ void main() {
             channels
               ..channel('orders.{id}', (user, p) => p['id'] == '7')
               ..channel(
+                'info.{kind}',
+                (user, p) => switch (p['kind']) {
+                  'set' => {7, 9},
+                  'lazy' => [1, 2, 3].where((id) => id > 1),
+                  'values' => {
+                    'roles': {'admin'},
+                    'since': DateTime.utc(2026, 12, 31, 7, 30),
+                    'level': LogLevel.info,
+                  },
+                  'object' => {'user': Object()},
+                  _ => const Duration(seconds: 1),
+                },
+              )
+              ..channel(
                 'cache-chat.{room}',
                 (user, p) => {'name': (user as Member).name},
               )
@@ -348,7 +362,65 @@ void main() {
     },
   );
 
+  test('user_info is what a response would write, a set as the list that '
+      'PHP has for it', () async {
+    Future<Object?> info(String kind) async {
+      final (status, body) = await authorize(
+        '1.1',
+        'presence-info.$kind',
+        token: 'user-1',
+      );
+      expect(status, 200, reason: kind);
+      final data = jsonDecode(body['channel_data']! as String) as Map;
+      return data['user_info'];
+    }
+
+    expect(await info('set'), [7, 9]);
+    expect(await info('lazy'), [2, 3]);
+    expect(await info('values'), {
+      'roles': ['admin'],
+      'since': '2026-12-31T07:30:00.000000Z',
+      'level': 'info',
+    });
+  });
+
+  test('user_info that has no JSON is a 500 whose log names the channel and '
+      'what a callback may return', () async {
+    final logs = await app.run(() async {
+      final spy = Log.spy();
+      final statuses = [
+        for (final kind in ['object', 'duration'])
+          (await app.handle(
+            Request.fake(
+              method: 'POST',
+              path: '/broadcasting/auth',
+              headers: const {
+                'authorization': 'Bearer user-1',
+                'content-type': 'application/json',
+                'accept': 'application/json',
+              },
+              body: '{"socket_id":"1.1","channel_name":"presence-info.$kind"}',
+            ),
+          )).status,
+      ];
+      expect(statuses, [500, 500]);
+      return spy;
+    });
+    final errors = [
+      for (final record in logs.matching(LogLevel.error)) '${record.error}',
+    ];
+    expect(errors, [
+      allOf(
+        contains('[presence-info.object]'),
+        contains('gave a value of type Object'),
+        contains('a map of strings, numbers'),
+      ),
+      allOf(contains('[presence-info.duration]'), contains('Duration')),
+    ]);
+  });
+
   // Pusher: at most 164 characters, prefixes included, of `A-Z a-z 0-9`
+
   // and `_ - = @ , . ;`. A longer name never reaches the channel patterns,
   // whose matching time grows with it.
   test('/broadcasting/auth refuses a name Pusher does not allow', () async {
