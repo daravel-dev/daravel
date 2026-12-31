@@ -129,7 +129,21 @@ final class UpstreamProxy {
   /// The method is the one on the wire ([Request.originalMethod]), not a
   /// `_method` override: Laravel reads the override itself, and PHP parses
   /// a multipart body only for a `POST`.
+  ///
+  /// A [StateError] when a middleware has read a multipart form, or
+  /// [Request.bodyStream], before: nothing has these bytes any more, and the
+  /// upstream would get another request than the client sent. After
+  /// [Request.bytes] they are there, as they are for any other body.
   Future<Response> forward(Request request) async {
+    if (request.isBodySpent) {
+      throw StateError(
+        'The body of ${request.methodText} ${request.path} cannot go on to the '
+        'upstream: a middleware has read it before, as a multipart form or '
+        'with bodyStream(), and it is not kept. Let the middleware pass over '
+        'the requests of the upstream, or have it call '
+        '`await request.bytes()` first, which keeps the body in memory.',
+      );
+    }
     final HttpClientResponse answer;
     final deadline = Stopwatch()..start();
     HttpClientRequest? outgoing;

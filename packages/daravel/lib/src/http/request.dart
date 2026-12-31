@@ -1176,7 +1176,10 @@ final class Request {
             onDone: () {
               _ofBody.abortRead = null;
               if (total == 0) {
-                _ofBody.isStreamedAway = false; // There was none.
+                // There was none.
+                _ofBody
+                  ..isStreamedAway = false
+                  ..isFormSpent = false;
               }
               handOn();
               unawaited(controller.close());
@@ -1337,6 +1340,13 @@ final class Request {
   @internal
   bool get bodyStreamedAway => _bodyOrNull?.isStreamedAway ?? false;
 
+  /// Whether the client sent a body that nothing has as it came any more:
+  /// [bodyStream] gave it away, or a form was parsed as it arrived. After
+  /// [bytes] it is there each time.
+  @internal
+  bool get isBodySpent =>
+      bodyStreamedAway || (_bodyOrNull?.isFormSpent ?? false);
+
   /// The body as a stream that never exceeds [maxBodyBytes] (multipart
   /// bodies are parsed as they arrive instead of being buffered).
   Stream<List<int>> _limitedBody() {
@@ -1378,6 +1388,7 @@ final class Request {
           _bodyBytes = null;
           _ofBody
             ..isStreamedAway = false
+            ..isFormSpent = false
             ..forgetEmpty();
         }
         rethrow;
@@ -1499,8 +1510,11 @@ final class Request {
   }
 
   Future<Object?> _multipartBody(String boundary) async {
+    final arrives = _bodyBytes == null && _bodyStream != null;
     final form = _limitedBody();
-    final body = _ofBody..isParsing = true;
+    final body = _ofBody
+      ..isParsing = true
+      ..isFormSpent = arrives;
     try {
       final multipart = await parseMultipart(
         form,
@@ -2293,6 +2307,9 @@ final class _BodyState {
   bool refusalAwaitsRoute = false;
   bool isGone = false;
   bool isStreamedAway = false;
+
+  /// Whether a form was read off the connection as it was parsed.
+  bool isFormSpent = false;
 }
 
 /// What few requests have.

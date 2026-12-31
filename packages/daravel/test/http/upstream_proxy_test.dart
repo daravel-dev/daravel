@@ -13,6 +13,19 @@ final class _Seen {
   final List<int> body;
 }
 
+/// Does something with each request before the proxy has it.
+final class _Before implements Middleware {
+  const _Before(this.run);
+
+  final Future<void> Function(Request request) run;
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    await run(request);
+    return next(request);
+  }
+}
+
 /// A stand-in for the legacy application: echoes what it got and answers a
 /// few special paths.
 Future<(HttpServer, List<_Seen>)> legacyServer() async {
@@ -65,8 +78,20 @@ void main() {
   late HttpClient client;
   late Uri base;
 
+  /// What a global middleware does with a request before the proxy.
+  Future<void> Function(Request request)? before;
+  final logged = <String>[];
+
   Future<void> start(String upstream, {bool preserveHost = false}) async {
     app = Application.configure(basePath: Directory.systemTemp.path)
+        .withMiddleware(
+          (m) => m.use([_Before((request) async => before?.call(request))]),
+        )
+        .withExceptions(
+          (exceptions) => exceptions.report<StateError>(
+            (error, _, _) => logged.add(error.message),
+          ),
+        )
         .withEnv({
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
@@ -98,6 +123,8 @@ void main() {
   }
 
   setUp(() async {
+    before = null;
+    logged.clear();
     (legacy, seen) = await legacyServer();
     client = HttpClient()..autoUncompress = false;
     await start('http://127.0.0.1:${legacy.port}');
@@ -196,6 +223,92 @@ void main() {
     });
     expect(seen.single.body, payload);
   });
+
+  group('after a middleware has read', () {
+    final form = utf8.encode(
+      '--b\r\ncontent-disposition: form-data; name="a"\r\n\r\n1\r\n--b--\r\n',
+    );
+    const type = {'content-type': 'multipart/form-data; boundary=b'};
+
+    test('a JSON body, it goes on as it came', () async {
+      before = (request) => request.all();
+      final json = utf8.encode('{ "a" : 1.0 }');
+      final (response, _) = await send(
+        'POST',
+        '/legacy',
+        headers: {'content-type': 'application/json'},
+        body: json,
+      );
+      expect(response.statusCode, 200);
+      expect(seen.single.body, json);
+    });
+
+    test('a form whose bytes it has asked for first, it does too', () async {
+      before = (request) async {
+        await request.bytes();
+        expect((await request.all())['a'], '1');
+      };
+      final (response, _) = await send(
+        'POST',
+        '/legacy',
+        headers: type,
+        body: form,
+      );
+      expect(response.statusCode, 200);
+      expect(seen.single.body, form);
+    });
+
+    for (final (what, read) in <(String, Future<void> Function(Request))>[
+      ('a form', (request) => request.all()),
+      ('a stream', (request) => request.bodyStream().drain<void>()),
+    ]) {
+      for (final chunked in [false, true]) {
+        test('$what${chunked ? ' without a length' : ''}, Laravel gets nothing '
+            'and the log says why', () async {
+          before = read;
+          final request = await client.postUrl(base.resolve('/legacy'));
+          type.forEach(request.headers.set);
+          if (!chunked) {
+            request.contentLength = form.length;
+          }
+          request.add(form);
+          final response = await request.close();
+          await response.drain<void>();
+          expect(response.statusCode, 500);
+          expect(seen, isEmpty);
+          expect(logged.single, contains('request.bytes()'));
+        });
+      }
+    }
+  });
+
+  // Dart's own client sends an empty body with a length of 0.
+  for (final (what, read) in <(String, Future<void> Function(Request))>[
+    ('a stream', (request) => request.bodyStream().drain<void>()),
+    ('a form', (request) => request.all()),
+  ]) {
+    test('a chunked body without a byte that a middleware read as $what goes '
+        'on: nothing is lost', () async {
+      before = (request) async {
+        try {
+          await read(request);
+        } on BadRequestHttpException {
+          // No form at all: Laravel is to say what it makes of it.
+        }
+      };
+      final socket = await Socket.connect('127.0.0.1', base.port);
+      socket.write(
+        'POST /legacy HTTP/1.1\r\nhost: a\r\nconnection: close\r\n'
+        'content-type: multipart/form-data; boundary=b\r\n'
+        'transfer-encoding: chunked\r\n\r\n0\r\n\r\n',
+      );
+      final answer = await utf8.decoder.bind(socket).join();
+      socket.destroy();
+      expect(answer, startsWith('HTTP/1.1 200'));
+      expect(seen.single.body, isEmpty);
+      expect(logged, isEmpty);
+    });
+  }
 
   test('a _method override reaches Laravel as the POST the client sent, '
       'body intact', () async {

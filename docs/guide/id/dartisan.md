@@ -186,8 +186,10 @@ sebelum pindah ke versi minor baru.
 
 Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
 sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru,
-atau untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat.
-Yang ia ketahui adalah catatan versinya sendiri: jalankan
+untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat,
+atau untuk 1.38 mailable di queue yang menyebut queue-nya dan skrip deploy dengan
+`dartisan down` (sejak 1.38.0 ia juga membaca skrip shell, berkas CI dan container,
+unit, dan berkas `.env`). Yang ia ketahui adalah catatan versinya sendiri: jalankan
 `dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
 `dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`
 menemukan sisanya.

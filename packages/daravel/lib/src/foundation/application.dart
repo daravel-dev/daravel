@@ -853,15 +853,83 @@ final class Application {
   bool get servesBroadcastingOnly => _broadcastingOnly != null;
 
   /// The configuration checks [boot] runs besides `ConfigValidator`'s
-  /// defaults: the database's, the mail's, the queue's and those packages
-  /// registered with [ApplicationBuilder.withConfigCheck]. `dartisan doctor`
-  /// runs them too.
+  /// defaults: the database's, the mail's, the queue's, that of the drivers'
+  /// names and those packages registered with
+  /// [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
     MailConfig.check,
     _checkQueueConfig,
+    _checkDriverNames,
     ..._builder._configChecks,
   ]);
+
+  /// Warns of a cache store, a queue connection or a mail transport that
+  /// nothing has registered: only the first request that uses it would tell.
+  /// Of the booted application, which has what its providers registered.
+  Iterable<ConfigIssue> _checkDriverNames(Env env, ConfigRepository config) {
+    final cache = config.section<CacheConfig>();
+    ConfigIssue? unknown(
+      String setting,
+      String? name,
+      Set<String> known,
+      Iterable<String> Function() registered, [
+      String then = 'what uses it fails',
+    ]) {
+      if (name == null || known.contains(name)) {
+        return null;
+      }
+      final Iterable<String> names;
+      try {
+        // A provider may have extended the manager. Only for such a name is
+        // it made here.
+        names = registered();
+      } on Object {
+        return null; // One that cannot be built says so where it is used.
+      }
+      return names.contains(name)
+          ? null
+          : ConfigIssue(
+              ConfigIssueLevel.warning,
+              '$setting=$name is not defined (${names.join(', ')}): $then.',
+            );
+    }
+
+    final stores = {
+      ...const ['process', 'memory', 'array', 'file', 'database'],
+      ..._builder._cacheStores.keys,
+    };
+    final mails = {
+      ...const ['smtp', 'log', 'array'],
+      ..._builder._mailTransports.keys,
+    };
+    Iterable<String> cacheStores() => container.make<CacheManager>().storeNames;
+    return [
+      ?unknown('CACHE_STORE', cache.defaultStore, stores, cacheStores),
+      ?unknown(
+        'CACHE_LIMITER',
+        cache.limiter,
+        stores,
+        cacheStores,
+        'each server counts its rate limits by itself',
+      ),
+      ?unknown(
+        'QUEUE_CONNECTION',
+        config.section<QueueConfig>().defaultConnection,
+        {
+          ...const ['sync', 'memory', 'database'],
+          ..._builder._queueDrivers.keys,
+        },
+        () => container.make<QueueManager>().connectionNames,
+      ),
+      ?unknown(
+        'MAIL_MAILER',
+        config.section<MailConfig>().mailer,
+        mails,
+        () => mails,
+      ),
+    ];
+  }
 
   /// Warns when the database queue keeps unique-job locks where separate
   /// `queue:work` processes cannot release them: in a store that not every
@@ -1916,7 +1984,10 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
-    for (final issue in _checkQueueConfig(env, config)) {
+    for (final issue in [
+      ..._checkQueueConfig(env, config),
+      ..._checkDriverNames(env, config),
+    ]) {
       logger.warning('Config: ${issue.message}');
     }
     // Once, in the main isolate rather than in every worker. A test may
@@ -3124,6 +3195,13 @@ final class Application {
   /// Those of a child of [processes] are [childArguments], and are let
   /// through.
   ///
+  /// Given [arguments], also an empty list, it speaks for the program: a
+  /// start that fails (the port is taken, a setting is wrong, a provider does
+  /// not reach its database) is one line on stderr and the exit code 1, as
+  /// `dartisan serve` has it ([commandFailureReport]; `DARAVEL_DEBUG=true`
+  /// adds the stack trace). Without them the error is thrown, as is one that
+  /// is not reported that way.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -3157,9 +3235,10 @@ final class Application {
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
-    List<String> arguments = const <String>[],
+    List<String>? arguments,
   }) async {
-    if (arguments.isNotEmpty &&
+    if (arguments != null &&
+        arguments.isNotEmpty &&
         !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
       if (arguments.first == swapCommand) {
         // Not booted: the server that runs has all it needs.
@@ -3176,7 +3255,7 @@ final class Application {
       );
       return 64;
     }
-    if (arguments.isEmpty && swapArgumentLost()) {
+    if ((arguments == null || arguments.isEmpty) && swapArgumentLost()) {
       _writeToStderr(
         '`$swapCommand` was not started: bin/server.dart keeps its arguments '
         'to itself, so this would be a second server. Hand them on: '
@@ -3184,6 +3263,38 @@ final class Application {
         '`main(List<String> arguments)`.',
       );
       return 64;
+    }
+    if (arguments != null) {
+      try {
+        return await serveWith(
+          factory,
+          host: host,
+          port: port,
+          isolates: isolates,
+          embedQueue: embedQueue,
+          embedScheduler: embedScheduler,
+          embedWorkers: embedWorkers,
+          maxInFlight: maxInFlight,
+          maxQueueDelay: maxQueueDelay,
+          maxConcurrency: maxConcurrency,
+          concurrency: concurrency,
+          commandRunner: commandRunner,
+          processes: processes,
+          childArguments: childArguments,
+        );
+      } on Object catch (error, stackTrace) {
+        final report = commandFailureReport(error, stackTrace, const []);
+        if (report == null) {
+          rethrow;
+        }
+        _writeToStderr(report);
+        // Thrown, the error would end the process, whatever the boot left
+        // running. Not where a program runs this in an isolate of its own.
+        if (Isolate.current.debugName == 'main') {
+          await ExitBackstop.arm(const Duration(seconds: 1), 1, () async {});
+        }
+        return 1;
+      }
     }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after

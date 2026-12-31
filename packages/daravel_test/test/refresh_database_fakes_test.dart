@@ -1,5 +1,6 @@
 // ignore_for_file: invalid_use_of_internal_member (which fake is in place)
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -30,8 +31,8 @@ void main() {
   /// when it is over. [before] is the `setUpAll` of the group.
   void testThen(
     String description, {
-    required void Function() body,
-    required void Function() after,
+    required FutureOr<void> Function() body,
+    required FutureOr<void> Function() after,
     void Function()? before,
   }) => group(description, () {
     late void Function() putDisksBack;
@@ -43,18 +44,19 @@ void main() {
       }),
     );
     tearDownAll(
-      () => db.app.run(() {
+      () => db.app.run(() async {
         try {
           expect(ran, isTrue);
-          after();
+          await after();
         } finally {
           Mail.restore();
+          Http.factory.restore();
           putDisksBack();
         }
       }),
     );
-    db.test('in the test', () {
-      body();
+    db.test('in the test', () async {
+      await body();
       ran = true;
     });
   });
@@ -74,6 +76,49 @@ void main() {
       expect(isFaked(Notifications.manager.faked), isFalse, reason: 'Notif.');
       expect(isFaked(Broadcast.manager.faked), isFalse, reason: 'Broadcast');
       expect(Storage.disk('local'), isA<LocalDisk>());
+    },
+  );
+
+  group('a server', () {
+    late HttpServer server;
+    Future<String> asked() async =>
+        (await Http.get('http://127.0.0.1:${server.port}/')).body;
+
+    setUpAll(() async {
+      server = await HttpServer.bind('127.0.0.1', 0);
+      server.listen((request) async {
+        request.response.write('real');
+        await request.response.close();
+      });
+    });
+    tearDownAll(() => server.close(force: true));
+
+    testThen(
+      'Http.fake() of a test is gone after it',
+      body: () async {
+        Http.fake({'*': Http.response('faked')});
+        Http.preventStrayRequests();
+        expect(await asked(), 'faked');
+      },
+      after: () async => expect(await asked(), 'real'),
+    );
+  });
+
+  testThen(
+    'Http.fake() of a setUpAll stays, without what a test added',
+    before: () => Http.fake({'*a.test/*': Http.response('shared')}),
+    body: () async {
+      expect((await Http.get('http://a.test/')).body, 'shared');
+      Http.fake({
+        '*a.test/*': Http.response('own'),
+        '*b.test/*': Http.response('own'),
+      });
+      Http.preventStrayRequests();
+      expect((await Http.get('http://a.test/')).body, 'own');
+    },
+    after: () async {
+      expect((await Http.get('http://a.test/')).body, 'shared');
+      expect((await Http.get('http://b.test/')).body, isEmpty);
     },
   );
 

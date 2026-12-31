@@ -7,6 +7,19 @@ import 'package:dartisan_cli/src/project_commands.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+/// Tells each line that a build prints.
+final class _Lines implements Stdout {
+  _Lines(this.onLine);
+
+  final void Function(String line) onLine;
+
+  @override
+  void writeln([Object? object = '']) => onLine('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `dartisan build --no-sqlite` writes into the project's pubspec.yaml while
 /// it compiles: what becomes of the file when something comes between.
 void main() {
@@ -118,6 +131,97 @@ void main() {
     );
     expect(code, 3);
     expect(compiledWith, pubspec);
+  });
+
+  group('beside another build of the project', () {
+    /// Another process that has the lock of a build, until it is told to go.
+    Future<Process> other(FileLock kind) async {
+      final script = File(p.join(root.path, 'other.dart'))
+        ..writeAsStringSync('''
+import 'dart:io';
+void main(List<String> arguments) {
+  Directory('.dart_tool').createSync();
+  final file = File('.dart_tool/dartisan_build.lock')
+      .openSync(mode: FileMode.append)
+    ..lockSync(${kind == FileLock.shared ? 'FileLock.shared' : 'FileLock.exclusive'});
+  stdout.writeln('has it');
+  stdin.readLineSync();
+  file.closeSync();
+}
+''');
+      final process = await Process.start(Platform.resolvedExecutable, [
+        script.path,
+      ], workingDirectory: root.path);
+      addTearDown(() async {
+        process.kill();
+        await process.exitCode;
+      });
+      await process.stdout.transform(utf8.decoder).first;
+      return process;
+    }
+
+    /// Runs `build` with [arguments]; [compiles] completes when it compiles.
+    Future<int?> build(List<String> arguments, Completer<void> compiles) =>
+        IOOverrides.runZoned(
+          () =>
+              (CommandRunner<int>('dartisan', 'test')..addCommand(
+                    BuildCommand.withCompiler((_, _) async {
+                      compiles.complete();
+                      return 3; // Far enough.
+                    }),
+                  ))
+                  .run(['build', ...arguments]),
+          getCurrentDirectory: () => root,
+        );
+
+    for (final (arguments, kind) in [
+      (['--no-sqlite', '--force'], FileLock.exclusive),
+      (['--no-sqlite', '--force'], FileLock.shared),
+      (<String>[], FileLock.exclusive),
+    ]) {
+      final theirs = kind == FileLock.shared ? 'with' : 'without';
+      test('${arguments.isEmpty ? 'one with' : 'one without'} SQLite waits '
+          'until the one $theirs it has ended', () async {
+        final process = await other(kind);
+        final compiles = Completer<void>();
+        final code = build(arguments, compiles);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(compiles.isCompleted, isFalse);
+        expect(file.readAsStringSync(), pubspec);
+        process.stdin.writeln();
+        expect(await code.timeout(const Duration(seconds: 20)), 3);
+        expect(compiles.isCompleted, isTrue);
+        expect(file.readAsStringSync(), pubspec);
+      });
+    }
+
+    test('two that keep SQLite do not wait', () async {
+      await other(FileLock.shared);
+      expect(
+        await build([], Completer()).timeout(const Duration(seconds: 20)),
+        3,
+      );
+    });
+
+    test('one that gets no lock says so, and builds', () async {
+      // In place of the file, as nobody can open it.
+      Directory(p.join(root.path, '.dart_tool', 'dartisan_build.lock'))
+          .createSync(recursive: true);
+      final said = <String>[];
+      final code = await IOOverrides.runZoned(
+        () => build(['--no-sqlite', '--force'], Completer()),
+        stderr: () => _Lines(said.add),
+      );
+      expect(code, 3);
+      expect(said, [allOf(contains('dartisan_build.lock'), contains('lock'))]);
+    });
+
+    test('the next one has the lock again', () async {
+      for (var i = 0; i < 2; i++) {
+        final code = build(['--no-sqlite', '--force'], Completer());
+        expect(await code.timeout(const Duration(seconds: 20)), 3);
+      }
+    });
   });
 
   test('a section that the project wrote itself stays', () {

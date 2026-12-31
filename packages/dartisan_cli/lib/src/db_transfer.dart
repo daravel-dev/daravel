@@ -58,6 +58,22 @@ bool isOneDatabase(ConnectionConfig a, ConnectionConfig b) {
       );
 }
 
+/// [from] as the source of a transfer, whose transaction reads all tables as
+/// they were at one moment: MySQL takes the isolation of a transaction from its
+/// session, and `DB_ISOLATION_LEVEL` or the server may have another.
+ConnectionConfig _asSource(ConnectionConfig from) =>
+    from.driver != 'mysql' && from.driver != 'mariadb'
+    ? from
+    : ConnectionConfig(
+        driver: from.driver,
+        database: from.database,
+        host: from.host,
+        port: from.port,
+        username: from.username,
+        password: from.password,
+        options: {...from.options, 'isolation_level': 'REPEATABLE READ'},
+      );
+
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
 final class TransferReport {
   /// An empty report.
@@ -82,6 +98,12 @@ final class TransferReport {
 /// transaction: a failure leaves the target as it was. Values are adapted
 /// to the target's column types, and PostgreSQL sequences continue after
 /// the copied ids.
+///
+/// The source is read in one transaction, as it was at one moment, while the
+/// application goes on writing to it: an order never comes without its
+/// customer. On MySQL and MariaDB that takes tables of InnoDB and a connection
+/// at `REPEATABLE READ`, which is the servers' default (`isolation_level` of
+/// its options; `db:transfer` sees to it).
 final class DatabaseTransfer {
   /// Copies every table of [source] into [target], [chunk] rows at a time,
   /// running [migrations] on the target first when [migrate].
@@ -124,11 +146,73 @@ final class DatabaseTransfer {
   static const String ledger = 'migrations';
 
   /// Copies the data, or only reports what it would copy when [dryRun].
+  ///
+  /// Called inside a transaction of the caller on [source], it reads as that
+  /// transaction does: with PostgreSQL's default, `READ COMMITTED`, each query
+  /// sees what was written before it, and the tables are not of one moment.
   Future<TransferReport> run({bool dryRun = false}) async {
     final report = TransferReport();
     if (migrate && !dryRun) {
       report.migrated.addAll(await Migrator(target, migrations).run());
     }
+    return _atOneMoment(() => _transfer(report, dryRun: dryRun));
+  }
+
+  /// Runs [body], for which all tables of the source stay as they are when it
+  /// reads the first one. A caller's own transaction on the source is used as
+  /// it is. Once [body] is done, nothing that befalls the source undoes it.
+  Future<T> _atOneMoment<T>(Future<T> Function() body) async {
+    if (source.inTransaction) {
+      return body();
+    }
+    final dialect = source.dialectOf();
+    if (dialect != SqlDialect.sqlite) {
+      (T,)? done;
+      try {
+        return await source.transaction(() async {
+          if (dialect == SqlDialect.postgres) {
+            await (await source.executor()).execute(
+              'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+            );
+          }
+          final result = await body();
+          done = (result,);
+          return result;
+        });
+      } on Object {
+        // It has only read: how it ends changes nothing.
+        if (done case (final result,)) {
+          return result;
+        }
+        rethrow;
+      }
+    }
+    final mode =
+        '${(await source.select('PRAGMA journal_mode')).first.values.first}';
+    if (const {'delete', 'truncate', 'persist'}.contains(mode)) {
+      log?.call(
+        'The source file is not in WAL mode: whoever writes to it waits until '
+        'the copy has ended, or fails with "database is locked".',
+      );
+    }
+    // `transaction` begins with the lock of the one writer, and would keep the
+    // application from writing until the copy has ended.
+    await source.statement('BEGIN');
+    try {
+      return await body();
+    } finally {
+      try {
+        await source.statement('ROLLBACK');
+      } on Object {
+        // SQLite has ended it. It has only read: what [body] says counts.
+      }
+    }
+  }
+
+  Future<TransferReport> _transfer(
+    TransferReport report, {
+    required bool dryRun,
+  }) async {
     final sourceSchema = SchemaBuilder(await source.executor());
     final targetSchema = SchemaBuilder(await target.executor());
     final sourceTables = (await sourceSchema.getTables())
@@ -201,6 +285,9 @@ final class DatabaseTransfer {
           '--truncate to replace them.',
         );
       }
+    }
+    if (source.dialectOf() == SqlDialect.postgres) {
+      await _usePlainTexts(await source.executor());
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
@@ -401,13 +488,7 @@ final class DatabaseTransfer {
         }
         query = query.offset(offset);
       }
-      final page = query.limit(chunk);
-      final rows = written.isEmpty
-          ? await page.get()
-          : await source.transaction(() async {
-              await _usePlainTexts(await source.executor());
-              return page.get();
-            });
+      final rows = await query.limit(chunk).get();
       if (rows.isEmpty) {
         return copied;
       }
@@ -1033,7 +1114,7 @@ final class DbTransferCommand extends DaravelCommand {
       return 64;
     }
     final db = app.container.make<DatabaseManager>();
-    final source = db.forConnection('source', from);
+    final source = db.forConnection('source', _asSource(from));
     final target = db.forConnection('target', to);
     final only = (r['tables'] as List<String>).toSet();
     try {
@@ -1041,6 +1122,12 @@ final class DbTransferCommand extends DaravelCommand {
         '${r['dry-run'] == true ? 'Would copy' : 'Copying'} '
         '${describeConnection(from)} → ${describeConnection(to)}',
       );
+      if (r['dry-run'] != true) {
+        stdout.writeln(
+          '  The source is read as it is at the start: what is written to it '
+          'meanwhile is not copied.',
+        );
+      }
       final report = await DatabaseTransfer(
         source: source,
         target: target,

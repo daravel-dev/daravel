@@ -24,12 +24,12 @@ import 'command.dart' as command show dartisan;
 /// ```
 ///
 /// Fakes (`Event.fake()`, `Queue.fake()`) and the [Clock] are restored after
-/// every test. Those of `Mail`, `Notifications`, `Broadcast` and `Storage`
-/// go back to what they were before it: what the test or a `setUp` faked is
-/// taken out, what a `setUpAll` faked for its tests stays, and so with a disk
-/// that is registered with `Storage.manager.extend`. `Http.fake()` is
-/// left as it is. Application transactions inside a test become savepoints
-/// and their after-commit callbacks still fire.
+/// every test. Those of `Mail`, `Notifications`, `Broadcast`, `Storage` and
+/// `Http` go back to what they were before it: what the test or a `setUp`
+/// faked is taken out, what a `setUpAll` faked for its tests stays, and so
+/// with a disk that is registered with `Storage.manager.extend`. Application
+/// transactions inside a test become savepoints and their after-commit
+/// callbacks still fire.
 final class DatabaseTestHarness {
   DatabaseTestHarness._(this._create, {this.seed = false});
 
@@ -91,11 +91,13 @@ final class DatabaseTestHarness {
     final notifications = container.resolved<NotificationManager>()?.faked;
     final broadcasts = container.resolved<BroadcastManager>()?.faked;
     final putDisksBack = container.make<StorageManager>().hold();
+    final putHttpBack = container.make<HttpClientFactory>().hold();
     _putBack = () {
       container.resolved<Mailer>()?.faked = mail;
       container.resolved<NotificationManager>()?.faked = notifications;
       container.resolved<BroadcastManager>()?.faked = broadcasts;
       putDisksBack();
+      putHttpBack();
     };
   }
 
