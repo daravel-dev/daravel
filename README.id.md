@@ -694,7 +694,7 @@ macOS, dan Windows; `daravel_reverb_client` satu-satunya paket yang juga ditujuk
 Flutter.
 
 ## CLI dartisan
-<!-- sha256:d386176286d2 -->
+<!-- sha256:710d536c978f -->
 
 Di terminal, `dartisan` dibuka dengan banner singkat dan command yang
 dikelompokkan seperti `php artisan list` (teks usage polos saat di-pipe atau
