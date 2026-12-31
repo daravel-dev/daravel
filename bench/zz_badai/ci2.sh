@@ -9,6 +9,7 @@ ulimit -n 65536 2> /dev/null || ulimit -n "$(ulimit -Hn)"
 nproc; grep -m1 "model name" /proc/cpuinfo; uname -r; cat /proc/sys/net/core/somaxconn
 declare -A ways=(
   [A]="ZZ_HOLD=0" [B]="ZZ_HOLD=1" [C]="ZZ_DOOR=1 ZZ_PORTION=0" [D]="ZZ_DOOR=2 ZZ_PORTION=0"
+  [H]="ZZ_BEHIND=5000" [I]="ZZ_BEHIND=20000" [J]="ZZ_BEHIND=50000"
   [E]="ZZ_LISTEN=1 ZZ_PORTION=0" [F]="ZZ_LISTEN=1 ZZ_DOOR=2 ZZ_PORTION=0" [G]="ZZ_LISTEN=1 ZZ_DOOR=1 ZZ_PORTION=0" )
 for round in $(seq 1 "$rounds"); do for factor in $factors; do for n in ${WAYS:-A B C D E F G}; do
   env ${ways[$n]} APP_ENV=production APP_KEY=base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE= APP_PORT=$port APP_ISOLATES=1 DB_DATABASE=:memory: \
@@ -22,4 +23,4 @@ for round in $(seq 1 "$rounds"); do for factor in $factors; do for n in ${WAYS:-
   echo "$n $engine ${factor}x cpu=$((c1-c0))cs mem=${m}MB $r"
   kill -TERM $p; wait $p 2> /dev/null || true; sleep 1
 done; done; done
-grep -v INFO /tmp/server.log | tail -5
+grep -v INFO /tmp/server.log | tail -5 || true

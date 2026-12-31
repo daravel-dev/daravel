@@ -3633,7 +3633,9 @@ final class ServerEngine {
   /// the smallest handlers a fifth slower, where a few hundred connections had
   /// the next request ready at any moment. For less than this nobody else needs
   /// a turn so soon.
-  static const int _behindUs = 50000;
+  static final int _behindUs = int.parse(
+    Platform.environment['ZZ_BEHIND'] ?? '50000',
+  );
 
   /// Answers [httpRequest] of [connection], or refuses it: it came at
   /// [arrived], it is [now], and it has waited for its turn for [waitedUs].
