@@ -853,15 +853,83 @@ final class Application {
   bool get servesBroadcastingOnly => _broadcastingOnly != null;
 
   /// The configuration checks [boot] runs besides `ConfigValidator`'s
-  /// defaults: the database's, the mail's, the queue's and those packages
-  /// registered with [ApplicationBuilder.withConfigCheck]. `dartisan doctor`
-  /// runs them too.
+  /// defaults: the database's, the mail's, the queue's, that of the drivers'
+  /// names and those packages registered with
+  /// [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
     MailConfig.check,
     _checkQueueConfig,
+    _checkDriverNames,
     ..._builder._configChecks,
   ]);
+
+  /// Warns of a cache store, a queue connection or a mail transport that
+  /// nothing has registered: only the first request that uses it would tell.
+  /// Of the booted application, which has what its providers registered.
+  Iterable<ConfigIssue> _checkDriverNames(Env env, ConfigRepository config) {
+    final cache = config.section<CacheConfig>();
+    ConfigIssue? unknown(
+      String setting,
+      String? name,
+      Set<String> known,
+      Iterable<String> Function() registered, [
+      String then = 'what uses it fails',
+    ]) {
+      if (name == null || known.contains(name)) {
+        return null;
+      }
+      final Iterable<String> names;
+      try {
+        // A provider may have extended the manager. Only for such a name is
+        // it made here.
+        names = registered();
+      } on Object {
+        return null; // One that cannot be built says so where it is used.
+      }
+      return names.contains(name)
+          ? null
+          : ConfigIssue(
+              ConfigIssueLevel.warning,
+              '$setting=$name is not defined (${names.join(', ')}): $then.',
+            );
+    }
+
+    final stores = {
+      ...const ['process', 'memory', 'array', 'file', 'database'],
+      ..._builder._cacheStores.keys,
+    };
+    final mails = {
+      ...const ['smtp', 'log', 'array'],
+      ..._builder._mailTransports.keys,
+    };
+    Iterable<String> cacheStores() => container.make<CacheManager>().storeNames;
+    return [
+      ?unknown('CACHE_STORE', cache.defaultStore, stores, cacheStores),
+      ?unknown(
+        'CACHE_LIMITER',
+        cache.limiter,
+        stores,
+        cacheStores,
+        'each server counts its rate limits by itself',
+      ),
+      ?unknown(
+        'QUEUE_CONNECTION',
+        config.section<QueueConfig>().defaultConnection,
+        {
+          ...const ['sync', 'memory', 'database'],
+          ..._builder._queueDrivers.keys,
+        },
+        () => container.make<QueueManager>().connectionNames,
+      ),
+      ?unknown(
+        'MAIL_MAILER',
+        config.section<MailConfig>().mailer,
+        mails,
+        () => mails,
+      ),
+    ];
+  }
 
   /// Warns when the database queue keeps unique-job locks where separate
   /// `queue:work` processes cannot release them: in a store that not every
@@ -1916,7 +1984,10 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
-    for (final issue in _checkQueueConfig(env, config)) {
+    for (final issue in [
+      ..._checkQueueConfig(env, config),
+      ..._checkDriverNames(env, config),
+    ]) {
       logger.warning('Config: ${issue.message}');
     }
     // Once, in the main isolate rather than in every worker. A test may

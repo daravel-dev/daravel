@@ -1,6 +1,7 @@
 ### Added
 
 - `dartisan upgrade` names what 1.38 changes and no compiler reports: queued mailables with a `queue`, `connection` or `delay` of their own, scripts and scheduled tasks that run `dartisan down`, and where a server with `APP_PROCESSES` above 1 or `SERVER_SWAP=true` is set up, which must be stopped before the new one starts. For 1.37 it names the scripts with `migrate:rollback --step`. It reads shell scripts, CI and container files, units and `.env` files for that.
+- The start of an application warns of a `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_CONNECTION` or `MAIL_MAILER` that nothing has registered, with the names there are, and so does `dartisan doctor`. A name that was mistyped came out with the first request that used it, as a `500`; rate limits went on without a word but one in the log, counted by each server for itself.
 
 ### Changed
 
