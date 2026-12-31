@@ -2722,11 +2722,9 @@ hendak Anda migrasikan:
 
 - Worker (`queue:work`, yang tertanam di server, dan milik Horizon) tidak
   mengambil job baru. Prosesnya tidak berakhir: ia menunggu, memeriksa lagi
-  setiap `--sleep`, dan melanjutkan setelah `up`. Job yang sedang berjalan saat
-  `down` datang tetap diselesaikan, dan worker yang saat itu sedang memeriksa
-  queue-nya masih bisa mengambil satu job, seperti di Laravel, jadi beri waktu
-  sebelum Anda mulai. `queue:work --stop-when-empty` dan `--once` berakhir
-  tanpa mengambil job. `queue:work --force`, dan supervisor Horizon dengan
+  setiap `--sleep`, dan melanjutkan setelah `up`. `down` tidak langsung
+  diketahuinya: lihat di bawah. Dengan `--stop-when-empty` atau `--once`,
+  `queue:work` berakhir tanpa mengambil job. `queue:work --force`, dan supervisor Horizon dengan
   `force: true`, tetap bekerja. Worker yang tertanam di server tidak punya
   setelan ini: aplikasi yang job-nya harus tetap dikerjakan selama down
   menjalankan `queue:work --force` di sampingnya.
@@ -2734,6 +2732,26 @@ hendak Anda migrasikan:
   alasan `maintenance`), dan tidak disusulkan setelah `up`. Task dengan
   `evenInMaintenanceMode()` tetap berjalan. Task yang bertugas mengakhiri
   maintenance itu sendiri (`schedule.command('up')`) memerlukannya.
+
+**Job masih berjalan saat `down` selesai.** Job yang sudah dimulai worker
+berjalan sampai akhir, selama apa pun itu, dan sesaat kemudian worker masih
+bisa memulai job lagi: satu job bila ia sedang memeriksa queue-nya, dan dengan
+store bersama ([Beberapa server](#beberapa-server)) berapa pun jumlahnya selama
+paling lama satu detik, karena hasil pembacaannya disimpan selama itu. Task
+scheduler yang sudah dimulai juga berjalan terus. Jadi, sebelum migrasi yang
+tidak boleh bertemu dengan job, pilih salah satu:
+
+- tunggu satu atau dua detik setelah `down`, lalu tunggu job yang sedang
+  berjalan. `dartisan horizon:list` menunjukkan worker Horizon mana yang
+  sibuk. Untuk `queue:work` tidak ada command yang menunjukkannya; di queue
+  `database`, baris tabel `jobs` yang `reserved_at`-nya terisi adalah job yang
+  sedang dipegang worker; atau
+- hentikan worker setelah `down`. Process manager menunggu `queue:work` ketika
+  Anda menghentikan service-nya, dan `dartisan horizon:terminate --wait`
+  menunggu Horizon; keduanya mematikan job yang berjalan lebih lama dari batas
+  waktunya (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`), jadi atur batas itu
+  di atas job terlama Anda. Worker yang sementara itu dijalankan lagi
+  mendapati aplikasi sedang down, lalu menunggu.
 
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;

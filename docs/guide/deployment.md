@@ -2516,17 +2516,33 @@ take the application down to migrate:
 
 - A worker (`queue:work`, the embedded one, Horizon's) takes no new job. It
   does not end: it waits, looks again every `--sleep` and goes on after `up`.
-  The job that it runs when `down` comes is finished, and a worker that is
-  just asking its queues may still take one, as in Laravel, so give them the
-  time before you begin. `queue:work --stop-when-empty` and `--once` end
-  without a job. `queue:work --force`, and a Horizon supervisor with
-  `force: true`, work all the same. The embedded worker has no such setting:
-  an application that needs its jobs done while it is down runs
-  `queue:work --force` beside it.
+  It does not notice `down` at once: see below. With `--stop-when-empty` or
+  `--once`, `queue:work` ends without a job. `queue:work --force`, and a
+  Horizon supervisor with `force: true`, work all the same. The embedded
+  worker has no such setting: an application that needs its jobs done while
+  it is down runs `queue:work --force` beside it.
 - A scheduled task that is due is skipped (`ScheduledTaskSkipped` with reason
   `maintenance`), and is not made up for after `up`. A task with
   `evenInMaintenanceMode()` runs. One that is to end the maintenance itself
   (`schedule.command('up')`) needs it.
+
+**Jobs still run when `down` returns.** What a worker has begun goes on to its
+end, however long that takes, and for a moment it may begin more: one job when
+it was just asking its queues, and with a shared store
+([Several servers](#several-servers)) any number for up to a second, since it
+keeps what it read for that long. A task of the scheduler that has begun goes
+on as well. So before a migration that a job must not meet, either
+
+- wait a second or two after `down`, and then for the jobs that run.
+  `dartisan horizon:list` shows which workers of Horizon are busy. No command
+  shows it for `queue:work`; on the `database` queue the rows of `jobs` with
+  a `reserved_at` are the jobs that workers have; or
+- stop the workers after `down`. A process manager waits for `queue:work`
+  when you stop its service, and `dartisan horizon:terminate --wait` for
+  Horizon; both kill what runs longer than their time limit
+  (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`), so set that above your
+  longest job. One that is started again meanwhile finds the application down
+  and waits.
 
 `down` and `up` boot the application, in the project's root even when run
 from a directory under it, to find where maintenance mode is kept; if a
