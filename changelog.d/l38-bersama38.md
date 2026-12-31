@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- `queue:failed`, `queue:retry` and Horizon read a `failed_jobs` with a row whose `uuid` is NULL, which Laravel's driver `database` of failed jobs (`queue.failed.driver`) writes, and the rows from before the column was added have: one such row ended the whole list with a type error. Such a job is named by its row id (`queue:retry 12`).
 - The migration `CreateFeaturesTable` keeps a `features` that is there. Since Laravel 11 Pennant publishes its migration under the date of that day, and `dartisan migrate` stopped at a table that exists.
 - The migration `CreatePersonalAccessTokensTable` keeps a `personal_access_tokens` that is there. Since Laravel 11 `php artisan install:api` gives Sanctum's migration the date of that day, so it did not count as done here, and `dartisan migrate` stopped at a table that exists.
 - A `personal_access_tokens` made by Sanctum 2, without `expires_at`, is named at `dartisan migrate`. The first `Auth.issueToken` failed with an SQL error.

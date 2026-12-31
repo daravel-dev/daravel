@@ -148,6 +148,26 @@ void main() {
     expect(await db.table('failed_jobs').whereNull('uuid').count(), 1);
   });
 
+  test("a failed job of Laravel's driver `database`, which writes no uuid, is "
+      'named by its row id', () async {
+    await Migrator(db, migrations).run();
+    await schema.table('failed_jobs', (table) {
+      table.string('uuid').nullable().change();
+    });
+    await db.table('failed_jobs').insert({
+      'connection': 'redis',
+      'queue': 'default',
+      'payload': '{}',
+      'exception': 'e',
+    });
+    final failed = DatabaseFailedJobProvider(db);
+
+    final job = (await failed.all()).single;
+
+    expect(job.uuid, '1');
+    expect((await failed.find(job.uuid))?.id, 1);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();

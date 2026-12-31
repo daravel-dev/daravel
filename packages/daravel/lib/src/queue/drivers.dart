@@ -532,7 +532,9 @@ final class QueuedJobView {
   /// takes).
   final Object id;
 
-  /// The dispatch's UUID (empty when the payload has none).
+  /// The dispatch's UUID (empty when the payload has none). Where the table has
+  /// none for it, as Laravel's driver `database` of failed jobs leaves it, the
+  /// row id, by which it is retried and forgotten too.
   final String uuid;
 
   /// The registered job name.
@@ -2436,7 +2438,7 @@ final class DatabaseFailedJobProvider
 
   static FailedJob _fromRow(Map<String, Object?> row) => FailedJob(
     id: row['id']!,
-    uuid: row['uuid'] as String,
+    uuid: row['uuid'] as String? ?? '${row['id']}',
     connection: row['connection'] as String,
     queue: row['queue'] as String,
     payload: row['payload'] as String,
