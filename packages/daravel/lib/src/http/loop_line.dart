@@ -57,7 +57,7 @@ final class LoopLine<T> {
   static const int atOnce = 8;
 
   /// The largest handful.
-  static const int most = 64;
+  static const int most = 128;
 
   /// How long a turn should last at most.
   static const int turnUs = 5000;
