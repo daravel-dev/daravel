@@ -20,11 +20,16 @@ final class HandlerGate {
     this.most,
     this.onWaiting,
     this.door,
+    this.stillToCome,
     this._clock = ServeClock.read,
   });
 
   /// Whom the line has no room for; `null` where nobody is refused for it.
   final LineDoor? door;
+
+  /// How many requests have been read, and wait for their turn of the event
+  /// loop before they come here.
+  final int Function()? stillToCome;
 
   final int Function() _clock;
 
@@ -168,9 +173,13 @@ final class HandlerGate {
   /// told when the line was one.
   void refused() {
     if (door case final door? when nextWaitUs() > door.limitUs) {
-      door.refused(before: before);
+      door.refused(before: _known);
     }
   }
+
+  /// [before], and those that are [stillToCome]: a burst is as large as both,
+  /// however few of it have come this far.
+  int get _known => before + (stillToCome?.call() ?? 0);
 
   /// Takes a handler for the caller: `null` when one was free, otherwise
   /// the caller's turn, which completes with `true` when a handler is its
@@ -221,7 +230,7 @@ final class HandlerGate {
   /// Tells the [door] that a turn comes back, if all are taken.
   void _end() {
     if (!_hasTurn) {
-      door?.ended(_clock(), before: before, turns: _limit);
+      door?.ended(_clock(), before: _known, turns: _limit);
     }
   }
 }

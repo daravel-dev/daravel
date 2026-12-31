@@ -1,7 +1,7 @@
-/// `dart:io` hands over each request in a turn of the event loop of its own.
-/// Were each begun as it comes, whatever came later would wait for all of
-/// them. While the loop is behind they stand in a line instead, and a handful
-/// is begun in a turn.
+/// `dart:io` hands over each request in a turn of the event loop of its own,
+/// and the native engine all that have come in one. Were each begun as it is
+/// handed over, whatever came later would wait for all of them. They stand in
+/// a line instead, and a handful is begun in a turn.
 library;
 
 import 'dart:async';
@@ -95,6 +95,20 @@ void main() {
     await _burst(engine.port!, 100, '/work/5');
     expect(begun, 100);
     expect(atTimer, lessThan(40));
+  });
+
+  test('the queue delay tells how long the first of them has waited', () async {
+    await serve();
+    var longest = Duration.zero;
+    onBegun = () {
+      if (engine.queueDelay > longest) {
+        longest = engine.queueDelay;
+      }
+    };
+    // Half a second of work.
+    await _burst(engine.port!, 100, '/work/5');
+    expect(longest, greaterThan(const Duration(milliseconds: 300)));
+    expect(engine.queueDelay, lessThan(const Duration(milliseconds: 100)));
   });
 
   test('a stop answers those that wait in line, also when that takes longer '

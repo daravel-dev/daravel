@@ -1179,6 +1179,8 @@ final class ServerEngine {
     zone: () => _zone,
   );
 
+  int _inLine() => _line.length;
+
   /// Who has waited for too long when their turn comes, by
   /// [ServeOptions.maxQueueDelay]; `null` without it.
   late final LoopPatience? _patience = switch (options.maxQueueDelay) {
@@ -1260,11 +1262,13 @@ final class ServerEngine {
       most: controller.max,
       onWaiting: onWaiting,
       door: _door,
+      stillToCome: _inLine,
     ),
     (_, final int limit) when limit > 0 => HandlerGate(
       limit,
       onWaiting: onWaiting,
       door: _door,
+      stillToCome: _inLine,
     ),
     _ => null,
   };
@@ -1411,9 +1415,17 @@ final class ServerEngine {
   /// everybody in line had been let in.
   ///
   /// While more requests arrive than the worker answers, it is how long the
-  /// next request would wait for a handler, when that is the most.
-  Duration get queueDelay =>
-      Duration(microseconds: _queueDelayUs(ServeClock.read()));
+  /// next request would wait for a handler, when that is the most; or how long
+  /// the first of those has waited that were read and have yet to begin.
+  Duration get queueDelay {
+    final nowUs = ServeClock.read();
+    final delayUs = _queueDelayUs(nowUs);
+    return Duration(
+      microseconds: options.maxQueueDelay != null && _line.isNotEmpty
+          ? max(delayUs, nowUs - _line.first.since)
+          : delayUs,
+    );
+  }
 
   int _queueDelayUs(int nowUs) {
     if (options.maxQueueDelay == null) {
@@ -2568,7 +2580,7 @@ final class ServerEngine {
       options.port,
       shared: options.shared,
       heardAgain: () => RequestFramingSocket.heardAgain,
-      inLine: () => _line.length,
+      inLine: _inLine,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
       wrap: (connection) => RequestFramingSocket(

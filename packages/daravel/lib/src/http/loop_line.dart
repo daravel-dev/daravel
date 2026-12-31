@@ -56,9 +56,10 @@ final class LoopLine<T> {
   final Queue<T> _line = Queue<T>();
   bool _isPlanned = false;
 
-  /// How many are in line, and whether anybody is.
+  /// How many are in line, whether anybody is, and who will be the next.
   int get length => _line.length;
   bool get isNotEmpty => _line.isNotEmpty;
+  T get first => _line.first;
 
   /// No more than [atOnce] while nobody is in line.
   int _handful = atOnce;
