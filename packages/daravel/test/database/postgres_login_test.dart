@@ -8,6 +8,8 @@ import 'package:daravel/src/database/postgres/pg_login.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import '../support/own_time.dart';
+
 import 'support/fake_postgres.dart';
 
 /// The login of Daravel's own PostgreSQL connection: what it answers, and
@@ -185,13 +187,14 @@ void main() {
     test('asks for many rounds holds nothing up', () async {
       final it = login();
       ask(it, 10, offer);
-      final watch = Stopwatch()..start();
+      // What this isolate does itself: the rounds are two seconds of work.
+      final time = OwnTime();
       final answer = asked(
         it,
         11,
         'r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=300000',
       );
-      expect(watch.elapsedMilliseconds, lessThan(100));
+      expect(time.elapsedMicroseconds, lessThan(100000));
       expect(answer, isA<Future<Uint8List>>());
       // Nor may it go on while that is worked out.
       expect(() => ask(it, 12, 'v='), refuses('out of turn'));
