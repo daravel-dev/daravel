@@ -2085,7 +2085,7 @@ final class Request {
     Map<String, String> attributes = const <String, String>{},
   }) async {
     final plan = RulePlan.of(rules);
-    Map<String, Object>? refusals;
+    PlanRun? refused;
     if (plan != null) {
       final input = _readInput();
       final fields = input is Future<Map<String, Object?>>
@@ -2095,21 +2095,23 @@ final class Request {
       final data = plan.validated(fields);
       if (data != null) {
         if (plan.waits) {
-          final run = plan.run(fields, Container.currentOrNull);
+          final run = plan.run(fields, data, Container.currentOrNull);
           for (var answer = run.next(); answer != null; answer = run.next()) {
             run.take(await answer);
           }
-          refusals = run.refusals;
+          if (run.refusals != null) {
+            refused = run;
+          }
         }
-        if (refusals == null) {
+        if (refused == null) {
           return data;
         }
       }
     }
-    final input = _all();
+    final input = refused?.checked ?? _all();
     final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
-      refusals ?? rules,
+      refused?.refusals ?? rules,
       messages: messages,
       attributes: attributes,
       container: Container.currentOrNull,
