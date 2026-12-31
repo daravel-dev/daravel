@@ -4221,9 +4221,12 @@ final class _MySqlExecutor
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const [],
-  ]) async {
-    _ensureOpen();
-    final id = await _run(sql, bindings, (result) => result.lastInsertID);
+  ]) => _isOver
+      ? Future.error(_tooLate, StackTrace.current)
+      : _run(sql, bindings, _insertedId);
+
+  static Object? _insertedId(my.IResultSet result) {
+    final id = result.lastInsertID;
     if (id == BigInt.zero) {
       return null;
     }
