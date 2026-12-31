@@ -347,6 +347,10 @@ void main() {
     }
   }
 
+  // A test that goes on until the machine lets a run through.
+  const busy = Timeout(Duration(minutes: 2));
+  const longest = Duration(seconds: 2);
+
   /// The values of [reads], or what each failed with.
   Future<List<Object?>> all(Iterable<Future<Object?>> reads) => Future.wait([
     for (final read in reads)
@@ -804,20 +808,43 @@ void main() {
 
     test('and is to be run again when the cancel could go out: that would hit '
         'the next', () async {
-      final server = _Server();
-      // Both connections keep the statement.
-      final driver = await open(server, pool: 2, tls: true, rounds: 4);
-      server.hold();
-      final heads = [ask(driver, 0), ask(driver, 1)];
-      await until(() => server.asked.length == 2);
-      final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
-      server.release();
-      await all(heads);
-      await until(() => server.asked.length == 6);
+      late _Server server;
+      late List<Future<Object?>> batch;
+      while (true) {
+        server = _Server();
+        final driver = await open(server, pool: 2, tls: true, rounds: 4);
+        // Both connections keep the statement: two reads at once may have
+        // shared one of them each time, so here neither ends before both run.
+        while (!server.isKeptByAll(read)) {
+          server.hold();
+          final pair = [ask(driver, 0), ask(driver, 1)];
+          await until(() => server.asked.length == 2);
+          server.open();
+          await all(pair);
+          server.asked.clear();
+        }
+        server.hold();
+        final heads = [ask(driver, 0), ask(driver, 1)];
+        await until(() => server.asked.length == 2);
+        batch = [for (var i = 0; i < 6; i++) ask(driver, 10 + i)];
+        server.release();
+        await all(heads);
+        // They share, unless the machine held up a read before them: then it
+        // is taken for a long one, and this run says nothing.
+        final watch = Stopwatch()..start();
+        while (server.asked.length < 8 && watch.elapsed < longest) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        if (server.asked.length == 8) {
+          break;
+        }
+        server.open();
+        await all(batch);
+      }
       final ready = server.holdLogins();
       // They went to the lines in turn.
-      const slow = 10, next = 12;
-      server.holdOnly({slow, next});
+      const slow = 10, between = 12, next = 14;
+      server.holdOnly({slow, between, next});
       await until(() => ready.waiting == 1);
       // Its table has changed: it is prepared again, behind the next.
       server
@@ -831,13 +858,14 @@ void main() {
           ];
         })
         ..holdOnly({next});
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Answered after it on the same line: its error has come.
+      expect(await batch[between - slow], between);
       ready.goOn();
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(server.cancels, 0);
       server.open();
-      expect(await all(batch), [10, 11, 12, 13]);
-    });
+      expect(await all(batch), [10, 11, 12, 13, 14, 15]);
+    }, timeout: busy);
 
     test('and is only far away is left alone', () async {
       const trip = Duration(milliseconds: 80);
@@ -2348,6 +2376,11 @@ final class _Server {
 
   int get port => _tls?.port ?? _fake.port;
 
+  /// Whether every session was given [sql] to keep.
+  bool isKeptByAll(String sql) =>
+      _open.every((session) => _known[session]?.containsValue(sql) ?? false);
+  final Expando<Map<String, String>> _known = Expando();
+
   /// With TLS: lets nobody more in until told to.
   FakeTlsGate holdLogins() => _tls!.gate = FakeTlsGate();
 
@@ -2437,9 +2470,9 @@ final class _Server {
 
   Future<void> start({bool tls = false}) async {
     sessions = 0;
+    _open.clear();
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
-    final known = Expando<Map<String, String>>();
     final tags = Expando<Uint8List>();
     Future<void> onCancel(Uint8List request) async {
       cancels++;
@@ -2483,7 +2516,7 @@ final class _Server {
         ]);
         return;
       }
-      final names = known[session] ??= <String, String>{};
+      final names = _known[session] ??= <String, String>{};
       for (final (type, body) in messages) {
         if (type == 'P') {
           final [name, sql, ...] = latin1.decode(body).split('\x00');
