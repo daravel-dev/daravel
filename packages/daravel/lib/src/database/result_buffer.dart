@@ -474,27 +474,46 @@ void _putTwo(Uint8List out, int at, int value) {
 /// Writes the day that is [days] after 2000-01-01, `2024-01-01`, for one from
 /// [_firstDay] to [_lastDay].
 int _putDay(int days, Uint8List out, int at) {
-  // Days since 0000-03-01, in eras of 400 years, so that the leap day is the
-  // last of a year (Howard Hinnant, "chrono-Compatible Low-Level Date
-  // Algorithms", civil_from_days).
-  final z = days + 730425;
-  final era = z ~/ 146097;
-  final dayOfEra = z - era * 146097;
-  final yearOfEra =
-      (dayOfEra - dayOfEra ~/ 1460 + dayOfEra ~/ 36524 - dayOfEra ~/ 146096) ~/
-      365;
-  final dayOfYear =
-      dayOfEra - (365 * yearOfEra + yearOfEra ~/ 4 - yearOfEra ~/ 100);
-  final shifted = (5 * dayOfYear + 2) ~/ 153;
-  final month = shifted < 10 ? shifted + 3 : shifted - 9;
-  final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
-  _putTwo(out, at, year ~/ 100);
-  _putTwo(out, at + 2, year % 100);
+  final date = days == _LastDay._days ? _LastDay._date : _LastDay.of(days);
+  _putTwo(out, at, date >> 24);
+  _putTwo(out, at + 2, (date >> 16) & 0xff);
   out[at + 4] = _minus;
-  _putTwo(out, at + 5, month);
+  _putTwo(out, at + 5, (date >> 8) & 0xff);
   out[at + 7] = _minus;
-  _putTwo(out, at + 8, dayOfYear - (153 * shifted + 2) ~/ 5 + 1);
+  _putTwo(out, at + 8, date & 0xff);
   return at + 10;
+}
+
+/// The day written last. Often the next one is the same: `created_at` and
+/// `updated_at` of a row, and the rows of a page.
+abstract final class _LastDay {
+  static int _days = 0;
+
+  /// Its century, the year in that, the month and the day, a byte each.
+  static int _date = 20 << 24 | 1 << 8 | 1;
+
+  static int of(int days) {
+    // Days since 0000-03-01, in eras of 400 years, so that the leap day is
+    // the last of a year (Howard Hinnant, "chrono-Compatible Low-Level Date
+    // Algorithms", civil_from_days).
+    final z = days + 730425;
+    final era = z ~/ 146097;
+    final dayOfEra = z - era * 146097;
+    final yearOfEra =
+        (dayOfEra -
+            dayOfEra ~/ 1460 +
+            dayOfEra ~/ 36524 -
+            dayOfEra ~/ 146096) ~/
+        365;
+    final dayOfYear =
+        dayOfEra - (365 * yearOfEra + yearOfEra ~/ 4 - yearOfEra ~/ 100);
+    final shifted = (5 * dayOfYear + 2) ~/ 153;
+    final month = shifted < 10 ? shifted + 3 : shifted - 9;
+    final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+    final day = dayOfYear - (153 * shifted + 2) ~/ 5 + 1;
+    _days = days;
+    return _date = year ~/ 100 << 24 | year % 100 << 16 | month << 8 | day;
+  }
 }
 
 /// Writes [micros] since 2000-01-01 as PostgreSQL prints a timestamp, the
