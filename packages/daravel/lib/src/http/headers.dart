@@ -238,6 +238,10 @@ final class Headers implements Loggable {
     if (name.isEmpty) {
       return false;
     }
+    final place = name.hashCode & (_lowerTokens.length - 1);
+    if (_lowerTokens[place] == name) {
+      return true;
+    }
     final chars = _tokenChars;
     for (var i = 0; i < name.length; i++) {
       final unit = name.codeUnitAt(i);
@@ -247,8 +251,16 @@ final class Headers implements Loggable {
         return false;
       }
     }
+    if (name.length <= 64) {
+      _lowerTokens[place] = name;
+    }
     return true;
   }
+
+  /// Names that [_isLowerToken] has looked at letter by letter, each at the
+  /// place of its hash: every request has and is asked for the same few. Some
+  /// are a client's, so neither their number nor their length is left to it.
+  static final List<String> _lowerTokens = List.filled(128, '');
 
   static String _checkName(String name) {
     if (_isLowerToken(name)) {
@@ -457,8 +469,10 @@ final class _Unread {
     var largest = 0;
     var marks = 0;
     for (var i = 0; i < count; i++) {
-      final name = data.getUint32(at, Endian.little);
-      final both = name + data.getUint32(at + 4, Endian.little);
+      // Both lengths at once.
+      final lengths = data.getUint64(at, Endian.little);
+      final name = lengths & 0xFFFFFFFF;
+      final both = name + (lengths >>> 32);
       size += both;
       if (both > largest) {
         largest = both;
@@ -531,11 +545,13 @@ final class _Unread {
     if (name.isEmpty) {
       return null;
     }
-    if (name.codeUnitAt(0) > 0x7F) {
+    var first = name.codeUnitAt(0);
+    if (first > 0x7F) {
       // Of two letters past ASCII that is a `k`, an `i`.
       name = name.toLowerCase();
+      first = name.codeUnitAt(0);
     }
-    if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
+    if (_marks & _mark(name.length, first) == 0) {
       return null;
     }
     for (var one = _found; one != null; one = one.next) {
@@ -556,14 +572,16 @@ final class _Unread {
 
   /// The values of the fields named [lower].
   List<String>? _scan(String lower) {
+    final length = lower.length;
     final fields = this.fields;
     final lengths = _lengths;
     List<String>? values;
     for (var at = 0; at < fields.length;) {
+      final both = lengths.getUint64(at, Endian.little);
       final from = at + _head;
-      final value = from + lengths.getUint32(at, Endian.little);
-      final end = value + lengths.getUint32(at + 4, Endian.little);
-      if (value - from == lower.length && _isNamed(fields, from, lower)) {
+      final value = from + (both & 0xFFFFFFFF);
+      final end = value + (both >>> 32);
+      if (value - from == length && _isNamed(fields, from, lower)) {
         final text = String.fromCharCodes(fields, value, end);
         if (values == null) {
           values = <String>[text];

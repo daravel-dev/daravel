@@ -92,19 +92,20 @@ final class CoreFields {
       ..add(value);
   }
 
-  void _forEach(void Function(String name, String value) each) {
+  void _writeTo(NativeCore core) {
     _headers?.forEachList((name, values) {
+      if (values.length == 1 && core._begins(name, values[0])) return;
       if (name == 'content-length' ||
           name == 'transfer-encoding' ||
           (_close && name == 'connection')) {
         return;
       }
       for (var i = 0; i < values.length; i++) {
-        each(name, values[i]);
+        core._field(name, values[i]);
       }
     });
     for (var i = 0; i < _all.length; i += 2) {
-      each(_all[i], _all[i + 1]);
+      core._field(_all[i], _all[i + 1]);
     }
   }
 }
@@ -375,7 +376,10 @@ final class NativeCore implements Finalizable {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
     try {
-      fields._forEach(_field);
+      _first.begin();
+      _isFirst = true;
+      fields._writeTo(this);
+      if (_isFirst) _copyFirst();
     } catch (_) {
       _length = at;
       rethrow;
@@ -402,7 +406,25 @@ final class NativeCore implements Finalizable {
     _end(at);
   }
 
+  static final FirstFields _first = FirstFields(_names);
+
+  /// Whether every field of the answer so far is one of [_first].
+  bool _isFirst = false;
+
+  /// Whether this field is one of [_first]: never one that the core writes.
+  bool _begins(String name, String value) =>
+      _isFirst && _first.takes(name, value);
+
+  void _copyFirst() {
+    _isFirst = false;
+    final length = _first.length;
+    _ensure(length);
+    _out.setRange(_length, _length + length, _first.bytes);
+    _length += length;
+  }
+
   void _field(String name, String value) {
+    if (_isFirst) _copyFirst();
     final known = _names[name];
     if (known == null) {
       _name(name);

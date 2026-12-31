@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
+use crate::batch::{Batch, Cx, JOINED, Lane, Out, SCRATCH};
 use crate::http1::{self, Chunked, Framing};
 use crate::listener::{self, BACKLOG, Lease};
 use crate::wire::Reader;
@@ -186,10 +186,16 @@ pub struct Https {
     pub parting: usize,
     /// More clients may wait than one turn accepts.
     pub more: bool,
+    /// Somebody was accepted in this turn.
+    pub accepted: bool,
     /// How many connections were accepted, and how those ended that are not
     /// open any more ([End]). They only grow: who asks subtracts what they were
     /// before.
     pub census: [u64; CENSUS],
+    /// Room for the fields of the next head.
+    fields: http1::Fields,
+    /// Room for the next answer: its head, and all of a short one.
+    text: Vec<u8>,
 }
 
 /// The most calls that accept a connection in a turn.
@@ -321,7 +327,10 @@ impl Default for Https {
             upgraded: 0,
             parting: 0,
             more: false,
+            accepted: false,
             census: [0; CENSUS],
+            fields: http1::Fields::new(),
+            text: Vec::new(),
         }
     }
 }
@@ -396,6 +405,7 @@ impl Https {
                         return;
                     }
                     self.open += 1;
+                    self.accepted = true;
                     self.list[k] = Some(Conn {
                         sock,
                         peer,
@@ -511,8 +521,12 @@ impl Https {
         let body = r.take(body_len)?;
         let (no_length, parts) = (flags & 2 != 0, flags & 4 != 0);
         let (draining, stall) = (self.draining, self.limits.stall);
+        let mut text = std::mem::take(&mut self.text);
         // The client may be gone.
-        let Some((k, c)) = self.find(id) else { return Some(()) };
+        let Some((k, c)) = self.find(id) else {
+            self.text = text;
+            return Some(());
+        };
         if c.tx != Tx::None {
             return None;
         }
@@ -527,32 +541,40 @@ impl Https {
         if flags & 1 != 0 || draining || endless || last {
             c.keep_alive = false;
         }
-        let mut head = [0u8; 256];
-        let mut n = 0;
-        let mut w = |s: &[u8]| {
-            head[n..n + s.len()].copy_from_slice(s);
-            n += s.len();
-        };
-        w(b"HTTP/1.1 ");
-        w(&digits(status.min(999) as u64).1[17..20]);
-        w(b" ");
-        w(http1::reason(status).as_bytes());
-        w(b"\r\n");
+        text.clear();
+        if status == 200 {
+            text.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        } else {
+            text.extend_from_slice(b"HTTP/1.1 ");
+            text.extend_from_slice(&digits(status.min(999) as u64).1[17..20]);
+            text.extend_from_slice(b" ");
+            text.extend_from_slice(http1::reason(status).as_bytes());
+            text.extend_from_slice(b"\r\n");
+        }
         if !no_length {
-            w(b"content-length: ");
+            text.extend_from_slice(b"content-length: ");
             let (at, d) = digits(length);
-            w(&d[at..]);
-            w(b"\r\n");
+            text.extend_from_slice(&d[at..]);
+            text.extend_from_slice(b"\r\n");
         } else if parts && !endless {
-            w(b"transfer-encoding: chunked\r\n");
+            text.extend_from_slice(b"transfer-encoding: chunked\r\n");
         }
         if !c.keep_alive {
-            w(b"connection: close\r\n");
+            text.extend_from_slice(b"connection: close\r\n");
         } else if c.http10 {
-            w(b"connection: keep-alive\r\n");
+            text.extend_from_slice(b"connection: keep-alive\r\n");
         }
-        c.out.send(&mut c.sock, &[&head[..n], lines, b"\r\n", body]);
+        if text.len() + lines.len() + 2 + body.len() <= JOINED {
+            // One piece from the start: [Out::send] would make one of them.
+            text.extend_from_slice(lines);
+            text.extend_from_slice(b"\r\n");
+            text.extend_from_slice(body);
+            c.out.send(&mut c.sock, &[&text]);
+        } else {
+            c.out.send(&mut c.sock, &[&text, lines, b"\r\n", body]);
+        }
         c.stall = cx.now + stall;
+        self.text = text;
         if !parts {
             self.answered(k, cx);
         } else if let Some(c) = self.conn(k) {
@@ -951,6 +973,7 @@ impl Https {
                     return;
                 }
                 Rx::Head(have, searched) => {
+                    let came = data;
                     let before = have.len();
                     if before == 0 {
                         c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
@@ -975,7 +998,8 @@ impl Https {
                         }
                         return;
                     };
-                    let parsed = match http1::head(&whole[..end], limits.head_fields) {
+                    let room = std::mem::take(&mut self.fields);
+                    let mut parsed = match http1::head_in(&whole[..end], limits.head_fields, room) {
                         // The parser and the search agree on the end, or it
                         // is not a request.
                         Ok(h) if h.len == end => h,
@@ -986,20 +1010,27 @@ impl Https {
                     c.http10 = parsed.minor == 0;
                     data = &data[end - before..];
                     let decoder = match parsed.framing {
-                        Framing::None => {
-                            let head = whole[..end].to_vec();
-                            self.hand_over(k, &head, &parsed, &[], None, cx);
-                            continue;
-                        }
-                        Framing::Length(n) => Decoder::Length(n),
-                        Framing::Chunked => Decoder::Chunks(Chunked::default()),
+                        Framing::None => None,
+                        Framing::Length(n) => Some(Decoder::Length(n)),
+                        Framing::Chunked => Some(Decoder::Chunks(Chunked::default())),
                     };
-                    c.deadline = cx.now + limits.body;
-                    let head = whole[..end].to_vec();
-                    if data.is_empty() || parsed.framing.is_longer_than(limits.inline) {
-                        self.hand_over(k, &head, &parsed, &[], Some(decoder), cx);
-                    } else {
-                        c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                    if decoder.is_some() {
+                        c.deadline = cx.now + limits.body;
+                    }
+                    // Mostly all of it came at once, and nothing is copied.
+                    let kept = std::mem::take(have);
+                    let head = if before == 0 { &came[..end] } else { &kept[..end] };
+                    match decoder {
+                        Some(decoder) if !data.is_empty() && !parsed.framing.is_longer_than(limits.inline) => {
+                            let head = head.to_vec();
+                            c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                        }
+                        rest => {
+                            self.hand_over(k, head, &parsed, &[], rest, cx);
+                            if parsed.headers.capacity() <= http1::USUAL_FIELDS {
+                                self.fields = std::mem::take(&mut parsed.headers);
+                            }
+                        }
                     }
                 }
                 Rx::Collect(all, decoder) => match decoder.feed(data, &mut all.body) {

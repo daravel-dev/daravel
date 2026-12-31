@@ -150,11 +150,13 @@ impl Core {
             return BROKEN;
         }
         self.http.upgraded = self.pipes.adopted();
+        self.http.accepted = false;
         if !to.is_empty() {
             self.serve();
         }
         let mut wait = Duration::ZERO;
         let until = self.now + budget;
+        let mut has_looked = false;
         loop {
             // Also while much waits for Dart: one busy socket must not keep
             // the others, and the deadlines, from their turn.
@@ -169,8 +171,20 @@ impl Core {
             if !self.batch.is_empty() {
                 return self.batch.take(to);
             }
+            // Who has just connected may have asked by now, and of each the
+            // poll says once that there is room to write, which is no reason
+            // to wake Dart. Once: others may connect without end.
+            if self.http.accepted && !has_looked {
+                has_looked = true;
+                wait = Duration::ZERO;
+                continue;
+            }
+            // Without a look at the clock where there is nothing to wait for.
+            if budget.is_zero() || self.is_behind() {
+                return 0;
+            }
             self.now = Instant::now();
-            if self.now >= until || self.is_behind() {
+            if self.now >= until {
                 return 0;
             }
             wait = until - self.now;
@@ -186,6 +200,10 @@ impl Core {
     /// each that waits, and again, as long as there is room.
     fn serve(&mut self) {
         for _ in 0..ROUNDS {
+            // As nearly always.
+            if self.queue.is_empty() {
+                break;
+            }
             let mut round = self.queue.round();
             loop {
                 let cx = cx!(self);

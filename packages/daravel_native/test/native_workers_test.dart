@@ -259,7 +259,11 @@ void main() {
         for (final stream in [server.stdout, server.stderr]) {
           stream.transform(utf8.decoder).listen(output.write);
         }
-        await _until(() => '$output'.contains('2 workers listening'));
+        // It is compiled first, half a minute on a busy machine.
+        await _until(
+          () => '$output'.contains('2 workers listening'),
+          within: const Duration(minutes: 1),
+        );
         return (server, output);
       }
 
@@ -282,7 +286,7 @@ void main() {
       expect(warnings(firstOutput), 0);
       expect(warnings(secondOutput), 1);
     },
-    timeout: const Timeout(Duration(minutes: 2)),
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 
   test('nobody names a library: the start says once which one serves, not '

@@ -2,8 +2,11 @@
 @TestOn('!windows')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
@@ -46,12 +49,98 @@ void main() {
     expect(names['x-mine']!.line(value), isNull);
   });
 
+  test('the first lines are those of these fields, whatever the answers '
+      'before had', () {
+    final first = FirstFields(FieldNames());
+    final made = String.fromCharCodes('nosniff'.codeUnits);
+    const fields = [
+      ('content-type', 'application/json'),
+      ('content-type', 'text/html; charset=utf-8'),
+      ('x-content-type-options', 'nosniff'),
+      ('cache-control', 'no-store'),
+      ('x-frame-options', 'DENY'),
+    ];
+    final random = Random(38);
+    for (var i = 0; i < 20000; i++) {
+      first.begin();
+      final expected = StringBuffer();
+      // More of them than are kept, now and then.
+      final length = random.nextInt(i % 100 == 0 ? 60 : 5);
+      for (var n = 0; n < length; n++) {
+        final (name, value) = fields[random.nextInt(fields.length)];
+        expect(first.takes(name, value), n < FirstFields.most);
+        if (n < FirstFields.most) expected.write('$name: $value\r\n');
+      }
+      // Not a constant, though it says the same, nor a name that has none.
+      expect(first.takes('x-content-type-options', made), isFalse);
+      expect(first.takes('x-mine', 'nosniff'), isFalse);
+      expect(
+        latin1.decode(Uint8List.sublistView(first.bytes, 0, first.length)),
+        '$expected',
+      );
+    }
+  });
+
   test('a long name is not kept', () {
     final names = FieldNames();
     final name = 'x${'-a' * FieldNames.longest}';
     names.keep(name);
     expect(names[name], isNull);
   });
+
+  test('every answer has its own fields in their order', () async {
+    const all = [
+      ('content-type', 'application/json'),
+      ('x-mine', 'nosniff'),
+      ('x-content-type-options', 'nosniff'),
+      ('x-frame-options', 'DENY'),
+      ('cache-control', 'no-store'),
+      ('x-bad', 'a\x01b'),
+    ];
+    final asked = <List<(String, String)>>[];
+    final server = await CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) {
+        final fields = [
+          for (final n in exchange.target.path.substring(1).codeUnits)
+            all[n - 0x30],
+        ];
+        ServerTransportResponse answer(Iterable<(String, String)> fields) =>
+            ServerTransportResponse(
+              status: 200,
+              headers: Headers({
+                for (final (name, value) in fields) name: value,
+              }),
+              bytes: utf8.encode('ok'),
+              contentLength: 2,
+            );
+        asked.add(fields);
+        try {
+          exchange.respond(answer(fields));
+        } on FormatException {
+          // Nothing was sent, and the next begins anew.
+          exchange.respond(answer(fields.where((it) => it.$1 != 'x-bad')));
+        }
+      },
+    );
+    addTearDown(server.forceClose);
+    final random = Random(38);
+    final socket = await Socket.connect('127.0.0.1', server.port);
+    addTearDown(socket.destroy);
+    final answers = StreamIterator(socket);
+    for (var i = 0; i < 300; i++) {
+      final order = [0, 1, 2, 3, 4, if (i.isOdd) 5]..shuffle(random);
+      final path = order.take(1 + random.nextInt(order.length)).join();
+      socket.write('GET /$path HTTP/1.1\r\nhost: x\r\n\r\n');
+      expect(await answers.moveNext(), isTrue);
+      expect(
+        latin1.decode(answers.current),
+        'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n'
+        '${[for (final (name, value) in asked.last)
+          if (name != 'x-bad') '$name: $value\r\n'].join()}\r\nok',
+      );
+    }
+  }, skip: testCore() == null ? 'No library of the core here.' : null);
 
   test('every name goes out as it is, kept or not', () async {
     final server = await CoreTransport().bind(

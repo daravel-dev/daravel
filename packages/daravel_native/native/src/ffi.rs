@@ -206,7 +206,7 @@ impl Link {
                 if self.closed.load(Ordering::Acquire) {
                     return;
                 }
-                let late = due.is_some_and(|d| d <= Instant::now());
+                let late = !ready && due.is_some_and(|d| d <= Instant::now());
                 p.posts = (ready || late) && self.armed.swap(false, Ordering::AcqRel);
                 p.posts
             };

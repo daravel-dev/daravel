@@ -18,7 +18,9 @@ void main() {
     test('a stop', () {}, skip: 'Not on this machine: $reason');
     return;
   }
-  const native = {'DARAVEL_ENGINE': 'native'};
+  // The 30 seconds a process has to be ready are no more than it takes to
+  // compile on a busy machine.
+  const native = {'DARAVEL_ENGINE': 'native', 'SERVER_READY_TIMEOUT': '1m'};
   group('something is left:', () {
     held.stopHeld(
       p.join('test', 'fixtures', 'held_server.dart'),
