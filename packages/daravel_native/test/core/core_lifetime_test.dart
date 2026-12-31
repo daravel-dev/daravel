@@ -288,6 +288,7 @@ void main() {
     expect(heard.current, 'closed');
     // The rest is with the socket, which gives it to the system in a turn.
     var left = taken - (256 << 10);
+    if (left <= 0) drained.createSync();
     connections.current.listen((bytes) {
       if (left > 0 && (left -= bytes.length) <= 0) drained.createSync();
     });
