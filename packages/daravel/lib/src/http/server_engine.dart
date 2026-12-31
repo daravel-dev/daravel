@@ -1263,6 +1263,11 @@ final class ServerEngine {
   /// over, or by a forced stop.
   Completer<void>? _grace;
 
+  /// Whether a stop accepts nobody else and waits for those that are there
+  /// ([ServeOptions.drainDelay], which comes before, is no part of the grace).
+  @visibleForTesting
+  bool get isInGrace => _grace != null && _lateAt != null;
+
   /// The zones of the requests in flight: a stop asked from one of them,
   /// or from a scope opened within it, comes from a request this server is
   /// handling.
