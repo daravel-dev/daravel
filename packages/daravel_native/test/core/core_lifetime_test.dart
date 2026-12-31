@@ -65,26 +65,37 @@ Future<void> _endBoth((int, List<SocketDirection>) of) async {
 }
 
 /// Writes until its only socket takes no more, closes it as the peer says
-/// something, and is busy until that has read. Then it says one thing more, for
-/// a socket that is gone. Tells when the socket is full, when it is closed, and
-/// whether the core held the isolate then and once the next turn is over.
-Future<void> _closeAndSpeak((int, SendPort) at) async {
-  final (port, told) = at;
+/// something, and is busy until there is a file at the path it is given: then
+/// the peer has read what the system had. Then it says one thing more, for a
+/// socket that is gone. Tells how much was taken, when the socket is closed,
+/// and whether the core held the isolate then and once the next turn is over.
+Future<void> _closeAndSpeak((int, SendPort, String) at) async {
+  final (port, told, path) = at;
   final core = NativeCore.instance!;
   final socket = await CoreSocket.connect(core, '127.0.0.1', port);
   socket.listen((event) {
     if (event != RawSocketEvent.read) return;
     unawaited(socket.close());
     told.send('closed');
-    sleep(const Duration(milliseconds: 500));
+    final waited = Stopwatch()..start();
+    while (!File(path).existsSync()) {
+      if (waited.elapsed > const Duration(seconds: 20)) {
+        return told.send('The peer did not read.');
+      }
+      sleep(const Duration(milliseconds: 5));
+    }
     final before = core.holdsIsolate;
     core.shutdownSocket(0);
     scheduleMicrotask(() => told.send((before, core.holdsIsolate)));
   });
-  while (socket.write(Uint8List(1 << 18)) > 0) {
+  var taken = 0;
+  while (true) {
+    final n = socket.write(Uint8List(1 << 18));
+    if (n == 0) break;
+    taken += n;
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
-  told.send('full');
+  told.send(taken);
 }
 
 /// Opens a core for which there is no memory, and has nothing more to do.
@@ -261,17 +272,25 @@ void main() {
     final told = ReceivePort();
     final heard = StreamIterator(told);
     final ended = ReceivePort();
+    final folder = await Directory.systemTemp.createTemp('daravel_drained_');
+    addTearDown(() => folder.delete(recursive: true));
+    final drained = File('${folder.path}/drained');
     await Isolate.spawn(_closeAndSpeak, (
       database.port,
       told.sendPort,
+      drained.path,
     ), onExit: ended.sendPort);
     expect(await connections.moveNext(), isTrue);
     await heard.moveNext();
-    expect(heard.current, 'full');
+    final taken = heard.current as int;
     connections.current.write('x');
     await heard.moveNext();
     expect(heard.current, 'closed');
-    unawaited(connections.current.drain<void>());
+    // The rest is with the socket, which gives it to the system in a turn.
+    var left = taken - (256 << 10);
+    connections.current.listen((bytes) {
+      if (left > 0 && (left -= bytes.length) <= 0) drained.createSync();
+    });
     await heard.moveNext();
     expect(heard.current, (true, false));
     await ended.first.timeout(_soon);
