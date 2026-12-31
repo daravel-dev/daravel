@@ -61,5 +61,18 @@ void main() {
       expect(Storage.disk('public'), same(shared));
       expect(mailer().faked, same(mail));
     });
+
+    db.test('a test may register disks', () {
+      expect(Storage.disk('public'), same(shared));
+      Storage.manager
+        ..extend('public', () => MemoryDisk('public'))
+        ..extend('extra', () => MemoryDisk('extra'));
+      expect(Storage.disk('public'), isNot(same(shared)));
+    });
+
+    db.test('and after it they are what they were', () {
+      expect(Storage.disk('public'), same(shared));
+      expect(Storage.manager.diskNames, isNot(contains('extra')));
+    });
   });
 }

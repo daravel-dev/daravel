@@ -5,7 +5,7 @@
 ### Upgrade notes
 
 - `daravel_permission`: `assignRole`, `givePermissionTo`, `syncRoles` and `syncPermissions` on a model object whose row has been deleted throw a `ModelNotFoundException` (a 404 in a request) instead of writing rows for it.
-- `daravel_test`: `refreshDatabase` takes the fakes of `Mail`, `Notifications`, `Broadcast` and `Storage` out after the test that put them in. A test that relied on the fake of the test before it, or on the files of its `Storage.fake()`, fakes for itself, or in a `setUpAll`, whose fakes stay.
+- `daravel_test`: `refreshDatabase` takes the fakes of `Mail`, `Notifications`, `Broadcast` and `Storage` out after the test that put them in. A test that relied on the fake of the test before it, or on the files of its `Storage.fake()`, fakes for itself, or in a `setUpAll`, whose fakes stay. A disk that a test registers with `Storage.manager.extend` is taken out after it too.
 - `daravel_mcp`: `dartisan mcp:app --user=<id>` ends with exit code 1 when nobody has that id, where it served a guest. A client configuration with such an id has to name a user who exists, or leave `--user` out.
 - `daravel_teorion`: `.withDefault([from, to])` on `Filter.range` and `Filter.dateRange` takes effect, where it was accepted and did nothing: a listing that declares one is filtered by it when the request names neither end. A default that is no list of two still does nothing there.
 

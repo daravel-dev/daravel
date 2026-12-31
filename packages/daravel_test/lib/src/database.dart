@@ -26,7 +26,8 @@ import 'command.dart' as command show dartisan;
 /// Fakes (`Event.fake()`, `Queue.fake()`) and the [Clock] are restored after
 /// every test. Those of `Mail`, `Notifications`, `Broadcast` and `Storage`
 /// go back to what they were before it: what the test or a `setUp` faked is
-/// taken out, what a `setUpAll` faked for its tests stays. `Http.fake()` is
+/// taken out, what a `setUpAll` faked for its tests stays, and so with a disk
+/// that is registered with `Storage.manager.extend`. `Http.fake()` is
 /// left as it is. Application transactions inside a test become savepoints
 /// and their after-commit callbacks still fire.
 final class DatabaseTestHarness {
@@ -82,19 +83,19 @@ final class DatabaseTestHarness {
   // ignore_for_file: invalid_use_of_internal_member (the fakes in place)
   void Function()? _putBack;
 
-  /// Remembers which fakes are in place. Nothing is made for it: what has not
-  /// been made yet has no fake.
+  /// Remembers which fakes and which disks are in place. No mailer is made for
+  /// it: what has not been made yet has no fake.
   void _setUp() {
     final container = app.container;
     final mail = container.resolved<Mailer>()?.faked;
     final notifications = container.resolved<NotificationManager>()?.faked;
     final broadcasts = container.resolved<BroadcastManager>()?.faked;
-    final disks = container.resolved<StorageManager>()?.faked ?? const {};
+    final putDisksBack = container.make<StorageManager>().hold();
     _putBack = () {
       container.resolved<Mailer>()?.faked = mail;
       container.resolved<NotificationManager>()?.faked = notifications;
       container.resolved<BroadcastManager>()?.faked = broadcasts;
-      container.resolved<StorageManager>()?.faked = disks;
+      putDisksBack();
     };
   }
 
