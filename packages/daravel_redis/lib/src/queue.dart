@@ -58,6 +58,7 @@ final class RedisQueue
         BrowsableQueueDriver,
         ReservationReclaimableQueueDriver,
         ReservationQueueDriver,
+        ClearedLocksQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
@@ -68,6 +69,9 @@ final class RedisQueue
     this.engine = RedisQueueEngine.list,
     this.logger,
   });
+
+  @override
+  Future<void> Function(JobPayload payload)? onCleared;
 
   /// Where an unexpected error of the blocking wait is told (at most once a
   /// second); none when null.
@@ -766,9 +770,18 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// Deletes up to `ARGV[3]` jobs, and what is left of the queue with the
   /// last of them. Those that wait come last: that many may be pushed between
   /// two rounds, and the delayed ones would never have their turn.
+  ///
+  /// With `ARGV[4]`, the time now, it answers with the number deleted and the
+  /// payloads of those that may name the owner of a unique lock and that no
+  /// worker has: not reserved, or for longer than [retryAfter] (`ARGV[5]`).
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
-local ids = {}
+local ids, held, answer = {}, {}, {0}
+if ARGV[4] and ARGV[2] ~= 'stream' then
+  for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[3], '(' .. ARGV[4], '+inf', 'LIMIT', 0, take)) do
+    held[id] = true
+  end
+end
 for _, set in ipairs({KEYS[2], KEYS[3]}) do
   if #ids < take then
     local more = redis.call('ZRANGE', set, 0, take - #ids - 1)
@@ -783,6 +796,12 @@ end
 local room = take - #ids
 if room > 0 and ARGV[2] == 'stream' then
   for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', room)) do
+    if ARGV[4] then
+      local pending = redis.pcall('XPENDING', KEYS[1], '$_group', entry[1], entry[1], 1)
+      if pending[1] and pending[1][3] < tonumber(ARGV[5]) then
+        held[entry[2][2]] = true
+      end
+    end
     redis.call('XDEL', KEYS[1], entry[1])
     table.insert(ids, entry[2][2])
   end
@@ -794,12 +813,19 @@ elseif room > 0 then
   end
 end
 for _, id in ipairs(ids) do
+  if ARGV[4] and not held[id] then
+    local payload = redis.call('HGET', ARGV[1] .. id, 'payload')
+    if payload and string.find(payload, '"uniqueOwner"', 1, true) then
+      table.insert(answer, payload)
+    end
+  end
   redis.call('DEL', ARGV[1] .. id)
 end
 if #ids < take then
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
 end
-return #ids''');
+answer[1] = #ids
+return answer''');
 
   /// Goes on until the queue is empty, as Laravel's is after its one script.
   /// Whoever pushes faster than this deletes would keep it going for ever:
@@ -811,7 +837,8 @@ return #ids''');
     var cleared = 0;
     var since = 0; // Deleted since `before` was asked.
     while (true) {
-      final round =
+      final onCleared = this.onCleared;
+      final answer =
           (await client.eval(
                 _clear,
                 keys: [
@@ -820,9 +847,20 @@ return #ids''');
                   _reserved(queue),
                   _notify(queue),
                 ],
-                args: [_jobPrefix(queue), engine.name, _clearRound],
+                args: [
+                  _jobPrefix(queue),
+                  engine.name,
+                  _clearRound,
+                  if (onCleared != null) ...[_now, retryAfter.inMilliseconds],
+                ],
               ))!
-              as int;
+              as List<Object?>;
+      final round = answer.first! as int;
+      if (onCleared != null) {
+        for (final raw in answer.skip(1)) {
+          await _giveBackLock(raw! as String, onCleared);
+        }
+      }
       cleared += round;
       since += round;
       if (round < _clearRound) {
@@ -836,6 +874,21 @@ return #ids''');
         before = left;
         since = 0;
       }
+    }
+  }
+
+  static Future<void> _giveBackLock(
+    String raw,
+    Future<void> Function(JobPayload payload) onCleared,
+  ) async {
+    final JobPayload payload;
+    try {
+      payload = JobPayload.decode(raw);
+    } on Object {
+      return; // Another release's.
+    }
+    if (payload.uniqueKey != null && payload.uniqueOwner != null) {
+      await onCleared(payload);
     }
   }
 

@@ -610,12 +610,13 @@ does not stop:
   long as it takes jobs. A dispatch that is skipped
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
-- `queue:clear` on the `database` queue gives back the unique locks of the jobs
-  that waited; a job that a worker has reserved keeps its lock until it is done,
-  and one that is pushed meanwhile stays, with its lock. A reservation older than
+- `queue:clear` gives back the unique locks of the jobs
+  that waited, which Laravel's does not; a job that a worker has reserved keeps
+  its lock until it is done. One that is pushed meanwhile stays, with its lock,
+  on the `database` queue; on Redis it stays, or goes and gives its lock back. A reservation older than
   `retry_after` counts as a job that waits: a worker that blocks its isolate for
   that long may be running it still, and the same id can then be dispatched
-  beside it. On Redis the locks stay until `uniqueFor` ends, as in Laravel.
+  beside it.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the

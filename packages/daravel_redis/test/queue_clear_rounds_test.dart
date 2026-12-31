@@ -29,7 +29,7 @@ void main() {
     addTearDown(server.stop);
     final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
     addTearDown(client.close);
-    final answers = [':1000', ':1000', ':3'];
+    final answers = ['*1\r\n:1000', '*1\r\n:1000', '*1\r\n:3'];
     server.answer = (args, _) => switch (args.first.toUpperCase()) {
       'EVALSHA' => answers.removeAt(0),
       'LLEN' => ':2003',
@@ -53,7 +53,7 @@ void main() {
       'ZCARD' => args[1].endsWith(':delayed') ? ':300' : ':50',
       // As many as it deletes have come since the round before; for fifty
       // rounds, so that the test ends.
-      'EVALSHA' => ++rounds > 50 ? ':0' : ':1000',
+      'EVALSHA' => '*1\r\n:${++rounds > 50 ? 0 : 1000}',
       _ => null,
     };
 
@@ -78,7 +78,7 @@ void main() {
           final round = min(waiting, 1000);
           // A hundred are pushed while a thousand go.
           waiting += (round == 1000 ? 100 : 0) - round;
-          return ':$round';
+          return '*1\r\n:$round';
       }
       return null;
     };

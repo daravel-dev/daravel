@@ -306,6 +306,16 @@ final class QueuedJob {
 /// it cannot tell from one that uses that transaction's connection.
 abstract interface class NonDatabaseQueueDriver implements QueueDriver {}
 
+/// A [QueueDriver] whose [clear] tells of the jobs with a unique lock that it
+/// took away while they waited. The queue manager then gives the lock back:
+/// nobody else would, and dispatches of that id were skipped until it ended.
+/// The lock of a job that a worker has is that worker's to give back.
+abstract interface class ClearedLocksQueueDriver implements QueueDriver {
+  /// Called with each of those jobs, after it was deleted. Set by the queue
+  /// manager.
+  abstract Future<void> Function(JobPayload payload)? onCleared;
+}
+
 /// Queue backend (BLUEPRINT_V2 §7.9.1).
 abstract interface class QueueDriver {
   /// The driver's own name, such as `database`. A job is recorded and
@@ -673,14 +683,14 @@ final class MemoryQueue
         WakeableQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
+        ClearedLocksQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in this isolate's memory; [clock] is for tests.
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
   final DateTime Function() _clock;
 
-  /// [DatabaseQueue.onCleared], of this queue.
-  @internal
+  @override
   Future<void> Function(JobPayload payload)? onCleared;
 
   final List<_MemoryEntry> _entries = <_MemoryEntry>[];
@@ -895,6 +905,7 @@ final class DatabaseQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
+        ClearedLocksQueueDriver,
         ReservationQueueDriver {
   /// A queue in the [table] (`jobs`) of [db], shared with Laravel's
   /// database queue.
@@ -920,10 +931,7 @@ final class DatabaseQueue
   /// cannot be claimed ([pop]).
   final Logger? logger;
 
-  /// Told of each job with a unique lock that [clear] took away while it
-  /// waited, to give the lock back: nobody else would, and dispatches of that
-  /// id were skipped until it ended. Set by the queue manager.
-  @internal
+  @override
   Future<void> Function(JobPayload payload)? onCleared;
 
   /// The database holding the jobs.
