@@ -71,6 +71,10 @@ final class PersonalAccessToken {
   /// left out. Before, `NULL` or an empty value read as `["*"]`. Sanctum
   /// throws on `NULL`; neither ever writes it.
   static List<String> abilitiesOf(Object? raw) {
+    // What nearly every token has.
+    if (raw == '["*"]') {
+      return const ['*'];
+    }
     final text = switch (raw) {
       final String s => s,
       final Uint8List bytes => utf8.decode(bytes, allowMalformed: true),
