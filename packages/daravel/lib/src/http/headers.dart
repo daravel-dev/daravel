@@ -238,6 +238,10 @@ final class Headers implements Loggable {
     if (name.isEmpty) {
       return false;
     }
+    final place = name.hashCode & (_lowerTokens.length - 1);
+    if (_lowerTokens[place] == name) {
+      return true;
+    }
     final chars = _tokenChars;
     for (var i = 0; i < name.length; i++) {
       final unit = name.codeUnitAt(i);
@@ -247,8 +251,16 @@ final class Headers implements Loggable {
         return false;
       }
     }
+    if (name.length <= 64) {
+      _lowerTokens[place] = name;
+    }
     return true;
   }
+
+  /// Names that [_isLowerToken] has looked at letter by letter, each at the
+  /// place of its hash: every request has and is asked for the same few. Some
+  /// are a client's, so neither their number nor their length is left to it.
+  static final List<String> _lowerTokens = List.filled(128, '');
 
   static String _checkName(String name) {
     if (_isLowerToken(name)) {
