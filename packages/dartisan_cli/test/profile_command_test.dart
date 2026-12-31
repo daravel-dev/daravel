@@ -614,18 +614,20 @@ void main() {
     expect(out, contains('cannot be attributed'));
   });
 
-  test('the statements of the warm-up are not read on the time of the '
-      'answers', () async {
+  test('what is recorded of 200 queries is not what the answer is made '
+      'of', () async {
+    // So many that a hundred samples say it: of 25 each is four percent.
     final (:code, :out, :err) = await profile([
       'GET',
       '/api/many',
-      '--times=20',
+      '--times=60',
       '--json',
     ]);
     expect(code, 0, reason: err);
     final report = jsonDecode(out) as Map<String, Object?>;
     final shares = report['cpu_shares']! as Map<String, Object?>;
-    // `dartisan_cli` reads them: that was two thirds of the CPU.
+    // `dartisan_cli` records them. With a stack for each query, and not only
+    // for those of the first answer, that is two thirds of the CPU.
     expect(shares['packages'] ?? 0, lessThan(.35));
     expect(report['query_count'], 200);
   });
