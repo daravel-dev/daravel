@@ -269,7 +269,7 @@ final class SchemaBuilder {
   /// So does one that another migration than [by] is recorded to have made, or
   /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
   /// some releases of Laravel make in the migration of another): Laravel would
-  /// not make it again, and an empty table left behind does no harm.
+  /// not make it again.
   ///
   /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
   /// is seen, but not at REPEATABLE READ or above, where the transaction of the
