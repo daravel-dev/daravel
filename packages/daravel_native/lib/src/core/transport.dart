@@ -27,7 +27,7 @@ import 'stream_socket.dart';
 /// HTTP/1.1 through Daravel's own native core (`DARAVEL_ENGINE=native`, where
 /// the build has its library). In an isolate it serves, the plain sockets of
 /// the database clients are on the same loop.
-final class CoreTransport implements daravel.ServerTransport {
+final class CoreTransport implements daravel.ServerTransportArrivals {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
   /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
@@ -114,6 +114,14 @@ final class CoreTransport implements daravel.ServerTransport {
   Future<daravel.ServerTransportListener> bind(
     daravel.ServeOptions options,
     void Function(daravel.ServerTransportExchange exchange) onExchange,
+  ) => bindArrivals(options, (arrival) {
+    if (arrival.read() case final exchange?) onExchange(exchange);
+  });
+
+  @override
+  Future<daravel.ServerTransportListener> bindArrivals(
+    daravel.ServeOptions options,
+    void Function(daravel.ServerTransportArrival arrival) onArrival,
   ) async {
     if (NativeCore.instance == null) {
       throw daravel.ServerTransportUnavailable(
@@ -131,7 +139,14 @@ final class CoreTransport implements daravel.ServerTransport {
     }
     final timeout = options.requestTimeout ?? const Duration(seconds: 30);
     final limit = options.maxBodyBytes;
-    final server = _Server(core, address, onExchange, Zone.current);
+    final server = _Server(
+      core,
+      address,
+      onArrival,
+      Zone.current,
+      headBytes: options.maxHeaderBytes ?? 0,
+      headFields: options.maxHeaders ?? 0,
+    );
     core.http = server;
     int listen(int port) => core.listen(
       address,
@@ -197,11 +212,26 @@ final class CoreTransport implements daravel.ServerTransport {
 }
 
 final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
-  _Server(this._core, this.address, this._onExchange, this._zone);
+  _Server(
+    this._core,
+    this.address,
+    this._onArrival,
+    this._zone, {
+    required this._headBytes,
+    required this._headFields,
+  });
 
   final NativeCore _core;
-  final void Function(daravel.ServerTransportExchange exchange) _onExchange;
+  final void Function(daravel.ServerTransportArrival arrival) _onArrival;
   final Zone _zone;
+
+  /// The limits of a request's head, 0 for none.
+  final int _headBytes;
+  final int _headFields;
+
+  bool _isOverLimit({required int bytes, required int fields}) =>
+      _headBytes > 0 && bytes > _headBytes ||
+      _headFields > 0 && fields > _headFields;
 
   @override
   final InternetAddress address;
@@ -209,55 +239,46 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   @override
   int port = 0;
 
-  /// The exchanges that have not answered whole.
-  final _OpenExchanges _open = _OpenExchanges();
+  /// The requests that are not answered whole.
+  final _OpenRequests _open = _OpenRequests();
+
+  late final _Arrival _arrival = _Arrival(this);
 
   @override
   void request(Uint8List batch, ByteData data, int at) {
-    final _Exchange exchange;
-    try {
-      exchange = _Exchange.read(this, batch, data, at);
-    } on FormatException {
-      // A target that is not one.
-      _core
-        ..openRequests -= 1
-        ..answer(
-          data.getUint64(at + 8, Endian.little),
-          400,
-          CoreFields()
-            ..add('content-type', 'application/json; charset=utf-8')
-            ..add('cache-control', 'no-store'),
-          NativeCore.own('{"message":"Bad Request"}'.codeUnits),
-          contentLength: 25,
-          close: true,
-        );
-      return;
-    }
-    _open.add(exchange);
+    _arrival._begin(batch, data, at);
     // An error is the application's, in the zone it serves in, as with
     // `dart:io`.
-    _zone.runUnaryGuarded(_hand, exchange);
+    _zone.runUnaryGuarded(_hand, _arrival);
   }
 
-  static void _hand(_Exchange exchange) {
+  static void _hand(_Arrival arrival) {
     try {
-      exchange._server._onExchange(exchange);
+      arrival._server._onArrival(arrival);
     } catch (_) {
       // Nobody is left who would answer.
-      if (!exchange._responding) exchange.abort();
+      arrival._abort();
       rethrow;
+    } finally {
+      arrival._end();
     }
   }
 
   @override
   void body(int id, int end, Uint8List bytes) =>
-      _open[id]?._incoming?.add(end, bytes);
+      _exchange(id)?._incoming?.add(end, bytes);
 
   @override
   void gone(int id) => _open[id]?._gone();
 
   @override
-  void flushed(int id) => _open[id]?._outgoing?.flushed();
+  void flushed(int id) => _exchange(id)?._outgoing?.flushed();
+
+  /// One that streams, or whose answer does, has been read.
+  _Exchange? _exchange(int id) => switch (_open[id]) {
+    final _Exchange exchange => exchange,
+    _ => null,
+  };
 
   late final int Function(int port) _listen;
   bool _isStopping = false;
@@ -294,11 +315,11 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     }
   }
 
-  /// The end of [exchange], whoever brought it about: see [_Exchange].
-  void _settled(_Exchange exchange) {
-    if (!_open.remove(exchange)) return;
+  /// The end of [request], whoever brought it about: see [_Exchange].
+  void _settled(_Request request) {
+    if (!_open.remove(request)) return;
     _core.openRequests--;
-    exchange._incoming?.cutShort();
+    if (request is _Exchange) request._incoming?.cutShort();
   }
 
   @override
@@ -326,7 +347,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   @override
   int get unanswered =>
-      _open.toList().where((exchange) => !exchange._isGone).length;
+      _open.toList().where((request) => !request._isGone).length;
 
   @override
   bool hasLeft(daravel.ServerTransportExchange exchange) =>
@@ -408,7 +429,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     _release();
   }
 
-  static void _gone(_Exchange exchange) => exchange._gone();
+  static void _gone(_Request request) => request._gone();
 
   void _release() {
     // What the last turn of a server tells an application may stop it too,
@@ -424,59 +445,69 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   }
 }
 
-/// The exchanges of a server that are open, without a map: every request goes
-/// in and out of it.
+/// The requests of a server that are open, without a map: every one goes in and
+/// out of it.
 ///
 /// The lower 24 bits of an id say where the core has its connection. A client
 /// that left while Dart worked on its request has given that place up, and
 /// another may have it by now. The core speaks only of the newest there: of
 /// each before that it said that its client is gone.
-final class _OpenExchanges {
+final class _OpenRequests {
   static const int _place = (1 << 24) - 1;
 
-  final List<_Exchange?> _newest = [];
+  final List<_Request?> _newest = [];
 
   /// Those whose place another has.
-  final Set<_Exchange> _others = {};
+  final Set<_Request> _others = {};
 
   int _length = 0;
   bool get isNotEmpty => _length > 0;
 
-  /// The exchange [id], if it is open and the newest of its place.
-  _Exchange? operator [](int id) {
+  /// The request [id], if it is open and the newest of its place.
+  _Request? operator [](int id) {
     final place = id & _place;
     if (place >= _newest.length) return null;
-    final exchange = _newest[place];
-    return exchange != null && exchange._id == id ? exchange : null;
+    final request = _newest[place];
+    return request != null && request._id == id ? request : null;
   }
 
-  void add(_Exchange exchange) {
-    final place = exchange._id & _place;
+  void add(_Request request) {
+    final place = request._id & _place;
     while (place >= _newest.length) {
       _newest.add(null);
     }
     if (_newest[place] case final other?) _others.add(other);
-    _newest[place] = exchange;
+    _newest[place] = request;
     _length++;
   }
 
-  bool contains(_Exchange exchange) =>
-      identical(this[exchange._id], exchange) || _others.contains(exchange);
+  bool contains(_Request request) =>
+      identical(this[request._id], request) || _others.contains(request);
 
-  /// Whether [exchange] was open.
-  bool remove(_Exchange exchange) {
-    final place = exchange._id & _place;
-    if (identical(_newest[place], exchange)) {
+  /// Whether [request] was open.
+  bool remove(_Request request) {
+    final place = request._id & _place;
+    if (identical(_newest[place], request)) {
       _newest[place] = null;
-    } else if (!_others.remove(exchange)) {
+    } else if (!_others.remove(request)) {
       return false;
     }
     _length--;
     return true;
   }
 
+  /// Has [exchange] where [kept] was, which it was read from.
+  void replace(_Kept kept, _Exchange exchange) {
+    final place = kept._id & _place;
+    if (identical(_newest[place], kept)) {
+      _newest[place] = exchange;
+    } else if (_others.remove(kept)) {
+      _others.add(exchange);
+    }
+  }
+
   /// Those that are open now: what is done to one may end others.
-  List<_Exchange> toList() => [..._newest.nonNulls, ..._others];
+  List<_Request> toList() => [..._newest.nonNulls, ..._others];
 }
 
 /// The target of a request line as a [Uri]. One such as `//x` is a path
@@ -510,6 +541,187 @@ Uri coreTarget(String target) {
   return Uri.parse(read.startsWith('//') ? '/.$read' : read);
 }
 
+/// The path of the target of [length] bytes at [from] in [b], if [coreTarget]
+/// leaves it as it stands there. Null where that has to read it to know: with
+/// an escape, a character that no path has, or what may be a dot segment or
+/// an authority.
+@visibleForTesting
+String? plainPath(Uint8List b, int from, int length) {
+  final end = from + length;
+  if (length == 0 || b[from] != 0x2f) return null;
+  final isPlain = _isPlain;
+  var at = from + 1;
+  for (var before = 0x2f; at < end; at++) {
+    final unit = b[at];
+    if (unit == 0x3f) break; // `?`
+    if (!isPlain[unit] || before == 0x2f && (unit == 0x2f || unit == 0x2e)) {
+      return null;
+    }
+    before = unit;
+  }
+  return String.fromCharCodes(b, from, at);
+}
+
+/// The characters that stand for themselves in a path (RFC 3986).
+final List<bool> _isPlain = () {
+  final isPlain = List.filled(256, false);
+  for (final unit
+      in r"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+              r"!$&'()*+,;=:@/"
+          .codeUnits) {
+    isPlain[unit] = true;
+  }
+  return isPlain;
+}();
+
+/// A request that is not over.
+sealed class _Request {
+  _Request(this._server, this._id);
+
+  final _Server _server;
+  final int _id;
+
+  /// Whether its client has left, or its server has ended.
+  bool _isGone = false;
+
+  void _gone() => _isGone = true;
+
+  /// Ends it without an answer, and with it its connection.
+  void abort();
+}
+
+/// The request of a batch that is handed over: one for all of a server, since
+/// most are read at once.
+final class _Arrival implements daravel.ServerTransportArrival {
+  _Arrival(this._server);
+
+  final _Server _server;
+  Uint8List _batch = NativeCore.none;
+  ByteData _data = ByteData(0);
+  int _at = 0;
+
+  /// Whether it was read or kept, and what came of that.
+  bool _isTaken = false;
+  _Request? _taken;
+
+  void _begin(Uint8List batch, ByteData data, int at) {
+    _batch = batch;
+    _data = data;
+    _at = at;
+    _isTaken = false;
+  }
+
+  @override
+  String get method => _Exchange._methodOf(_batch, _data, _at);
+
+  @override
+  String? get path {
+    final d = _data;
+    final fields = d.getUint16(_at + 18, Endian.little);
+    // Without the numbers, the lengths of the fields and the body.
+    final head =
+        d.getUint32(_at + 4, Endian.little) -
+        56 -
+        8 * fields -
+        d.getUint32(_at + 28, Endian.little);
+    final streams = d.getUint32(_at + 52, Endian.little) != 0;
+    return streams || _server._isOverLimit(bytes: head, fields: fields)
+        ? null
+        : plainPath(
+            _batch,
+            _at + 56 + d.getUint32(_at + 20, Endian.little),
+            d.getUint32(_at + 24, Endian.little),
+          );
+  }
+
+  @override
+  _Kept keep() {
+    assert(!_isTaken && path != null, 'Kept, but it cannot wait');
+    _isTaken = true;
+    final length = _data.getUint32(_at + 4, Endian.little);
+    final kept = _taken = _Kept(
+      _server,
+      _data.getUint64(_at + 8, Endian.little),
+      Uint8List(length)..setRange(0, length, _batch, _at),
+    );
+    _server._open.add(kept);
+    return kept;
+  }
+
+  @override
+  _Exchange? read() {
+    assert(!_isTaken, 'Read once');
+    _isTaken = true;
+    final _Exchange exchange;
+    try {
+      exchange = _Exchange.read(_server, _batch, _data, _at);
+    } on FormatException {
+      // A target that is not one.
+      _server._core
+        ..openRequests -= 1
+        ..answer(
+          _data.getUint64(_at + 8, Endian.little),
+          400,
+          CoreFields()
+            ..add('content-type', 'application/json; charset=utf-8')
+            ..add('cache-control', 'no-store'),
+          NativeCore.own('{"message":"Bad Request"}'.codeUnits),
+          contentLength: 25,
+          close: true,
+        );
+      return null;
+    }
+    _server._open.add(exchange);
+    _taken = exchange;
+    return exchange;
+  }
+
+  /// Who it was handed to has thrown.
+  void _abort() {
+    if (!_isTaken) {
+      _server._core
+        ..openRequests -= 1
+        ..abort(_data.getUint64(_at + 8, Endian.little));
+    }
+    switch (_taken) {
+      case null || _Exchange(_responding: true):
+        break;
+      case final request:
+        request.abort();
+    }
+  }
+
+  /// The call that handed it over is over: nothing keeps what came of it until
+  /// the next request comes.
+  void _end() => _taken = null;
+}
+
+/// A request that waits for its turn, as the core wrote it down. It is one of
+/// thousands then, which live long enough for the garbage collector to move
+/// each a few times: this is a third of the objects of an [_Exchange].
+final class _Kept extends _Request implements daravel.ServerTransportKept {
+  _Kept(super._server, super._id, this._record);
+
+  /// What the batch had of it.
+  final Uint8List _record;
+
+  @override
+  _Exchange read() {
+    final data = ByteData.sublistView(_record);
+    final exchange = _Exchange.read(_server, _record, data, 0)
+      .._isGone = _isGone;
+    _server._open.replace(this, exchange);
+    return exchange;
+  }
+
+  @override
+  void abort() {
+    if (!_isGone) _server._core.abort(_id);
+    _isGone = true;
+    _server._settled(this);
+  }
+}
+
 /// A request, and the way back for its answer.
 ///
 /// **When it ends, every future and every stream of it ends**, whoever ends
@@ -528,10 +740,11 @@ Uri coreTarget(String target) {
 /// an end comes through, is for one that is over. Both may run code of the
 /// application, so what they change is changed before. The table in
 /// `test/core/core_exchange_end_test.dart` has each end against each state.
-final class _Exchange implements daravel.ServerTransportUpgradable {
+final class _Exchange extends _Request
+    implements daravel.ServerTransportUpgradable {
   _Exchange._(
-    this._server,
-    this._id,
+    super._server,
+    super._id,
     this.method,
     this.target,
     this.headers,
@@ -550,12 +763,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     final targetLength = d.getUint32(at + 24, Endian.little);
     final bodyLength = d.getUint32(at + 28, Endian.little);
     final streams = d.getUint32(at + 52, Endian.little) != 0;
-    var p = at + 56;
-    final method =
-        methodLength == 3 && b[p] == 71 && b[p + 1] == 69 && b[p + 2] == 84
-        ? 'GET'
-        : String.fromCharCodes(b, p, p + methodLength);
-    p += methodLength;
+    final method = _methodOf(b, d, at);
+    var p = at + 56 + methodLength;
     final target = _targets.read(b, d, p, targetLength);
     p += targetLength;
     final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
@@ -582,6 +791,14 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
             )
           : null,
     );
+  }
+
+  static String _methodOf(Uint8List b, ByteData d, int at) {
+    final length = d.getUint32(at + 20, Endian.little);
+    final p = at + 56;
+    return length == 3 && b[p] == 71 && b[p + 1] == 69 && b[p + 2] == 84
+        ? 'GET'
+        : String.fromCharCodes(b, p, p + length);
   }
 
   static final RecentTargets _targets = RecentTargets(coreTarget);
@@ -613,15 +830,11 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     return _last;
   }
 
-  final _Server _server;
-  final int _id;
-
   final _Incoming? _incoming;
   _Outgoing? _outgoing;
 
   /// Whether [respond] was called, or [abort].
   bool _responding = false;
-  bool _isGone = false;
 
   /// Whether the server sends it away with its answer.
   bool _isRefused = false;
@@ -802,7 +1015,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     }
   }
 
-  /// The client left, or the server ended.
+  @override
   void _gone() {
     if (_isGone) return;
     _isGone = true;

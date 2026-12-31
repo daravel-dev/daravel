@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:daravel_native/src/core/transport.dart';
 import 'package:test/test.dart';
@@ -69,5 +70,76 @@ void main() {
   test('two slashes at the start are a path', () {
     expect(coreTarget('//x/y').path, '//x/y');
     expect(coreTarget('//x/y').hasAuthority, isFalse);
+  });
+
+  group('the path of a target that was not read:', () {
+    String? of(String target) =>
+        plainPath(latin1.encode('/$target?/'), 1, target.length);
+
+    test('what stands for itself', () {
+      for (final path in [
+        '/',
+        '/api/users/12',
+        '/a-b_c~d/e.f.g',
+        r"/a;b=c/@me:you/!$&'()*+,",
+        '/ABC/xyz/0189',
+      ]) {
+        expect(of(path), path);
+        expect(of('$path?'), path);
+        expect(of('$path?a=%zz/../b#c'), path);
+      }
+      for (final target in [
+        '',
+        '*',
+        'a/b',
+        '//a',
+        '/a//b',
+        '/.well-known',
+        '/a/..',
+        '/a%20b',
+        r'/a\b',
+        '/a#b',
+        '/a#b?c',
+        '/a"b',
+        '/a[b',
+        '/é',
+        'http://a/b',
+      ]) {
+        expect(of(target), isNull, reason: target);
+      }
+    });
+
+    test('is the one that it has once it is read, or none', () {
+      final random = Random(7);
+      final units = [
+        for (var unit = 0x21; unit <= 0xff; unit++) String.fromCharCode(unit),
+        for (var i = 0; i < 12; i++) ...[
+          '/',
+          '.',
+          '%',
+          '?',
+          '#',
+          'a',
+          '2',
+          'e',
+          'E',
+          r'\',
+        ],
+      ];
+      var plain = 0;
+      for (var n = 0; n < 100000; n++) {
+        final target = [
+          if (random.nextInt(8) > 0) '/',
+          for (var i = random.nextInt(7); i > 0; i--)
+            units[random.nextInt(units.length)],
+        ].join();
+        if (of(target) case final path?) {
+          plain++;
+          final said = coreTarget(target).path;
+          if (said != path) fail('$target: $path, and read $said');
+        }
+      }
+      expect(plain, greaterThan(10000));
+    });
   });
 }
