@@ -1479,6 +1479,70 @@ final class ModelQuery<T extends Model> implements Subquery {
     List<Model> models,
     Map<String, RelationConstraint?> wants, {
     bool autoload = false,
+  }) {
+    // One relation with none under it, as most loads are, is the whole load:
+    // nothing is left to do behind it.
+    if (!autoload && wants.length == 1) {
+      try {
+        final name = wants.keys.first;
+        if (!name.contains('.')) {
+          final relation = definition.requireRelation(name);
+          final asked = wants[name];
+          final within = asked == null
+              ? _PlainLoad(definition, name, const [], _within, models)
+              : null;
+          return within != null && within.isAgain
+              ? Future<void>.value()
+              : _eagerLoad(relation, models, asked, within, const {});
+        }
+      } catch (error, stack) {
+        return Future.error(error, stack);
+      }
+    }
+    return _loadInSteps(models, wants, autoload: autoload);
+  }
+
+  /// Loads [relation] on [models] under what was [asked] of it, with the
+  /// columns its own relations [nested] read.
+  Future<void> _eagerLoad(
+    Relation<Model> relation,
+    List<Model> models,
+    RelationConstraint? asked,
+    _PlainLoad? within,
+    Set<String> nested,
+  ) {
+    // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
+    // out would bring the same rows again for each batch of parents.
+    final own = asked == null
+        ? null
+        : (ModelQuery<Model> query) =>
+              query._callScope(() => asked(query) as Object?);
+    return relation.eagerLoad(
+      models,
+      _db,
+      nested.isEmpty && within == null
+          ? own
+          : (ModelQuery<Model> query) {
+              query._within = within;
+              refuseFuture(own?.call(query) as Object?);
+              if (nested.isEmpty) {
+                return;
+              }
+              // The children's own relations read these columns.
+              Relation.keepColumns(query.builder, query.tableName, [
+                for (final name in nested)
+                  ...?query.definition.relation(name)?.parentColumns,
+              ]);
+            },
+    );
+  }
+
+  /// [loadRelationsOn] of several relations, one after the other, or of one
+  /// that has more to load behind it.
+  Future<void> _loadInSteps(
+    List<Model> models,
+    Map<String, RelationConstraint?> wants, {
+    required bool autoload,
   }) async {
     final byRoot = <String, Map<String, RelationConstraint?>>{};
     final rootConstraints = <String, RelationConstraint?>{};
@@ -1497,37 +1561,17 @@ final class ModelQuery<T extends Model> implements Subquery {
     for (final entry in byRoot.entries) {
       final relation = definition.requireRelation(entry.key);
       final asked = rootConstraints[entry.key];
-      // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
-      // out would bring the same rows again for each batch of parents.
-      final own = asked == null
-          ? null
-          : (ModelQuery<Model> query) =>
-                query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
       // Null under a constraint, which can ask for less than the last time.
       _PlainLoad? within;
-      if (own == null) {
+      if (asked == null) {
         final nested = entry.value.keys;
         within = _PlainLoad(definition, entry.key, nested, _within, models);
         if (within.isAgain) {
           continue;
         }
       }
-      await relation.eagerLoad(
-        models,
-        _db,
-        nested.isEmpty && within == null
-            ? own
-            : (ModelQuery<Model> query) {
-                query._within = within;
-                refuseFuture(own?.call(query) as Object?);
-                // The children's own relations read these columns.
-                Relation.keepColumns(query.builder, query.tableName, [
-                  for (final name in nested)
-                    ...?query.definition.relation(name)?.parentColumns,
-                ]);
-              },
-      );
+      await _eagerLoad(relation, models, asked, within, nested);
       if (autoload) {
         Model.groupForAutoloading(relation.loadedModels(models));
       }

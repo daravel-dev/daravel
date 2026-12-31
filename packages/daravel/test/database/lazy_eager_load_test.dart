@@ -88,4 +88,16 @@ void main() {
     ]);
     expect(queries, hasLength(2));
   });
+
+  test('a relation that is not there fails in the future of the load', () async {
+    final author = await Author.definition.query(db: db).findOrFail(1);
+    for (final wanted in ['pens', 'pens.nibs']) {
+      late final Future<void> load;
+      expect(
+        () => load = Author.definition.eagerLoad([author], wanted, db: db),
+        returnsNormally,
+      );
+      await expectLater(load, throwsStateError);
+    }
+  });
 }
