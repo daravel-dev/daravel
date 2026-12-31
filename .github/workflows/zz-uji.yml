@@ -1,0 +1,61 @@
+# Temporary: the HTTP suites of a branch in work, on both systems and both engines.
+name: HTTP suites (temporary)
+on:
+  push:
+    branches: [zz-uji-138]
+permissions:
+  contents: read
+jobs:
+  http:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-latest, windows-latest]
+        part: [0, 1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/daravel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: 3.14.0
+      - run: dart pub get
+      - run: |
+          files=$(find test/http -name '*_test.dart' | LC_ALL=C sort | awk -v s=${{ matrix.part }} '(NR - 1) % 5 == s')
+          echo "$files" | wc -l
+          dart test --reporter=expanded $files
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=0}
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=1}
+          - {backend: core, tests: test/daravel_http_suite_test.dart --total-shards=3 --shard-index=2}
+          - {backend: core, tests: test/core_websocket_suite_test.dart}
+          - {backend: core, tests: test/core test/native_stop_test.dart test/native_disconnect_test.dart test/native_lifecycle_test.dart test/native_workers_test.dart test/native_swap_test.dart test/native_first_request_test.dart test/scope_end_test.dart}
+          - {backend: relic, tests: test/daravel_http_suite_test.dart --total-shards=2 --shard-index=0}
+          - {backend: relic, tests: test/daravel_http_suite_test.dart --total-shards=2 --shard-index=1}
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/daravel_native
+    env:
+      DARAVEL_ENGINE: native
+      DARAVEL_TEST_TRANSPORT: socket
+      HTTP_NATIVE_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: 3.14.0
+      - run: dart pub get
+      - run: |
+          ulimit -n 65536 || true
+          dart test --reporter=expanded ${{ matrix.tests }}
