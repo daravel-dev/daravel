@@ -48,12 +48,16 @@ final class SwitchedStore implements CacheStore {
   /// command that timed out but reaches the server afterwards.
   bool timesOut = false;
 
-  /// The key that is not forgotten: the store fails between two writes.
-  String? keeps;
+  /// The key that is neither written nor forgotten: the store fails for one of
+  /// two writes.
+  String? refuses;
   final List<Future<void> Function()> late = [];
 
-  Future<T> _write<T>(Future<T> Function() run) {
+  Future<T> _write<T>(Future<T> Function() run, [String? key]) {
     writes++;
+    if (key != null && key == refuses) {
+      throw const SocketException('Not this one');
+    }
     if (down) {
       throw const SocketException('The store is down');
     }
@@ -92,14 +96,10 @@ final class SwitchedStore implements CacheStore {
 
   @override
   Future<void> forever(String key, Object? value) =>
-      _write(() => _store.forever(key, value));
+      _write(() => _store.forever(key, value), key);
 
   @override
-  Future<bool> forget(String key) => _write(
-    () => key == keeps
-        ? throw const SocketException('Not this one')
-        : _store.forget(key),
-  );
+  Future<bool> forget(String key) => _write(() => _store.forget(key), key);
 
   @override
   Future<void> flush() => _write(_store.flush);
@@ -258,24 +258,48 @@ void main() {
     });
   });
 
-  test('and is not told of before that list is dropped', () async {
-    final shared = SwitchedStore();
-    final a = await server(shared: shared);
-    await seed(a);
-    await a.run(() async {
-      final kept = '${Cache.store().prefix}spatie.permission.cache';
-      await shared.forever(kept, 'a:0:{}');
-      final before = await version(a);
-      shared.keeps = kept;
-      await expectLater(
-        Permission.findOrCreate('posts.edit'),
-        throwsA(isA<SocketException>()),
+  group('of the list that Laravel keeps and the version of the others, one '
+      'that cannot be written does not hold up the other:', () {
+    late SwitchedStore shared;
+    late Application a;
+    late String list;
+
+    setUp(() async {
+      shared = SwitchedStore();
+      a = await server(shared: shared);
+      await seed(a);
+      list = await a.run(
+        () async => '${Cache.store().prefix}spatie.permission.cache',
       );
-      expect(await version(a), before, reason: 'nobody was told');
-      shared.keeps = null;
+      await shared.forever(list, 'a:0:{}');
+    });
+
+    test('the list, which goes later without anybody asking', () async {
+      final b = await server(shared: shared);
+      expect(await admin(b), 200);
+      shared.refuses = list;
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
       await nextRead();
-      await (await User.definition.query().find(1))!.hasRole('admin');
-      expect(await shared.get(kept), isNull);
+      expect(await admin(b), 403, reason: 'the other server was told');
+      expect(await shared.get(list), isNotNull);
+
+      shared.refuses = null;
+      // Tried again after 1 second, and after 3.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(await shared.get(list), isNull);
+    });
+
+    test('the version', () async {
+      final before = await version(a);
+      shared.refuses = await a.run(
+        () async => '${Cache.store().prefix}$versionKey',
+      );
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      expect(await shared.get(list), isNull);
+
+      shared.refuses = null;
+      await nextRead();
+      expect(await admin(a), 403);
       expect(await version(a), isNot(before));
     });
   });
