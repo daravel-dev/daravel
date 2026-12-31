@@ -13,15 +13,12 @@ abstract final class ServeClock {
   /// The clock of the VM that `Timeline.now` tells too, asked without leaving
   /// the program's own code: a [Stopwatch], which reads the same one, costs
   /// five times as much, and every request asks three times. Null where the
-  /// program that runs this does not give it out.
+  /// program that runs this has no function of that [name] to give out.
   @visibleForTesting
-  static int Function()? ofVm() {
+  static int Function()? ofVm([String name = 'Dart_TimelineGetMicros']) {
     try {
       return DynamicLibrary.process()
-          .lookupFunction<Int64 Function(), int Function()>(
-            'Dart_TimelineGetMicros',
-            isLeaf: true,
-          );
+          .lookupFunction<Int64 Function(), int Function()>(name, isLeaf: true);
     } on ArgumentError {
       return null;
     }
