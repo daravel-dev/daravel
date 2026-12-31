@@ -478,6 +478,26 @@ void main() {
       }
     });
 
+    test('a key of .env of such a length too', () async {
+      final found = await issues(
+        (b) => b.withTeobiefyProfiles(
+          keys: {'v1': _php.key},
+          keysFromEnv: (env) => {'v2': env.string('TEOBIEFY_KEY_V2')},
+          signingKeysFromEnv: (env) => {'s1': env.string('TEOBIEFY_KEY_S1')},
+        ),
+        {
+          'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          'TEOBIEFY_SIGNING_ACTIVE_KID': 's1',
+          'TEOBIEFY_KEY_V2': 'short',
+          'TEOBIEFY_KEY_S1': 'short',
+        },
+      );
+      expect(found.map((i) => i.message), [
+        contains('keys v2 '),
+        contains('signingKeys s1 '),
+      ]);
+    });
+
     test('keys of .env, by id, beside those given in code', () async {
       final calls = <String>[];
       ApplicationBuilder setup(ApplicationBuilder builder) =>
@@ -508,6 +528,11 @@ void main() {
       final profiles = app.container.make<TeobiefyProfiles>();
       expect(profiles.encryption.active().$1, 'v2');
       expect(profiles.signing.active().$1, 's1');
+      expect(
+        profiles.encryption.resolve('v1'),
+        TeobiefyKeyRing.decodeMaterial(_php.key),
+        reason: 'for the bodies written before v2',
+      );
       expect(calls, [
         'keys',
         'signing keys',

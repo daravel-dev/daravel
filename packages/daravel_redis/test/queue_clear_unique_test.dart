@@ -236,6 +236,32 @@ void main() {
         });
       });
 
+      test('a job whose payload no release of ours wrote does not keep the '
+          'others from it', () async {
+        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
+        addTearDown(client.close);
+        await app.run(() async {
+          await Queue.push(const _Invoice(1));
+          for (final odd in [
+            '["uniqueOwner"]',
+            '{"uuid": 7, "uniqueOwner": ["x"]}',
+            'no JSON, "uniqueOwner"',
+          ]) {
+            final id = await queue.push(
+              JobPayload.forJob(const _Plain()),
+              queue: 'default',
+            );
+            final keys = await client.scan(match: '$prefix*$id').toList();
+            await client.command(['HSET', keys.single, 'payload', odd]);
+          }
+          await Queue.push(const _Invoice(3));
+
+          expect(await queue.clear('default'), 5);
+          expect(await goes(1), isTrue);
+          expect(await goes(3), isTrue);
+        });
+      });
+
       test('one of which nobody can say whether a worker has it keeps its '
           'lock', () async {
         await app.run(() async {

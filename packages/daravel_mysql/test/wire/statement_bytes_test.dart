@@ -108,16 +108,20 @@ void main() {
     });
 
     test('are read anew when a single byte of them is different', () {
-      final known = read([first, second])!;
-      // Not the lengths in it: with those the definition cannot be read.
-      final name = utf8.encode('a_column_of_some_length').length;
-      for (var at = second.length - 13 - name; at < second.length; at++) {
-        if (at == second.length - 13) continue;
-        final changed = Uint8List.fromList(second)..[at] ^= 1;
-        final columns = read([first, changed], known)!;
-        expect(columns, isNot(same(known)), reason: 'byte $at');
-        expect(columns.packets, hasLength(2));
-        expect(columns.packets.first.name, 'id');
+      // Eight lengths, as they are compared eight bytes at a time.
+      for (var name = 16; name < 24; name++) {
+        final second = _definition('x' * name);
+        final known = read([first, second])!;
+        // Not the lengths in it: with those the definition cannot be read.
+        for (var at = second.length - 13 - name; at < second.length; at++) {
+          if (at == second.length - 13) continue;
+          final changed = Uint8List.fromList(second)..[at] ^= 1;
+          final columns = read([first, changed], known)!;
+          final reason = 'byte $at of ${second.length}';
+          expect(columns, isNot(same(known)), reason: reason);
+          expect(columns.packets, hasLength(2));
+          expect(columns.packets.first.name, 'id');
+        }
       }
     });
 

@@ -203,6 +203,18 @@ void selfRelationAndAggregateTests(DatabaseOpener open) {
       ]);
     });
 
+    test('whereKey in whereHas is the key of the related one', () async {
+      final dart = await db
+          .table('categories')
+          .where('name', 'dart')
+          .value<int>('id');
+      Future<List<String>> having(String relation) async => names(
+        await categories().whereHas(relation, (q) => q.whereKey(dart)).get(),
+      );
+      expect(await having('children'), ['languages']);
+      expect(await having('parent'), ['flutter']);
+    });
+
     test('soft deletes and nesting use the alias of each level', () async {
       // php is deleted: it neither counts as a child nor matches.
       expect(

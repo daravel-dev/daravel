@@ -101,6 +101,23 @@ void main() {
     expect(await schema.hasTable('notifications'), isTrue);
   });
 
+  test('a rollback takes them although other tables have their names in '
+      'theirs', () async {
+    final migrator = Migrator(db, migrations);
+    await migrator.install();
+    for (final other in ['print_jobs', 'jobs_archive', 'cache_hits']) {
+      await db.table('migrations').insert({
+        'migration': '2025_01_01_000000_create_${other}_table',
+        'batch': 1,
+      });
+    }
+    await migrator.run();
+    expect(await found(), tables);
+
+    await migrator.rollback();
+    expect(await found(), isEmpty);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();
