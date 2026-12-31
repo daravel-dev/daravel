@@ -169,8 +169,12 @@ impl Core {
             if !self.batch.is_empty() {
                 return self.batch.take(to);
             }
+            // Without a look at the clock where there is nothing to wait for.
+            if budget.is_zero() || self.is_behind() {
+                return 0;
+            }
             self.now = Instant::now();
-            if self.now >= until || self.is_behind() {
+            if self.now >= until {
                 return 0;
             }
             wait = until - self.now;
