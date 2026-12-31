@@ -1185,7 +1185,10 @@ final class ServerEngine {
   int _inLine() => _line.length;
 
   /// Those that are refused and have not been told, for want of time.
+  int _zzEnded = 0;
   late final RefusalLine _refused = RefusalLine(
+    zzLeft: () => _zzEnded,
+    zzInfo: _line.zzTake,
     present: () => _inFlight + _line.length,
     zone: () => _zone,
   );

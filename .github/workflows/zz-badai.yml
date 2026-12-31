@@ -1,0 +1,25 @@
+# Temporary: how the line of the refusals behaves, in several ways, on machines that do nothing else.
+name: Storms (temporary)
+on:
+  push:
+    branches: [zz-badai-138n]
+permissions:
+  contents: read
+jobs:
+  mixed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [direct, proxy]
+        engine: [io, native]
+        include:
+          - {engine: io, ways: "F R3:ZZ_RULE=rise R3c4:ZZ_RULE=rise,ZZ_COST=4 R5c4:ZZ_RULE=rise,ZZ_Z=5,ZZ_COST=4"}
+          - {engine: native, ways: "F R3:ZZ_RULE=rise R3c5:ZZ_RULE=rise,ZZ_COST=5 R3c10:ZZ_RULE=rise,ZZ_COST=10"}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci13.sh ${{ matrix.engine }} ${{ matrix.way }} 1000 2 "0:600:0 0:3000:0 0:3000:100 0:3000:300 3:1000:0 2:1000:200 5:0:0 10:0:0" ${{ matrix.ways }}

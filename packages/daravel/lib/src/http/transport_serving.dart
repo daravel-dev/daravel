@@ -409,6 +409,7 @@ extension _TransportServing on ServerEngine {
   /// A request left [_inFlight].
   void _released() {
     _inFlight--;
+    _zzEnded++;
     _lagStirred = true;
     _lookIdle();
   }

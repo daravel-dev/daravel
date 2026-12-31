@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
@@ -32,7 +33,29 @@ final class RefusalLine {
     required this._present,
     required this._zone,
     this._clock = ServeClock.read,
+    this.zzLeft,
+    this.zzInfo,
   });
+
+  final int Function()? zzLeft;
+  final String Function()? zzInfo;
+  static String? _env(String name) => Platform.environment[name];
+  static final bool zzTrace = _env('ZZ_TRACE') == '1';
+  static final bool _zzRise = _env('ZZ_RULE') == 'rise';
+  static final double _zzCost = double.parse(_env('ZZ_COST') ?? '2');
+  static final double _zzNew = double.parse(_env('ZZ_NEW') ?? '0');
+  static final int _zzLooks = int.parse(_env('ZZ_Z') ?? '3');
+  static final double _zzDecay = double.parse(_env('ZZ_DECAY') ?? '.9');
+  static final double _zzUp = double.parse(_env('ZZ_UP') ?? '2');
+  static final double _zzLeast = double.parse(_env('ZZ_LEAST') ?? '$least');
+  int _zzTold = 0;
+  int _zzToldUs = 0;
+  int _zzToldBefore = 0;
+  int _zzToldUsBefore = 0;
+  int _zzLeftBefore = 0;
+  final ListQueue<int> _zzRing = ListQueue<int>();
+  int _zzLow = 0;
+  int _zzBound = 0;
 
   final int Function() _present;
   final Zone Function() _zone;
@@ -118,13 +141,43 @@ final class RefusalLine {
     }
     final here = _present() + _line.length;
     final grown = here - _here;
+    final left = (zzLeft?.call() ?? 0) + _zzTold;
+    _zzRing.add(left - _zzLeftBefore);
+    if (_zzRing.length > _zzLooks) {
+      _zzRing.removeFirst();
+    }
+    int bound() => _zzRing.fold(0, (sum, one) => sum + one);
     if (passedUs > 4 * _lookUs) {
       _share = 1; // Nobody was refused for a while.
+      _zzRing.clear();
+      _zzLow = here;
+      _zzBound = 0;
+    } else if (_zzRise) {
+      if (here <= _zzLow) {
+        _zzLow = here;
+        _zzBound = bound();
+      }
+      if (here - _zzLow > _zzBound) {
+        _share = math.min(1, _share * _zzUp);
+        _zzLow = here;
+        _zzBound = bound();
+      } else if (_line.isEmpty || grown >= -_came / 20) {
+        _share = math.max(_zzLeast, _share * _zzDecay);
+      }
     } else if (grown > _came / 4) {
-      _share = math.min(1, _share * 2);
+      _share = math.min(1, _share * _zzUp);
     } else if (_line.isEmpty || grown >= -_came / 20) {
-      _share = math.max(least, _share * .9);
+      _share = math.max(_zzLeast, _share * _zzDecay);
     }
+    if (zzTrace) {
+      final told = _zzTold - _zzToldBefore;
+      stderr.writeln(
+        'ZZ ${nowUs ~/ 1000} +${passedUs ~/ 1000} share ${_share.toStringAsFixed(2)} here $here low $_zzLow bound $_zzBound came $_came left ${left - _zzLeftBefore} told $told ${told == 0 ? 0 : ((_zzToldUs - _zzToldUsBefore) / told).toStringAsFixed(1)} us wait ${_line.length} ${zzInfo?.call() ?? ''}',
+      );
+    }
+    _zzLeftBefore = left;
+    _zzToldBefore = _zzTold;
+    _zzToldUsBefore = _zzToldUs;
     _here = here;
     _came = 0;
     _lookedUs = nowUs;
@@ -147,9 +200,11 @@ final class RefusalLine {
   int _tell(void Function() tell, int nowUs) {
     tell();
     final toldUs = _clock();
+    _zzTold++;
+    _zzToldUs += toldUs - nowUs;
     _allowedUs = math.max(
       -_turnUs.toDouble(),
-      _allowedUs - 2 * (toldUs - nowUs),
+      _allowedUs - _zzCost * (toldUs - nowUs) - _zzNew,
     );
     return toldUs;
   }

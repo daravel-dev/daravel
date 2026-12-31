@@ -214,9 +214,24 @@ final class LoopLine<T> {
     }
   }
 
+  int zzTurns = 0;
+  int zzInUs = 0;
+  int zzLet = 0;
+  int zzLost = 0;
+  int zzRoundUs = 0;
+
+  String zzTake() {
+    final said =
+        'turns $zzTurns let $zzLet lost $zzLost in $zzInUs us round $zzRoundUs us handful $_handful each ${_letIn.eachUs.toStringAsFixed(0)} us line ${_line.length}';
+    zzTurns = zzInUs = zzLet = zzLost = zzRoundUs = 0;
+    return said;
+  }
+
   void _take() {
     _isPlanned = false;
     var now = _clock();
+    zzTurns++;
+    zzRoundUs += now - _sinceUs;
     if (_goesOn) {
       _letIn.add(now - _sinceUs - _refusingUs, _letInLast);
       _refused.add(_refusingUs, _refusedLast);
@@ -247,6 +262,9 @@ final class LoopLine<T> {
         }
       }
     } finally {
+      zzLet += _letInLast;
+      zzLost += _refusedLast;
+      zzInUs += now - _sinceUs;
       _goesOn = _line.isNotEmpty;
       if (_goesOn || _begun >= atOnce) {
         _plan();
