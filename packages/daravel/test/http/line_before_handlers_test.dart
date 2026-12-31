@@ -32,6 +32,7 @@ void main() {
 
   Future<void> serve({
     Duration maxQueueDelay = const Duration(seconds: 5),
+    Duration shutdownTimeout = const Duration(seconds: 30),
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -57,6 +58,7 @@ void main() {
         port: 0,
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
+        shutdownTimeout: shutdownTimeout,
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [log = MemoryHandler()]),
@@ -120,9 +122,26 @@ void main() {
       expect(begun, 200);
     }
   });
+
+  test('a stop refuses those in line for whom there is no time, and leaves '
+      'nobody without an answer', () async {
+    await serve(shutdownTimeout: const Duration(seconds: 3));
+    late final Future<void> stopped;
+    onBegun = () {
+      if (begun == 3) {
+        stopped = engine.stop();
+      }
+    };
+    // Eight seconds of work.
+    final answers = await _burst(engine.port!, 400, '/work/20');
+    await stopped;
+    expect(answers, hasLength(400));
+    expect({for (final answer in answers) answer.status}, {200, 503});
+  });
 }
 
-/// An answer, in the order they came.
+/// An answer, in the order they came: 0 for a connection that ended without
+/// one.
 typedef _Answer = ({String path, int status});
 
 /// Asks [count] times for [path] in one go, on a connection of its own each
@@ -144,12 +163,11 @@ Future<List<_Answer>> _burst(
   for (final (n, socket) in sockets.indexed) {
     all.add(
       socket.first
-          .then((bytes) {
-            answers.add((
-              path: paths[n],
-              status: int.parse(String.fromCharCodes(bytes, 9, 12)),
-            ));
-          })
+          .then(
+            (bytes) => int.parse(String.fromCharCodes(bytes, 9, 12)),
+            onError: (Object _) => 0,
+          )
+          .then((status) => answers.add((path: paths[n], status: status)))
           .whenComplete(socket.destroy),
     );
     socket.write('GET ${paths[n]} HTTP/1.1\r\nHost: a\r\n\r\n');

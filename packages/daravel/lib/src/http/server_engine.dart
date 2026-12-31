@@ -1834,8 +1834,8 @@ final class ServerEngine {
   /// for a quarter ([_lagUs]). Where that is known, the loop has no more to
   /// tell.
   ///
-  /// In a stop on `dart:io` nobody is refused for what they have waited: who
-  /// had connected is served while there is time
+  /// In a stop on `dart:io` with a deadline for those who had connected, nobody
+  /// is refused for what they have waited: they are served until then
   /// ([GracefulServerSocket.isLate]).
   bool _isBehindAt(
     int nowUs, {
@@ -1850,7 +1850,7 @@ final class ServerEngine {
     final limitUs = patience.limitUs;
     var lagUs = _currentLagUs(nowUs);
     if (_socket case final socket?) {
-      if (_stopping) {
+      if (socket.hasDeadline) {
         waitedUs = null;
       } else {
         if (waitedUs == null &&
@@ -2568,6 +2568,7 @@ final class ServerEngine {
       options.port,
       shared: options.shared,
       heardAgain: () => RequestFramingSocket.heardAgain,
+      inLine: () => _line.length,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
       wrap: (connection) => RequestFramingSocket(
