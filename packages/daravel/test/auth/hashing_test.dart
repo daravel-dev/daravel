@@ -142,6 +142,19 @@ void main() {
     expect(constantTimeEquals('abc', 'abc'), isTrue);
     expect(constantTimeEquals('abc', 'abd'), isFalse);
     expect(constantTimeEquals('abc', 'abcd'), isFalse);
+    expect(constantTimeEquals('abcd', 'abc'), isFalse);
+    expect(constantTimeEquals('', ''), isTrue);
+    expect(constantTimeEquals('', 'a'), isFalse);
+    expect(constantTimeEquals('é€😀', 'é€😀'), isTrue);
+    expect(constantTimeEquals('é', 'e'), isFalse);
+    // In UTF-8 half a pair and the replacement character are the same.
+    expect(constantTimeEquals('\ud800', '\ufffd'), isFalse);
+    // One place at a time, whichever it is.
+    final hash = '0123456789abcdef' * 4;
+    for (var i = 0; i < hash.length; i++) {
+      final other = hash.replaceRange(i, i + 1, 'x');
+      expect(constantTimeEquals(hash, other), isFalse, reason: '$i');
+    }
     final token = secureRandomString(40);
     expect(token, hasLength(40));
     expect(token, matches(RegExp(r'^[A-Za-z0-9]+$')));

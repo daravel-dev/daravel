@@ -885,8 +885,13 @@ final class HashingSaturatedException extends HttpException {
 
 /// Compares two strings without leaking their common-prefix length through
 /// timing (BLUEPRINT_V2 §7.6.5).
-bool constantTimeEquals(String a, String b) =>
-    constantTimeBytesEquals(utf8.encode(a), utf8.encode(b));
+bool constantTimeEquals(String a, String b) {
+  var diff = a.length ^ b.length;
+  for (var i = 0; i < a.length && i < b.length; i++) {
+    diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+  }
+  return diff == 0;
+}
 
 /// Byte-wise constant-time comparison.
 bool constantTimeBytesEquals(List<int> x, List<int> y) {
