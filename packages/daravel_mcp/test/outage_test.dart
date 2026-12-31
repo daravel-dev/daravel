@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
@@ -86,6 +87,37 @@ void main() {
     store.readOnly = true;
     (await mcp.ping()).assertSuccessful();
     expect(await status('GET'), 503);
+  });
+
+  test('a session that cannot be saved fails the call that changed it, not '
+      'the calls beside it in the batch, which have run', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final level = McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {
+      'level': 'error',
+    });
+    final batch = await mcp.post([
+      level,
+      McpTestClient.jsonRpcRequest(2, 'tools/call', {
+        'name': 'add',
+        'arguments': {'a': 2, 'b': 3},
+      }),
+    ]);
+    expect(batch.status, 200);
+    final [failed, done] = batch.json! as List<Object?>;
+    expect(failed, {
+      'jsonrpc': '2.0',
+      'id': 1,
+      'error': {'code': -32603, 'message': 'Internal error'},
+    });
+    expect(done, containsPair('id', 2));
+    expect(jsonEncode(done), contains('Sum: 5'));
+
+    // Nothing else has run: the client may send all of it again.
+    expect((await mcp.post(level)).status, 503);
+    expect((await mcp.post([level])).status, 503);
   });
 
   test('a damaged session has ended: 404, on which the client starts a new '
