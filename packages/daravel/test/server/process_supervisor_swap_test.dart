@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/swap_report.dart';
@@ -9,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// `ProcessSupervisor.swap()` (#447): a new generation of the children on
 /// the other bank of ports, from the executable at the launcher's path; it
@@ -22,30 +22,6 @@ final ProcessSignal _stopSignal = Platform.isWindows
     : ProcessSignal.sigterm;
 
 void main() {
-  /// Four free consecutive ports: two banks of two children. Below the ports of
-  /// all other tests (support/free_port.dart; serve_swap_test.dart has those
-  /// below 17000): nobody listens on the second bank until a swap, which fails
-  /// when a server of a test beside this one has taken one of them.
-  Future<int> freePorts() async {
-    final random = Random();
-    while (true) {
-      final port = 17000 + random.nextInt(2996);
-      final bound = <ServerSocket>[];
-      try {
-        for (var i = 0; i < 4; i++) {
-          bound.add(await ServerSocket.bind('127.0.0.1', port + i));
-        }
-        return port;
-      } on SocketException {
-        // Taken: try another.
-      } finally {
-        for (final socket in bound) {
-          await socket.close();
-        }
-      }
-    }
-  }
-
   late int port;
   late List<_FakeChild> children;
   late List<HttpServer> servers;
@@ -102,7 +78,7 @@ void main() {
   var stubborn = false;
 
   setUp(() async {
-    port = await freePorts();
+    port = await freePort(4);
     children = [];
     servers = [];
     ready.clear();
@@ -1190,7 +1166,7 @@ void main() {
     'a crash loop asks the child that serves itself, not HTTP_PROXY',
     () async {
       // A proxy where nothing listens.
-      final closed = await freePorts();
+      final closed = await freePort(4);
       await HttpOverrides.runWithHttpOverrides(() async {
         final log = MemoryHandler();
         final manager = await started(

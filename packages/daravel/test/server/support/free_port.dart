@@ -1,34 +1,65 @@
 import 'dart:io';
 import 'dart:math';
 
-/// A port that is free now, for a server the test starts next; with [count],
-/// as many from it on (one a process).
+import 'package:test/test.dart';
+
+/// A port for a server the test starts next, free now; with [count], as many
+/// from it on (one a process, and one more for each that a swap starts).
+///
+/// It stays the caller's until the test ends (in a `setUpAll`, until the last
+/// of its tests does): nobody listens on the ports of a swap before it
+/// begins, and a test beside this one that looked for free ports meanwhile
+/// took them. What looks here holds the UDP port of the same number as well,
+/// which no server of a test wants, and the system gives that to one process
+/// only.
 ///
 /// Picked below every ephemeral range (Linux 32768+, macOS and Windows
 /// 49152+). A port from `bind(0)` comes from that range, which the OS
 /// also hands out to every other `bind(0)` and as the source port of
 /// outgoing connections; with the test files running in parallel, one of
 /// them took such a port after it was closed here and before the
-/// workers bound it ("Address already in use", errno 98). The pairs in
-/// process_supervisor_test.dart come from the same range.
-Future<int> freePort([int count = 1]) async {
+/// workers bound it ("Address already in use", errno 98).
+Future<int> freePort([
+  int count = 1,
+  ({int from, int to}) range = (from: 20000, to: 32000),
+]) async {
   final random = Random();
   while (true) {
-    final port = 20000 + random.nextInt(12000);
+    final port = range.from + random.nextInt(range.to - range.from - count + 1);
     final sockets = <ServerSocket>[];
+    final held = <RawDatagramSocket>[];
+    var isFree = false;
     try {
-      for (var i = 0; i < count; i++) {
-        sockets.add(
-          await ServerSocket.bind(InternetAddress.loopbackIPv4, port + i),
+      for (var i = port; i < port + count; i++) {
+        held.add(
+          await RawDatagramSocket.bind(
+            InternetAddress.loopbackIPv4,
+            i,
+            reuseAddress: false,
+          ),
         );
+        sockets.add(await ServerSocket.bind(InternetAddress.loopbackIPv4, i));
       }
-      return port;
+      isFree = true;
     } on SocketException {
       // Taken: try another.
     } finally {
       for (final socket in sockets) {
         await socket.close();
       }
+      if (!isFree) {
+        for (final socket in held) {
+          socket.close();
+        }
+      }
+    }
+    if (isFree) {
+      addTearDown(() {
+        for (final socket in held) {
+          socket.close();
+        }
+      });
+      return port;
     }
   }
 }

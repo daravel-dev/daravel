@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// `Application.serveWith` with two processes, run as a project runs it
 /// (fixtures/served_processes.dart, compiled once for all of them): the
@@ -25,26 +25,6 @@ void main() {
     );
   });
   tearDownAll(() => deleteTempDirectory(programs));
-
-  /// A port whose next one is free too, below every ephemeral range (see
-  /// process_supervisor_test.dart).
-  Future<int> freePort() async {
-    final random = Random();
-    while (true) {
-      final port = 20000 + random.nextInt(12000);
-      ServerSocket? first;
-      try {
-        first = await ServerSocket.bind('127.0.0.1', port);
-        final second = await ServerSocket.bind('127.0.0.1', port + 1);
-        await second.close();
-        return port;
-      } on SocketException {
-        // Taken: try another pair.
-      } finally {
-        await first?.close();
-      }
-    }
-  }
 
   /// The index of the child that answers on [port].
   Future<String?> which(int port) async {
@@ -106,7 +86,7 @@ void main() {
     'each child serves on its own port, whatever port serveWith was given',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final served = await serve(port);
       expect(await which(port), '0');
       expect(await which(port + 1), '1');
@@ -123,7 +103,7 @@ void main() {
     'chose for them',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final served = await serve(port, refusing: true);
       expect(await which(port), '0');
       expect(await which(port + 1), '1');
@@ -140,7 +120,7 @@ void main() {
     testOn: '!windows',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final served = await serve(port);
       final stopwatch = Stopwatch()..start();
       served.process.kill(ProcessSignal.sigterm);
@@ -174,7 +154,7 @@ void main() {
     'a child still ends when its supervisor is killed outright',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {
-      final port = await freePort();
+      final port = await freePort(2);
       final served = await serve(port);
       // No signal handler runs: TerminateProcess on Windows, SIGKILL here.
       served.process.kill(ProcessSignal.sigkill);

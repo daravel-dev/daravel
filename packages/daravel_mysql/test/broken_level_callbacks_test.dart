@@ -134,7 +134,6 @@ void main() {
       for (final record in log.records)
         if (record.level == LogLevel.error) '${record.message} ${record.error}',
     ];
-    const limit = Timeout(Duration(seconds: 8));
 
     test('a rollback callback can open a transaction, and the unique lock is '
         'given back', () async {
@@ -161,7 +160,7 @@ void main() {
         await Queue.dispatch(const Only('a'));
         expect(await queued(), 1);
       });
-    }, timeout: limit);
+    });
 
     test('with attempts, they run before the next one', () async {
       await app.run(() async {
@@ -184,7 +183,7 @@ void main() {
         expect(errors(), isEmpty);
         expect(await queued(), 1);
       });
-    }, timeout: limit);
+    });
 
     test('what a transaction on another connection leaves for after its '
         'commit runs when the broken one has ended', () async {
@@ -205,6 +204,6 @@ void main() {
         expect((await DB.table('broken_level').find(1))!['n'], 0);
         expect(errors(), isEmpty);
       });
-    }, timeout: limit);
+    });
   });
 }

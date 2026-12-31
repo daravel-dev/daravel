@@ -4,13 +4,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// Swaps (`SIGHUP`) with real processes
 /// (fixtures/clustered_swap_server.dart): to a release whose `.env` a cold
@@ -91,7 +91,7 @@ final class _Server {
     );
     final process = server.process = await Process.start(
       Platform.resolvedExecutable,
-      [program, '${await _freePorts()}'],
+      [program, '${await freePort(4)}'],
       environment: {'SERVED_DIRECTORY': directory.path, ...environment},
     );
     for (final stream in [process.stdout, process.stderr]) {
@@ -146,28 +146,6 @@ SHUTDOWN_TIMEOUT=10s
         fail('no $texts, exit code $_code:\n${output.join('\n')}');
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-  }
-}
-
-/// The first of four free consecutive ports, below the ephemeral ranges: two
-/// banks of two processes.
-Future<int> _freePorts() async {
-  final random = Random();
-  while (true) {
-    final port = 20000 + random.nextInt(12000);
-    final bound = <ServerSocket>[];
-    try {
-      for (var i = 0; i < 4; i++) {
-        bound.add(await ServerSocket.bind('127.0.0.1', port + i));
-      }
-      return port;
-    } on SocketException {
-      // Taken: try another.
-    } finally {
-      for (final socket in bound) {
-        await socket.close();
-      }
     }
   }
 }

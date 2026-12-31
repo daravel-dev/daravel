@@ -4,13 +4,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/compiled_program.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// A process of `APP_PROCESSES` whose boot never ends, with real processes
 /// (fixtures/replaced_server.dart): the one that replaces another for its
@@ -30,7 +30,7 @@ void main() {
 
   Future<_Server> start({String? hang}) async {
     final directory = await Directory.systemTemp.createTemp('daravel_hang_');
-    final port = await _freePorts();
+    final port = await freePort(6);
     final server = _Server(directory, port);
     if (hang != null) {
       server.write('hang', hang);
@@ -189,28 +189,6 @@ void main() {
 bool _runs(int pid) {
   final shown = Process.runSync('ps', ['-o', 'args=', '-p', '$pid']).stdout;
   return '$shown'.contains('replaced_server');
-}
-
-/// The first of six free ports in a row (two banks of three), below every
-/// ephemeral range (see process_supervisor_test.dart).
-Future<int> _freePorts() async {
-  final random = Random();
-  while (true) {
-    final port = 20000 + random.nextInt(12000);
-    final sockets = <ServerSocket>[];
-    try {
-      for (var i = 0; i < 6; i++) {
-        sockets.add(await ServerSocket.bind('127.0.0.1', port + i));
-      }
-      return port;
-    } on SocketException {
-      // Taken: try others.
-    } finally {
-      for (final socket in sockets) {
-        await socket.close();
-      }
-    }
-  }
 }
 
 final class _Server {

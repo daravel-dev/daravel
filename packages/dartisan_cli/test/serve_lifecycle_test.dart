@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
@@ -10,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../daravel/test/support/temp_directory.dart';
+import '../../daravel/test/server/support/free_port.dart';
 
 /// A command that fails as `serve --processes` fails when a child never
 /// listens: with the supervisor's [TimeoutException].
@@ -231,22 +231,6 @@ void main() {
         expect('SERVER_SWAP is ignored'.allMatches('$out'), hasLength(said));
       }
     });
-
-    /// A free port, below every ephemeral range (see the supervisor tests
-    /// of package:daravel).
-    Future<int> freePort() async {
-      final random = Random();
-      while (true) {
-        final port = 20000 + random.nextInt(12000);
-        try {
-          final socket = await ServerSocket.bind('127.0.0.1', port);
-          await socket.close();
-          return port;
-        } on SocketException {
-          // Taken: try another.
-        }
-      }
-    }
 
     for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
       test(
