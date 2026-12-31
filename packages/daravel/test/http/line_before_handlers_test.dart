@@ -12,6 +12,7 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
 import 'support/engine.dart';
 
 void main() {
@@ -142,31 +143,38 @@ void main() {
     // Only the router knows this one.
     ('/work/%330', ', also when dart:io has read it'),
   ]) {
-    test('once a line is known for that of a storm, who comes behind too many '
-        'is told at once$how', () async {
-      await serve(maxQueueDelay: const Duration(milliseconds: 200));
-      // Three times what one worker can do, for two seconds.
-      final answers = await _burst(
-        engine.port!,
-        10,
-        path,
-        then: List.filled(200, path),
-        every: const Duration(milliseconds: 10),
-      );
-      expect({for (final answer in answers) answer.status}, {200, 503});
-      final known = answers.firstWhere((answer) => answer.status == 503).at;
-      expect(known, greaterThan(3 * 200));
-      // Those that were in line by then have waited for one and a half times the
-      // limit, or were served.
-      final waits = [
-        for (final answer in answers)
-          if (answer.status == 503 && answer.sentAt > known + 300)
-            answer.at - answer.sentAt,
-      ]..sort();
-      expect(waits.length, greaterThan(20));
-      expect(waits[waits.length ~/ 2], lessThan(100));
-      expect(engine.shedRequests, greaterThan(waits.length));
-    });
+    test(
+      'once a line is known for that of a storm, who comes behind too many '
+      'is told at once$how',
+      () => expectInTime(() async {
+        await serve(maxQueueDelay: const Duration(milliseconds: 200));
+        // Three times what one worker can do, for two seconds.
+        final answers = await _burst(
+          engine.port!,
+          10,
+          path,
+          then: List.filled(200, path),
+          every: const Duration(milliseconds: 10),
+        );
+        expect({for (final answer in answers) answer.status}, {200, 503});
+        final known = answers.firstWhere((answer) => answer.status == 503).at;
+        expect(known, greaterThan(3 * 200));
+        // Those that were in line by then have waited for one and a half times
+        // the limit, or were served.
+        final waits = [
+          for (final answer in answers)
+            if (answer.status == 503 && answer.sentAt > known + 300)
+              answer.at - answer.sentAt,
+        ]..sort();
+        expect(waits.length, greaterThan(20));
+        expect(engine.shedRequests, greaterThan(waits.length));
+        return late(
+          Duration(milliseconds: waits[waits.length ~/ 2]),
+          const Duration(milliseconds: 100),
+          'half of them were told',
+        );
+      }),
+    );
   }
 
   test('a limit of less than 50 ms holds in a storm as well', () async {
