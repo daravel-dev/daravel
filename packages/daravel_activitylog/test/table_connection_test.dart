@@ -66,6 +66,45 @@ void main() {
     });
   });
 
+  test("migrate names what a table of Spatie's 3.x lacks, on its connection, "
+      'and what it gives to add it works', () async {
+    await within(audit, (logs) async {
+      final db = App.make<DatabaseManager>();
+      await SchemaBuilder(await db.executor('audit'))
+          .create('activity_log', (table) {
+            table.id();
+            table.string('log_name').nullable().index();
+            table.text('description');
+            table.string('subject_type').nullable();
+            table.unsignedBigInteger('subject_id').nullable();
+            table.string('causer_type').nullable();
+            table.unsignedBigInteger('causer_id').nullable();
+            table.json('properties').nullable();
+            table.timestamps();
+          });
+      final told = <String>[];
+      Future<void> migrate() => IOOverrides.runZoned(
+        App.make<Migrator>().run,
+        stderr: () => _Told(told),
+      );
+
+      await migrate();
+
+      expect(
+        told.single,
+        allOf(contains('[activity_log]'), contains('[event], [batch_uuid]')),
+      );
+      for (final statement in told.single.split('run: ').last.split('; ')) {
+        await (await db.executor('audit')).execute(statement);
+      }
+      await activity().log('hello');
+      expect(await Activity.query().count(), 1);
+      told.clear();
+      await migrate();
+      expect(told, isEmpty);
+    });
+  });
+
   test('a rollback on the default connection leaves a table with rows, which '
       'may be Laravel\'s', () async {
     await within(const {}, (logs) async {
@@ -103,4 +142,17 @@ void main() {
       expect(await Activity.query().count(), 1);
     });
   });
+}
+
+/// A standard error that keeps its lines.
+final class _Told implements Stdout {
+  _Told(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

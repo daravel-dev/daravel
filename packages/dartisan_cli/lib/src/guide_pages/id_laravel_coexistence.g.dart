@@ -101,11 +101,21 @@ membuat keduanya, dan `sessions` bisa jadi buatan `CreateSessionsTable`.
 
 **Tabel yang sudah dibuat Laravel.** `dartisan migrate` memakai tabel yang sudah
 ada, seperti `personal_access_tokens` dan `features`, apa pun nama migrasi yang
-membuatnya (`php artisan install:api` memberinya tanggal hari itu). Bisa jadi
-tabel itu tidak punya kolom yang dipakai di sini: tabel token buatan Sanctum 2
-tidak punya `expires_at`, padahal `Auth.issueToken` menulis kolom itu. Setiap
+membuatnya (`php artisan install:api` memberinya tanggal hari itu). Tabel dari
+rilis yang lebih lama bisa jadi tidak punya kolom yang dipakai di sini. Setiap
 `migrate` menyebutnya di stderr, lengkap dengan `ALTER TABLE` yang
-menambahkannya, sampai kolom itu ada.
+menambahkannya, sampai kolom itu ada:
+
+| Tabel | Tanpa | Selama itu |
+|---|---|---|
+| `personal_access_tokens` dari Sanctum 2 | `expires_at` | `Auth.issueToken` gagal |
+| `failed_jobs` dari Laravel 7 dan yang lebih lama | `uuid` | job yang gagal tidak bisa dicatat |
+| `activity_log` dari Spatie 3.x | `event`, `batch_uuid` | tidak ada yang bisa dicatat |
+| `activity_log` dari Spatie 5.x | `batch_uuid` | tidak ada yang bisa dicatat |
+| `media` dari Spatie 8.x dan yang lebih lama | `generated_conversions`; sampai 7.x juga `uuid`, `conversions_disk` | file tidak bisa ditambahkan |
+
+Kolomnya ditambahkan dalam keadaan kosong. Isinya untuk baris yang sudah ada,
+menurut paket Laravel-nya, dijelaskan di panduan upgrade paket itu.
 
 **Rollback.** `dartisan migrate:rollback` dan `migrate:reset` melewati migrasi
 milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu

@@ -353,7 +353,7 @@ final class SchemaBuilder {
     return [
       'The table [$table] was made without '
           '${add.columns.map((column) => '[${column.name}]').join(', ')}, '
-          'which this application reads and writes. To add it, run: '
+          'which this application reads and writes. To add what is missing, run: '
           '${(await _grammarFor(add)).compileAlter(add).join('; ')}',
     ];
   }

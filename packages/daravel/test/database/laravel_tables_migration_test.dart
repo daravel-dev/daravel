@@ -1,5 +1,7 @@
 // `dartisan migrate` on the database of a Laravel application: up to
 // Laravel 10 its migrations of these tables have other names than Daravel's.
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -111,6 +113,41 @@ void main() {
     });
   }
 
+  test('migrate names the uuid that failed_jobs has only since Laravel 8, and '
+      'what it gives to add it works', () async {
+    await schema.create('failed_jobs', (table) {
+      table.id();
+      table.text('connection');
+      table.text('queue');
+      table.longText('payload');
+      table.longText('exception');
+      table.timestamp('failed_at').useCurrent();
+    });
+    await db.table('failed_jobs').insert({
+      'connection': 'redis',
+      'queue': 'default',
+      'payload': '{}',
+      'exception': 'e',
+    });
+    final told = <String>[];
+    Future<void> migrate() => IOOverrides.runZoned(
+      Migrator(db, migrations).run,
+      stderr: () => _Told(told),
+    );
+
+    await migrate();
+
+    expect(told.single, allOf(contains('[failed_jobs]'), contains('[uuid]')));
+    // The row that is there has none, so the column takes NULL.
+    for (final statement in told.single.split('run: ').last.split('; ')) {
+      await (await db.executor()).execute(statement);
+    }
+    told.clear();
+    await migrate();
+    expect(told, isEmpty);
+    expect(await db.table('failed_jobs').whereNull('uuid').count(), 1);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();
@@ -133,4 +170,17 @@ void main() {
     await migrator.rollback();
     expect(await found(), isEmpty);
   });
+}
+
+/// A standard error that keeps its lines.
+final class _Told implements Stdout {
+  _Told(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

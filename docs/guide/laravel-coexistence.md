@@ -94,9 +94,19 @@ on an empty database Laravel's own migration has made them already, and
 **Tables that Laravel has made.** `dartisan migrate` keeps those that it finds,
 such as `personal_access_tokens` and `features`, whatever the name of the
 migration that made them (`php artisan install:api` gives it the date of that
-day). One may lack a column that is used here: the tokens of Sanctum 2 have no
-`expires_at`, which `Auth.issueToken` writes. Each `migrate` says so on stderr,
-with the `ALTER TABLE` that adds it, until it is there.
+day). One of an older release may lack a column that is used here. Each `migrate`
+says so on stderr, with the `ALTER TABLE` that adds it, until it is there:
+
+| Table | Without | Until then |
+|---|---|---|
+| `personal_access_tokens` of Sanctum 2 | `expires_at` | `Auth.issueToken` fails |
+| `failed_jobs` of Laravel 7 and older | `uuid` | a job that fails cannot be recorded |
+| `activity_log` of Spatie's 3.x | `event`, `batch_uuid` | nothing can be logged |
+| `activity_log` of Spatie's 5.x | `batch_uuid` | nothing can be logged |
+| `media` of Spatie's 8.x and older | `generated_conversions`; up to 7.x also `uuid`, `conversions_disk` | no file can be added |
+
+The columns are added empty. What Laravel's package wants in them for the rows
+that are there is in its own upgrade guide.
 
 **Rolling back.** `dartisan migrate:rollback` and `migrate:reset` pass over the
 migrations of Laravel's, as `php artisan` does with Daravel's, and those stay
