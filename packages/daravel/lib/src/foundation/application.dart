@@ -5828,20 +5828,26 @@ final class _MaintenanceWatch {
   bool? _down;
   final Stopwatch _sinceRead = Stopwatch();
   bool _failing = false;
-  Future<bool>? _reading;
+  SharedResult<bool>? _reading;
 
   Future<bool> isDown() async {
     final driver = _driver();
     if (driver is FileBasedMaintenanceMode) {
       return driver.file.active;
     }
-    if (_reading case final reading?) {
-      return reading;
-    }
-    if (_sinceRead.isRunning && _sinceRead.elapsed < _interval) {
+    if (_reading == null &&
+        _sinceRead.isRunning &&
+        _sinceRead.elapsed < _interval) {
       return _down ?? true;
     }
-    return _reading = _read(driver).whenComplete(() => _reading = null);
+    final reading = _reading ??= SharedResult.detached(() async {
+      try {
+        return await _read(driver);
+      } finally {
+        _reading = null;
+      }
+    }, name: 'maintenance state');
+    return reading.value;
   }
 
   Future<bool> _read(MaintenanceModeDriver driver) async {
