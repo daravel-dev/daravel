@@ -1,10 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel_redis/src/resp.dart';
 
 /// Stands between a client and a Redis server and passes everything on, for
-/// a client that has one command under way at a time.
+/// a client that has one command under way at a time. An answer goes on once
+/// it is whole.
 final class RedisRelay {
   RedisRelay._(this._listening, this._target);
 
@@ -36,29 +40,40 @@ final class RedisRelay {
     _open.addAll([client, server]);
     unawaited(client.done.then((_) {}, onError: (Object _) {}));
     unawaited(server.done.then((_) {}, onError: (Object _) {}));
-    var isScript = false;
-    var answered = 0;
+    final sent = Queue<bool>(); // Whether each command is a script.
+    final commands = RespDecoder((command) {
+      final name = (command! as List<Object?>).first! as String;
+      sent.add(name.toUpperCase().startsWith('EVAL'));
+    });
     client.listen(
       (data) {
-        final head = latin1.decode(data.sublist(0, min(data.length, 40)));
-        isScript = head.contains('EVAL');
-        answered = 0;
+        commands.add(data);
         server.add(data);
       },
       onError: (Object _) {},
       onDone: server.destroy,
     );
+    final answers = <Object?>[];
+    final replies = RespDecoder(answers.add);
+    final held = BytesBuilder();
     try {
       await for (final data in server) {
-        answered += data.length;
-        longest = max(longest, answered);
-        // Not the error of a script that the server does not know yet.
-        if (isScript && data.first != 0x2d) {
-          final run = afterScript;
-          afterScript = null;
-          await run?.call();
+        held.add(data);
+        replies.add(data);
+        if (answers.isEmpty) {
+          continue;
         }
-        client.add(data);
+        longest = max(longest, held.length);
+        for (final answer in answers) {
+          // Not the error of a script that the server does not know yet.
+          if (sent.removeFirst() && answer is! RespError) {
+            final run = afterScript;
+            afterScript = null;
+            await run?.call();
+          }
+        }
+        answers.clear();
+        client.add(held.takeBytes());
       }
     } on SocketException {
       // The test has ended.
