@@ -276,6 +276,30 @@ void main() {
     });
   });
 
+  group('RequestIdMiddleware', () {
+    Response answered(String id) => const RequestIdMiddleware().after(
+      Request.fake(id: id),
+      Response.text('x')..isOwn = true,
+    );
+
+    test('gives the id the server made, of this request and one before', () {
+      final before = RequestId.generate();
+      final last = RequestId.generate();
+      for (final id in [last, before]) {
+        final headers = answered(id).headers;
+        expect(headers['x-request-id'], id);
+        expect(headers.isPlain, isTrue);
+      }
+    });
+
+    test('looks at an id that came from elsewhere', () {
+      RequestId.generate();
+      expect(() => answered('abcdefgh\r\nx: y'), throwsArgumentError);
+      expect(answered('id-\u00e9').headers.isPlain, isFalse);
+      expect(answered('').headers['x-request-id'], '');
+    });
+  });
+
   group('SecurityHeadersMiddleware', () {
     test('adds conservative headers and respects existing ones', () async {
       final request = Request.fake(headers: {'authorization': 'Bearer x'});

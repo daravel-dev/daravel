@@ -181,8 +181,8 @@ final class Headers implements Loggable {
       _values[_checkName(name)] = <String>[_checkValue(name, value)];
 
   /// [set] without its checks, for a header of the framework's own: [name]
-  /// is a constant in lower case, and [value] a constant or made of numbers.
-  /// Never for what a client or an application gave.
+  /// is a constant in lower case, and [value] a constant, made of numbers, or
+  /// a request id made here. Never for what a client or an application gave.
   @internal
   void setOwn(String name, String value) {
     assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
