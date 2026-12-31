@@ -2547,7 +2547,8 @@ Future<int> _deleteInChunks(
 }
 
 /// Creates `jobs`, `job_batches` and `failed_jobs` with Laravel 11's schema
-/// and migration name.
+/// and migration name. Those that are there are kept: up to Laravel 10 its
+/// migrations of them have other names.
 final class CreateJobsTable extends Migration {
   /// The migration creating `jobs` and `failed_jobs`, as Laravel's.
   const CreateJobsTable();
@@ -2557,7 +2558,7 @@ final class CreateJobsTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.create('jobs', (table) {
+    await schema.createIfNotExists('jobs', (table) {
       table.id();
       table.string('queue').index();
       table.longText('payload');
@@ -2566,7 +2567,7 @@ final class CreateJobsTable extends Migration {
       table.unsignedInteger('available_at');
       table.unsignedInteger('created_at');
     });
-    await schema.create('job_batches', (table) {
+    await schema.createIfNotExists('job_batches', (table) {
       table.string('id').primary();
       table.string('name');
       table.integer('total_jobs');
@@ -2578,7 +2579,7 @@ final class CreateJobsTable extends Migration {
       table.integer('created_at');
       table.integer('finished_at').nullable();
     });
-    await schema.create('failed_jobs', (table) {
+    await schema.createIfNotExists('failed_jobs', (table) {
       table.id();
       table.string('uuid').unique();
       table.text('connection');
@@ -2589,11 +2590,13 @@ final class CreateJobsTable extends Migration {
     });
   }
 
+  /// Drops those without rows: [up] keeps the ones that Laravel made, so the
+  /// jobs in them need not be this application's.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('failed_jobs');
-    await schema.dropIfExists('job_batches');
-    await schema.dropIfExists('jobs');
+    await schema.dropUnlessFilled('failed_jobs');
+    await schema.dropUnlessFilled('job_batches');
+    await schema.dropUnlessFilled('jobs');
   }
 }
 

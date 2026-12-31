@@ -76,8 +76,9 @@ side own the schema while both run:
   run against the shared database. Daravel's `bootstrap/migrations.dart`
   still builds the schema for its own tests and local databases, so mirror
   the Laravel tables there. Migration names only match where Daravel uses
-  Laravel's (`0001_01_01_000001_create_cache_table`, `..._create_jobs_table`);
-  others, such as a `users` migration or the Sanctum migration that
+  Laravel's (`0001_01_01_000001_create_cache_table`, `..._create_jobs_table`,
+  which under Laravel 10 and older have other names, but keep the tables they
+  find); others, such as a `users` migration or the Sanctum migration that
   `php artisan install:api` publishes with a fresh timestamp, would be
   treated as pending and fail on the existing tables. Never run
   `dartisan migrate:fresh` or `migrate:reset` there: they drop or roll back
