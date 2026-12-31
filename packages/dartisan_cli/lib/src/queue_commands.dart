@@ -214,7 +214,7 @@ final class QueueRetryCommand extends DaravelCommand {
           queue: queue,
           onRetried: pushed,
           onSkipped: (failed, error) => stderr.writeln(
-            error is JobStillQueuedException
+            error is DaravelException
                 ? error.message
                 : 'The failed job [${failed.uuid}] (id ${failed.id}) cannot be '
                       'read and stays in failed_jobs: $error',
@@ -238,7 +238,8 @@ final class QueueRetryCommand extends DaravelCommand {
           found = true;
           pushed(failed);
         }
-      } on JobStillQueuedException catch (error) {
+      } on DaravelException catch (error) {
+        // Still queued, or Laravel's.
         found = true;
         code = 1;
         stderr.writeln(error.message);

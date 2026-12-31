@@ -7,3 +7,10 @@
 ### Upgrade notes
 
 - JSON:API: a client that counted on one entry in `included` for each parent of a many-to-many relation finds the shared objects once; the `relationships` of each parent name them as before.
+- New name in `package:daravel/daravel.dart`: `ForeignJobException`, thrown by `QueueManager.retryFailed` for a failed job of Laravel's on a connection that is not a `jobs` table; before, the job was pushed to a queue that Laravel does not work.
+
+### Fixed
+
+- `queue:retry` (and Horizon's retry) of a job of a Laravel application that shares `failed_jobs` pushes the job back as Laravel wrote it. It was read as a job of Daravel's and written again: `maxTries` and `timeout` of a job without them became 1 and 60, and Laravel's log context, `createdAt` and every other member it has of its own was lost. Its attempts and, from Laravel 12 on, its retry window start again, as with `php artisan queue:retry`.
+- `queue:retry all` goes past a failed job whose queue connection this application does not have (one of Laravel's on SQS, say), which ended the whole run; it stays in `failed_jobs` and is reported.
+- A job without data runs after `php artisan queue:retry`, which stores its empty `data` as `[]`: it ended in `failed_jobs` again as a payload that does not decode.

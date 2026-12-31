@@ -1857,6 +1857,10 @@ final class QueueManager {
   /// matches. Of two calls at once one pushes the job, and the other answers
   /// null. Throws [JobStillQueuedException], and keeps the record, while the
   /// job has not left a queue that knows it by its uuid (Redis).
+  ///
+  /// A job of a Laravel application that shares `failed_jobs` goes back to the
+  /// `jobs` table as Laravel wrote it, for its workers; one that failed on any
+  /// other connection stays, with a [ForeignJobException].
   Future<FailedJob?> retryFailed(Object id) async {
     final failed = await processor.failedJobs.find(id);
     return failed != null && await _push(failed, _retryPayload(failed))
@@ -1969,6 +1973,8 @@ final class QueueManager {
         }
       } on JobStillQueuedException catch (error) {
         return skip(error);
+      } on ConfigException catch (error) {
+        return skip(error); // Its connection is not one of these.
       }
       retried.add(failed.uuid);
       onRetried?.call(failed);
@@ -2035,6 +2041,17 @@ final class QueueManager {
   /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
   /// window would fail without running. Throws when it cannot be read.
   JobPayload _retryPayload(FailedJob failed) {
+    if (DatabaseQueue.isForeignPayload(
+      failed.payload,
+      isKnownJob: registry.has,
+    )) {
+      final payload = JobPayload.laravelRetry(failed.payload);
+      if (!_factories.containsKey(failed.connection) ||
+          connection(failed.connection) is! DatabaseQueue) {
+        throw ForeignJobException(failed.uuid, failed.connection);
+      }
+      return payload;
+    }
     final payload = JobPayload.decode(failed.payload);
     return JobPayload.fromJson(<String, Object?>{
       ...payload.toJson(),

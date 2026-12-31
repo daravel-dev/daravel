@@ -636,6 +636,8 @@ abstract final class HorizonDashboard {
       retried = await _queues.retryFailed(uuid);
     } on JobStillQueuedException catch (error) {
       return laravelErrorResponse({'message': error.message}, status: 409);
+    } on ForeignJobException catch (error) {
+      return laravelErrorResponse({'message': error.message}, status: 409);
     }
     if (retried == null) {
       throw NotFoundHttpException();

@@ -52,7 +52,55 @@ final class JobPayload {
     this.debounceOwner,
     this.tags = const <String>[],
     this.context,
-  });
+  }) : _written = null;
+
+  /// The job of another framework in [_written], a JSON object: only its names
+  /// are read, and [encode] gives the text as it is.
+  const JobPayload._foreign(
+    String this._written, {
+    required this.uuid,
+    required this.jobName,
+  }) : displayName = jobName,
+       data = const {},
+       maxTries = 0,
+       maxExceptions = null,
+       failOnTimeout = false,
+       backoffSeconds = const [],
+       timeout = const Duration(minutes: 1),
+       pushedAt = 0,
+       retryUntil = null,
+       uniqueKey = null,
+       uniqueOwner = null,
+       debounceOwner = null,
+       tags = const [],
+       context = null;
+
+  /// A failed job of Laravel's, [raw], to push again: every member stays as
+  /// Laravel wrote it, but for what its `queue:retry` changes too
+  /// (`RetryCommand`): `attempts` starts again, and so does a retry window
+  /// whose length can be told (`createdAt`, from Laravel 12 on). Throws a
+  /// [FormatException] when [raw] is no JSON object.
+  @internal
+  factory JobPayload.laravelRetry(String raw) {
+    final json = jsonDecode(raw);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('The payload is no JSON object.');
+    }
+    final changed = <String, Object?>{
+      if (json['attempts'] != null) 'attempts': 0,
+      if ((json['retryUntil'], json['createdAt']) case (
+        final int until,
+        final int created,
+      ))
+        'retryUntil':
+            Clock.now().millisecondsSinceEpoch ~/ 1000 + until - created,
+    };
+    return JobPayload._foreign(
+      changed.isEmpty ? raw : jsonEncode({...json, ...changed}),
+      uuid: '${json['uuid']}',
+      jobName: '${json['job']}',
+    );
+  }
 
   /// The payload of [job], with its retry settings and a new UUID.
   factory JobPayload.forJob(
@@ -91,7 +139,12 @@ final class JobPayload {
     uuid: json['uuid'] as String,
     jobName: json['job'] as String,
     displayName: json['displayName'] as String? ?? json['job'] as String,
-    data: (json['data'] as Map<String, Object?>?) ?? const {},
+    data: switch (json['data']) {
+      // PHP writes an empty object so: Laravel's `queue:retry` stores the
+      // payload again.
+      [] => const {},
+      final data => (data as Map<String, Object?>?) ?? const {},
+    },
     maxTries: (json['maxTries'] as num?)?.toInt() ?? 1,
     maxExceptions: (json['maxExceptions'] as num?)?.toInt(),
     failOnTimeout: json['failOnTimeout'] as bool? ?? false,
@@ -131,6 +184,9 @@ final class JobPayload {
   /// Parses the stored JSON string.
   factory JobPayload.decode(String raw) =>
       JobPayload.fromJson(jsonDecode(raw) as Map<String, Object?>);
+
+  /// What another framework wrote, when the job is its own.
+  final String? _written;
 
   /// A unique id of this dispatch, kept across retries.
   final String uuid;
@@ -208,7 +264,7 @@ final class JobPayload {
   };
 
   /// The payload as a JSON string.
-  String encode() => jsonEncode(toJson());
+  String encode() => _written ?? jsonEncode(toJson());
 }
 
 /// A reserved job handed to the worker.
@@ -628,6 +684,25 @@ final class JobStillQueuedException extends DaravelException {
 
   /// The queue it is in.
   final String queue;
+}
+
+/// Thrown for a failed job of Laravel's that this application cannot give back
+/// to it: only a queue in the `jobs` table is one that both work. Its record
+/// in `failed_jobs` stays, for Laravel's own `queue:retry`.
+final class ForeignJobException extends DaravelException {
+  /// The job [uuid] of Laravel's failed on [connection].
+  ForeignJobException(this.uuid, this.connection)
+    : super(
+        'The job [$uuid] is Laravel\'s, and the queue connection '
+        '[$connection] is not one that both applications work. Retry it with '
+        '`php artisan queue:retry $uuid`.',
+      );
+
+  /// The uuid of the job.
+  final String uuid;
+
+  /// The connection it failed on.
+  final String connection;
 }
 
 /// Clamps a page request to sane values.
