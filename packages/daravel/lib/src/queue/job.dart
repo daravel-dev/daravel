@@ -304,7 +304,11 @@ final class JobContext {
   Object? get failure => _failure;
 
   /// Puts the job back on the queue after [delay] (counts as an attempt),
-  /// also when it throws after this, instead of after its backoff.
+  /// also when it throws or runs out of time after this, instead of after its
+  /// backoff. Two things come first: when the job could not run because its
+  /// lock store failed, it waits for that; and when its handler still runs
+  /// after the time limit, it waits at least as long as the worker's process
+  /// is given to end, so that the next attempt does not begin beside it.
   void release([Duration delay = Duration.zero]) => _release = delay;
 
   /// Removes the job without marking it failed.
