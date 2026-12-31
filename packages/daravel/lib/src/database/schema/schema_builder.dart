@@ -266,9 +266,10 @@ final class SchemaBuilder {
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
-  /// So does one that another migration than [by] is recorded to have made
-  /// (`..._create_<table>_table`, or of [madeWith] for a table that Laravel
-  /// makes in the migration of another): Laravel would not make it again.
+  /// So does one that another migration than [by] is recorded to have made, or
+  /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
+  /// some releases of Laravel make in the migration of another): Laravel would
+  /// not make it again, and an empty table left behind does no harm.
   ///
   /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
   /// is seen, but not at REPEATABLE READ or above, where the transaction of the
@@ -288,7 +289,7 @@ final class SchemaBuilder {
     if (await _otherMaker({table, ?madeWith}, by) case final other?) {
       stderr.writeln(
         'The rollback left the table [$table], because the migration [$other] '
-        'is recorded, which makes it. To drop it, run: '
+        'is recorded, which may have made it. To drop it, run: '
         '${grammar.compileDrop(table)}',
       );
       return;

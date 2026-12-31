@@ -61,10 +61,29 @@ void main() {
 
       expect(await migrator.rollback(), hasLength(2));
 
-      // Laravel does not make them again: its migrations are recorded.
-      expect(await found(), ['cache', 'cache_locks', 'jobs', 'failed_jobs']);
+      // Laravel does not make them again: its migrations are recorded. Its
+      // migration of `jobs` may be the one that makes `job_batches` as well.
+      expect(await found(), tables);
     },
   );
+
+  test("a rollback leaves the three of Laravel's one migration of jobs, under "
+      'another date', () async {
+    final migrator = Migrator(db, migrations);
+    await migrator.install();
+    for (final table in ['jobs', 'job_batches', 'failed_jobs']) {
+      await schema.create(table, (table) => table.id());
+    }
+    await db.table('migrations').insert({
+      'migration': '2025_01_01_000000_create_jobs_table',
+      'batch': 1,
+    });
+    await migrator.run();
+
+    expect(await migrator.rollback(), hasLength(2));
+
+    expect(await found(), ['jobs', 'job_batches', 'failed_jobs']);
+  });
 
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
