@@ -8,10 +8,13 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import 'support/redis_relay.dart';
+
 final class _Invoice extends Job {
-  const _Invoice(this.number);
+  const _Invoice(this.number, {this.text = ''});
 
   final int number;
+  final String text;
 
   /// What happens while one runs.
   static Future<void> Function()? meanwhile;
@@ -26,7 +29,7 @@ final class _Invoice extends Job {
   int get tries => 3;
 
   @override
-  Map<String, Object?> toJson() => {'number': number};
+  Map<String, Object?> toJson() => {'number': number, 'text': text};
 
   @override
   Future<void> handle(JobContext ctx) async => meanwhile?.call();
@@ -56,16 +59,18 @@ void main() {
     group(engine.name, () {
       late Application app;
       late RedisQueue queue;
+      late String prefix;
 
-      setUp(() async {
-        app = Application.configure(basePath: Directory.systemTemp.path)
+      /// One application of several on the same queue.
+      Future<Application> boot(String url) async {
+        final app = Application.configure(basePath: Directory.systemTemp.path)
             .withRedis()
             .withEnv({
               'APP_ENV': 'testing',
               'LOG_CHANNEL': 'null',
               'DB_DATABASE': ':memory:',
-              'REDIS_URL': url!,
-              'REDIS_PREFIX': 'test_${Random().nextInt(1 << 32)}_',
+              'REDIS_URL': url,
+              'REDIS_PREFIX': prefix,
               'QUEUE_REDIS_ENGINE': engine.name,
               'QUEUE_CONNECTION': 'redis',
               'CACHE_STORE': 'redis',
@@ -80,6 +85,18 @@ void main() {
             .create();
         await app.boot();
         addTearDown(app.shutdown);
+        return app;
+      }
+
+      /// Clears the queue from another application, over [url].
+      Future<int> clearOver(String url) async {
+        final other = await boot(url);
+        return other.run(() => Queue.manager.connection().clear('default'));
+      }
+
+      setUp(() async {
+        prefix = 'test_${Random().nextInt(1 << 32)}_';
+        app = await boot(url!);
         queue = app.container.make<QueueManager>().connection() as RedisQueue;
         expect(queue.engine, engine);
         addTearDown(() => queue.clear('default'));
@@ -130,35 +147,25 @@ void main() {
         });
       });
 
-      test('one that comes while a long queue is cleared does not lose its '
-          'lock to nobody', () async {
+      test('one that comes between two rounds and goes with the next can be '
+          'dispatched again', () async {
+        final relay = await RedisRelay.to(Uri.parse(url!));
+        addTearDown(relay.close);
         await app.run(() async {
-          for (var round = 0; round < 5; round++) {
+          for (var i = 0; i < 3; i++) {
             await Future.wait([
               for (var i = 0; i < 500; i++) Queue.push(const _Plain()),
             ]);
           }
-          var next = 0;
-          var clearing = true;
-          final pushing = () async {
-            while (clearing) {
-              await Queue.push(_Invoice(next++));
-            }
-          }();
-          await queue.clear('default');
-          clearing = false;
-          await pushing;
-
-          // Each is in the queue still, or can be dispatched again.
-          final waiting = <Object?>{};
-          QueuedJob? job;
-          while ((job = await queue.pop('default')) != null) {
-            waiting.add(job!.payload.data['number']);
-          }
-          expect(next, greaterThan(0));
-          for (var i = 0; i < next; i++) {
-            expect(await goes(i), !waiting.contains(i), reason: 'invoice $i');
-          }
+          var waited = 0;
+          relay.afterScript = () async {
+            await app.run(() => Queue.push(const _Invoice(1)));
+            waited = await queue.size('default');
+          };
+          expect(await clearOver('${relay.url}'), 1501);
+          expect(waited, 501, reason: 'it came after the first round');
+          expect(await queue.size('default'), 0);
+          expect(await goes(1), isTrue);
         });
       });
     }, skip: skip);
