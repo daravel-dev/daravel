@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 
@@ -175,6 +176,27 @@ void main() {
       post({'a': 1, 'b': 'x'}).validate(changed),
       throwsA(isA<ValidationException>()),
     );
+  });
+
+  test('any map of an application is read by what its entries say', () async {
+    const own = {'a': 'required|integer', 'b': 'string'};
+    await known(own);
+    final plan = RulePlan.of(own);
+    expect(plan, isNotNull);
+    for (final rules in <Map<String, Object>>[
+      UnmodifiableMapView(own),
+      _Lower(const {'a': 'REQUIRED|INTEGER', 'b': 'STRING'}),
+    ]) {
+      expect(RulePlan.of(rules), same(plan));
+      expect((await post({'a': 1, 'b': 'x', 'c': 2}).validate(rules)).toMap(), {
+        'a': 1,
+        'b': 'x',
+      });
+      await expectLater(
+        post({'a': 'no', 'b': 'x'}).validate(rules),
+        throwsA(isA<ValidationException>()),
+      );
+    }
   });
 
   group('a rule that has its answer at once', () {
@@ -367,4 +389,22 @@ final class _Form extends FormRequest {
   @override
   ValidatedData passed(Request request, ValidatedData data) =>
       ValidatedData({...data.toMap(), 'passed': true});
+}
+
+/// Rules in capitals, given in small letters by all that [MapBase] makes.
+final class _Lower extends MapBase<String, Object> {
+  _Lower(this._texts);
+
+  final Map<String, String> _texts;
+
+  @override
+  Iterable<String> get keys => _texts.keys;
+  @override
+  Object? operator [](Object? key) => _texts[key]?.toLowerCase();
+  @override
+  void operator []=(String key, Object value) => throw UnsupportedError('');
+  @override
+  Object? remove(Object? key) => throw UnsupportedError('');
+  @override
+  void clear() => throw UnsupportedError('');
 }
