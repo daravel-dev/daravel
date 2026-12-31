@@ -31,8 +31,8 @@ final class RecentTargets {
     if (length == 0 || length > longest) {
       return _read(String.fromCharCodes(b, at, at + length));
     }
-    // Its length and four of its bytes: in most applications the end tells one
-    // from another. What it finds is compared whole.
+    // Its length and three of its bytes: in most applications the end tells
+    // one from another. What it finds is compared whole.
     final end = at + length;
     final hash =
         (length |
@@ -45,8 +45,11 @@ final class RecentTargets {
     if (kept.lengthInBytes == length && _isSame(kept, data, at, length)) {
       return _uris[place]!;
     }
-    final uri = _read(String.fromCharCodes(b, at, end));
-    final mark = hash & 0xFFFFFFFF;
+    final target = String.fromCharCodes(b, at, end);
+    final uri = _read(target);
+    // Of all its bytes: `/users/12/posts` is not the second of
+    // `/users/34/posts`.
+    final mark = target.hashCode & 0xFFFFFFFF;
     if (_seen[place] != mark) {
       _seen[place] = mark;
     } else if (!uri.hasQuery) {

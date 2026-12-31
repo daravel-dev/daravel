@@ -63,6 +63,15 @@ void main() {
     }
   });
 
+  test('targets which come once push none out, wherever they differ', () {
+    const target = '/api/users/12345/posts/67890/comments';
+    final kept = [for (var i = 0; i < 3; i++) of(target)].last;
+    for (var at = 1; at < target.length; at++) {
+      of(target.replaceRange(at, at + 1, target[at] == 'x' ? 'y' : 'x'));
+      expect(of(target), same(kept), reason: 'another at $at');
+    }
+  });
+
   test('any order of any targets gives each its own', () {
     final random = Random(38);
     final all = [
