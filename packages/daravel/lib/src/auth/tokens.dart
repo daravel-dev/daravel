@@ -254,7 +254,13 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (user == null) {
       return null;
     }
-    await _touchLastUsed(token);
+    final now = _clock();
+    final last = token.lastUsedAt;
+    if (last == null || now.difference(last) >= lastUsedDebounce) {
+      await _query().where('id', token.id).update(<String, Object?>{
+        'last_used_at': now,
+      });
+    }
     AuthScope.state().setToken(name, token);
     return user;
   }
@@ -287,9 +293,18 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   /// The row of the token [id], if there is one. It is asked for on every
   /// request, so without `limit 1`, which says nothing beside the key of the
   /// table: SQLite plans a statement whose limit is bound a second time.
-  Future<List<Map<String, Object?>>> _rowsOf(Object id) async {
+  Future<List<Map<String, Object?>>> _rowsOf(Object id) {
     final db = this.db;
-    final executor = db.readyExecutor() ?? await db.executor();
+    final executor = db.readyExecutor();
+    return executor == null
+        ? db.executor().then((executor) => _rowsIn(executor, id))
+        : _rowsIn(executor, id);
+  }
+
+  Future<List<Map<String, Object?>>> _rowsIn(
+    QueryExecutor executor,
+    Object id,
+  ) {
     final at = executor.dialect.index;
     if (_rowSql[at] case final sql?) {
       return ColumnSelect.run(executor, sql, <Object?>[id]);
@@ -528,17 +543,6 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
       return created.add(lifetime).isAfter(now);
     }
     return true;
-  }
-
-  Future<void> _touchLastUsed(PersonalAccessToken token) async {
-    final now = _clock();
-    final last = token.lastUsedAt;
-    if (last != null && now.difference(last) < lastUsedDebounce) {
-      return;
-    }
-    await _query().where('id', token.id).update(<String, Object?>{
-      'last_used_at': now,
-    });
   }
 
   static String _hash(String secret) => sha256Hex(secret);
