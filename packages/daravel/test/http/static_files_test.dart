@@ -6,8 +6,11 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 Future<String> text(Response response) async {
-  final body = response.body as StreamBody;
-  return utf8.decode(await body.stream.expand((chunk) => chunk).toList());
+  final chunks = switch (response.body) {
+    BytesBody(:final bytes) => [bytes],
+    final body => await (body as StreamBody).stream.toList(),
+  };
+  return utf8.decode([for (final chunk in chunks) ...chunk]);
 }
 
 void main() {
@@ -182,9 +185,14 @@ void main() {
             }
           },
         );
-        final body = (await get(app, '/neo.css')).body;
-        expect(body, isFile ? isA<StreamBody>() : isNot(isA<StreamBody>()));
-        expect((await get(app, '/about')).status, 200);
+        for (final (path, body) in [
+          ('/neo.css', isFile ? 'body{}' : 'the page'),
+          ('/about', 'the page'),
+        ]) {
+          final response = await get(app, path);
+          expect(response.status, 200, reason: '$path, $pattern');
+          expect(await text(response), body, reason: '$path, $pattern');
+        }
       }
     });
 
