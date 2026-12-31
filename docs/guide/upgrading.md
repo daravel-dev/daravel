@@ -126,10 +126,13 @@ Look at these first. No compiler and no start reports them:
   (`git grep -nE "migrate:(rollback|reset)"`). Two things are said on stderr where the command stopped,
   or dropped a table:
   - It passes over a migration that is recorded and not in `withMigrations()`, one of Laravel's say.
-  - `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs` stay while they have rows, or while a
-    migration of Laravel's that makes them is recorded; so do `notifications`, `sessions`, `activity_log`
-    and `media`. An empty one that stays can be in the way of a later migration of Laravel's that makes
-    it: drop it first ([Database](database.md#migrations)).
+  - `personal_access_tokens`, `features`, `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs`
+    stay while they have rows, or while a migration of Laravel's that makes them is recorded; so do
+    `notifications`, `sessions`, `activity_log` and `media`. An empty one that stays can be in the way of a
+    later migration of Laravel's that makes it: drop it first ([Database](database.md#migrations)).
+- **Read the stderr of `dartisan migrate` beside Laravel.** It names a column that a table of Laravel's
+  lacks, such as `expires_at` in the tokens of Sanctum 2, with the statement that adds it
+  ([Laravel coexistence](laravel-coexistence.md#what-is-shared-and-how)). Its exit code stays 0.
 - **Fake in each test, or in a `setUp`, what the test must not send**
   (`git grep -nE "(Mail|Notifications|Broadcast|Storage)\.fake\(" -- test`). `refreshDatabase` takes these
   fakes out after the test that made them; they stayed for the rest of the file. Those of a `setUpAll` are
@@ -168,9 +171,10 @@ Your code goes back together with the packages: `evenInMaintenanceMode()`, `forc
   deployed any more: build again.
 - **In scripts and unit files**, take `--force` out of `queue:work`, which 1.37 does not know. `dartisan down`
   stops requests only again: stop the workers and the scheduler yourself.
-- **Beside Laravel, leave `migrate:rollback` alone.** 1.38 may have recorded `CreateCacheTable` or
-  `CreateJobsTable` for tables that Laravel made, and 1.37 drops those with all their rows. And its `migrate`
-  stops at a table that a rollback of 1.38 has left in place.
+- **Beside Laravel, leave `migrate:rollback` alone.** 1.38 may have recorded `CreateCacheTable`,
+  `CreateJobsTable`, `CreateFeaturesTable` or `CreatePersonalAccessTokensTable` for tables that Laravel made,
+  and 1.37 drops those with all their rows. And its `migrate` stops at a table that a rollback of 1.38 has
+  left in place.
 
 1.38 has no migration of its own, so there is none to roll back, and no new setting for `.env`. Servers and
 workers of both versions can run side by side on one database and one Redis while you change over, and while

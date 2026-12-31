@@ -208,7 +208,7 @@ port-nya masing-masing.
 Mengembalikan sebuah endpoint cukup dengan mengubah satu baris di proxy,
 karena kedua aplikasi tetap bekerja dengan data yang sama.
 ### Atau Daravel di depan
-<!-- sha256:fcdbf55a5dbc -->
+<!-- sha256:9961e76d413e -->
 
 Tanpa proxy sendiri, Daravel bisa berdiri di depan Laravel: request yang
 punya route di Daravel dijawab Daravel; selebihnya, apa pun method-nya,

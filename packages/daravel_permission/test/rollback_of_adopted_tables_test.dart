@@ -72,6 +72,71 @@ void main() {
     });
   });
 
+  group('migrate names what the tables of Laravel lack:', () {
+    /// What `migrate` says with [migrations], in an application with [env].
+    Future<List<String>> said(
+      List<Migration> migrations, {
+      Map<String, String> env = const {'PERMISSION_TEAMS': 'true'},
+    }) async {
+      final other = Application.configure(basePath: dir.path)
+          .withPermissions()
+          .withLogLevel(LogLevel.emergency)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': '${dir.path}/app.sqlite',
+            ...env,
+          })
+          .withMigrations(migrations)
+          .create();
+      await other.boot();
+      final told = <String>[];
+      try {
+        await other.run(
+          () => IOOverrides.runZoned(
+            App.make<Migrator>().run,
+            stderr: () => _Told(told),
+          ),
+        );
+      } finally {
+        await other.shutdown();
+      }
+      return told;
+    }
+
+    test('the team column, while PERMISSION_TEAMS is on', () async {
+      await app.run(
+        () => madeByLaravel('2024_03_01_101500_create_permission_tables'),
+      );
+      const create = CreatePermissionTables();
+
+      expect(await said(const [create], env: const {}), isEmpty);
+      expect(await said(const [create]), [
+        allOf(
+          contains('[team_id]'),
+          contains('AddPermissionTeamFields'),
+          contains('roles, model_has_permissions, model_has_roles'),
+        ),
+      ]);
+      // As it says: the next migration adds it.
+      expect(await said(const [create, AddPermissionTeamFields()]), isEmpty);
+    });
+
+    test('the key of the model under another name', () async {
+      await app.run(() async {
+        await madeByLaravel('2024_03_01_101500_create_permission_tables');
+        for (final table in ['model_has_roles', 'model_has_permissions']) {
+          await DB.statement(
+            'ALTER TABLE $table RENAME COLUMN model_id TO model_uuid',
+          );
+        }
+      });
+
+      expect(await said(const [CreatePermissionTables()], env: const {}), [
+        allOf(contains('[model_id]'), contains('model_morph_key')),
+      ]);
+    });
+  });
+
   test('also when they are empty', () async {
     await app.run(() async {
       await madeByLaravel('2024_03_01_101500_create_permission_tables');
@@ -105,4 +170,17 @@ void main() {
       expect(await left(), isEmpty);
     });
   });
+}
+
+/// A standard error that keeps its lines.
+final class _Told implements Stdout {
+  _Told(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

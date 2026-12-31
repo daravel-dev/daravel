@@ -43,9 +43,10 @@ const String pageIdTesting = r'''# Testing
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
   `assertDispatched`, `assertPushed`, ... `refreshDatabase` melepas fake
   `Event` dan `Queue` setelah setiap test, juga fake `Mail`,
-  `Notifications`, `Broadcast`, dan `Storage` yang dipasang oleh test atau
-  `setUp`; yang dipasang di `setUpAll` tetap ada. `Http.fake()` tetap
-  terpasang sampai `Http.factory.restore()`.
+  `Notifications`, `Broadcast`, `Storage`, dan `Http` (sejak 1.38.0) yang
+  dipasang oleh test atau `setUp`; yang dipasang di `setUpAll` tetap ada.
+  Tanpa `refreshDatabase`, `Http.fake()` tetap terpasang sampai
+  `Http.factory.restore()`.
 - Gangguan: `Storm` membuat Redis, database, atau upstream gagal selama satu
   test ([di bawah](#saat-ada-yang-gagal)).
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain

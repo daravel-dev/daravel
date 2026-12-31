@@ -96,7 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
-<!-- sha256:55a4709ccdc4 -->
+<!-- sha256:f8c723084071 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -1350,7 +1350,7 @@ Anda:
   kurang dari satu di antara seribu.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:7bc55b4046dd -->
+<!-- sha256:126f1c4975ae -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:

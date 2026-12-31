@@ -99,6 +99,24 @@ ke `Schema::hasTable` dulu untuk masing-masing tabel, dan biarkan `down()`-nya
 tidak menghapus apa pun: di database kosong migrasi Laravel sendiri sudah
 membuat keduanya, dan `sessions` bisa jadi buatan `CreateSessionsTable`.
 
+**Tabel yang sudah dibuat Laravel.** `dartisan migrate` memakai tabel yang sudah
+ada, seperti `personal_access_tokens` dan `features`, apa pun nama migrasi yang
+membuatnya (`php artisan install:api` memberinya tanggal hari itu). Tabel dari
+rilis yang lebih lama bisa jadi tidak punya kolom yang dipakai di sini. Setiap
+`migrate` menyebutnya di stderr, lengkap dengan `ALTER TABLE` yang
+menambahkannya, sampai kolom itu ada:
+
+| Tabel | Tanpa | Selama itu |
+|---|---|---|
+| `personal_access_tokens` dari Sanctum 2 | `expires_at` | `Auth.issueToken` gagal |
+| `failed_jobs` dari Laravel 7 dan yang lebih lama | `uuid` | job yang gagal tidak bisa dicatat |
+| `activity_log` dari Spatie 3.x | `event`, `batch_uuid` | tidak ada yang bisa dicatat |
+| `activity_log` dari Spatie 5.x | `batch_uuid` | tidak ada yang bisa dicatat |
+| `media` dari Spatie 8.x dan yang lebih lama | `generated_conversions`; sampai 7.x juga `uuid`, `conversions_disk` | file tidak bisa ditambahkan |
+
+Kolomnya ditambahkan dalam keadaan kosong. Isinya untuk baris yang sudah ada,
+menurut paket Laravel-nya, dijelaskan di panduan upgrade paket itu.
+
 **Rollback.** `dartisan migrate:rollback` dan `migrate:reset` melewati migrasi
 milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu
 tetap tercatat. Bila sebuah tabel hilang padahal salah satunya menambahkan kolom
@@ -106,10 +124,12 @@ ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
 menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
 
 Migrasi yang dikenal keduanya dengan nama yang sama adalah satu migrasi untuk
-keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users`,
-`personal_access_tokens`, dan `features` terhapus bersama semua barisnya**; tabel
-cache, queue, dan tabel lain yang [mungkin milik
-Laravel](database.md#migrasi) tetap ada selama berisi baris.
+keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users` terhapus
+bersama semua barisnya**; token, `features`, tabel cache, queue, dan tabel lain
+yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
+berisi baris. Namanya lalu tidak tercatat lagi, dan `php artisan migrate` akan
+berhenti di tabel itu: jalankan dulu `dartisan migrate`, yang memakai tabel itu
+apa adanya dan mencatat lagi namanya.
 
 ## Perbedaan yang disengaja
 

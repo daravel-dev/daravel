@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
+import 'package:meta/meta.dart';
+
 import '../database/column_rows.dart';
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
@@ -11,6 +13,8 @@ import '../database/orm/keys.dart';
 import '../database/query/query_builder.dart';
 import '../database/query/query_grammar.dart';
 import '../database/query_executor.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/container.dart';
@@ -562,29 +566,46 @@ DateTime? parseDbDateTime(Object? value) => switch (value) {
 
 /// Creates `personal_access_tokens` with the exact Sanctum schema. Named
 /// like Sanctum's migration so a shared `migrations` table stays consistent.
-final class CreatePersonalAccessTokensTable extends Migration {
+///
+/// A table that is there is kept: since Laravel 11 `php artisan install:api`
+/// gives Sanctum's migration the date of that day. Sanctum 2 made it without
+/// `expires_at`; `migrate` then prints the statement that adds it.
+final class CreatePersonalAccessTokensTable extends Migration
+    implements KeepsTables {
   /// The migration creating `personal_access_tokens`, as Sanctum's.
   const CreatePersonalAccessTokensTable();
 
   @override
   String get name => '2019_12_14_000001_create_personal_access_tokens_table';
 
-  @override
-  Future<void> up(SchemaBuilder schema) =>
-      schema.create('personal_access_tokens', (table) {
-        table.id();
-        table.string('tokenable_type');
-        table.unsignedBigInteger('tokenable_id');
-        table.index(const ['tokenable_type', 'tokenable_id']);
-        table.text('name');
-        table.string('token', length: 64).unique();
-        table.text('abilities').nullable();
-        table.timestamp('last_used_at').nullable();
-        table.timestamp('expires_at').nullable().index();
-        table.timestamps();
-      });
+  static const _table = 'personal_access_tokens';
+
+  static void _define(Blueprint table) {
+    table.id();
+    table.string('tokenable_type');
+    table.unsignedBigInteger('tokenable_id');
+    table.index(const ['tokenable_type', 'tokenable_id']);
+    table.text('name');
+    table.string('token', length: 64).unique();
+    table.text('abilities').nullable();
+    table.timestamp('last_used_at').nullable();
+    table.timestamp('expires_at').nullable().index();
+    table.timestamps();
+  }
 
   @override
+  Future<void> up(SchemaBuilder schema) =>
+      schema.createIfNotExists(_table, _define);
+
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) =>
+      schema.lacking(_table, _define);
+
+  /// Drops the table only when it has no rows and no migration of Laravel's is
+  /// recorded to have made it: [up] keeps one it finds, and with it would go
+  /// the logins of everybody in the Laravel application.
+  @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropIfExists('personal_access_tokens');
+      schema.dropUnlessFilled(_table, by: name);
 }

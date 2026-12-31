@@ -1011,11 +1011,27 @@ database.
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.
-- **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
-  satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
-  target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
-  Hentikan dulu aplikasinya: `dartisan down` menghentikan request, worker queue,
-  dan task terjadwal, tetapi bukan yang sudah sedang berjalan.
+- **Sumber yang sedang dipakai.** Semua tabel dibaca dalam satu transaksi, seperti
+  keadaannya saat penyalinan mulai (sejak 1.38.0), sama dengan `pg_dump` dan
+  `mysqldump --single-transaction`: tidak ada baris yang tiba tanpa baris yang
+  dirujuknya, dan aplikasi tetap bisa menulis. Yang ditulis setelah penyalinan
+  mulai tidak ada di target. Untuk cutover, hentikan dulu aplikasinya:
+  `dartisan down` menghentikan request, worker queue, dan task terjadwal, tetapi
+  bukan yang sudah sedang berjalan. Di MySQL dan MariaDB ini berlaku untuk tabel
+  InnoDB; tabel MyISAM dibaca seperti keadaannya saat itu.
+
+  Penyalinan yang lama membebani sumber sampai selesai. PostgreSQL tidak bisa
+  membersihkan baris yang diubah atau dihapus sejak itu, sehingga tabel yang
+  sibuk membesar; MySQL menyimpan versi lama baris-barisnya, dan SQLite berkas
+  `-wal`-nya, yang membesar sebanyak yang ditulis. (Berkas SQLite memakai mode WAL
+  sejak pertama kali dibuka Daravel. Bila tidak bisa, seperti di beberapa network
+  drive, siapa pun yang menulis ke sana menunggu sampai penyalinan selesai, atau
+  gagal dengan `database is locked`; perintahnya mengatakannya.) Di PostgreSQL dan MySQL,
+  migrasi tabel yang sudah dibaca menunggu sampai penyalinan selesai, dan semua
+  query ke tabel itu ikut menunggu di belakangnya: jangan memigrasi sumber selama
+  itu. Koneksi sumber yang putus mengakhiri penyalinan, dan target tetap seperti
+  semula; `idle_in_transaction_session_timeout` di PostgreSQL harus lebih lama
+  daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover
 
@@ -1698,16 +1714,15 @@ Laravel).
 `migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
 terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
 dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
-barisnya, termasuk `users`, `personal_access_tokens`, dan `features`. Dua hal
-tetap ada:
+barisnya, termasuk `users`. Dua hal tetap ada:
 
 - **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
   milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr
   (`Migration not found`) lalu melanjutkan ke migrasi berikutnya.
-- **Tabel yang mungkin milik Laravel**: `cache`, `cache_locks`, `jobs`,
-  `job_batches`, `failed_jobs`, `notifications`, `sessions`, `activity_log`, dan
-  `media`. Tabel ini dihapus hanya bila kosong dan `migrations` tidak mencatat
-  migrasi lain yang, menurut namanya, membuat tabel itu, seperti
+- **Tabel yang mungkin milik Laravel**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+  `sessions`, `activity_log`, dan `media`. Tabel ini dihapus hanya bila kosong
+  dan `migrations` tidak mencatat migrasi lain yang, menurut namanya, membuat tabel itu, seperti
   `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila
   tidak dihapus, keluarannya menyebut perintah untuk menghapusnya. `sessions`
   juga tetap ada di project buatan `dartisan new`, sebab `create_users_table` di

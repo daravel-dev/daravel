@@ -16,6 +16,8 @@ import '../logging/context.dart';
 import '../logging/logger.dart';
 import '../database/query/query_builder.dart';
 import '../database/query_executor.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../server/coordinator.dart';
@@ -530,7 +532,9 @@ final class QueuedJobView {
   /// takes).
   final Object id;
 
-  /// The dispatch's UUID (empty when the payload has none).
+  /// The dispatch's UUID (empty when the payload has none). Where the table has
+  /// none for it, as Laravel's driver `database` of failed jobs leaves it, the
+  /// row id, by which it is retried and forgotten too.
   final String uuid;
 
   /// The registered job name.
@@ -2434,7 +2438,7 @@ final class DatabaseFailedJobProvider
 
   static FailedJob _fromRow(Map<String, Object?> row) => FailedJob(
     id: row['id']!,
-    uuid: row['uuid'] as String,
+    uuid: row['uuid'] as String? ?? '${row['id']}',
     connection: row['connection'] as String,
     queue: row['queue'] as String,
     payload: row['payload'] as String,
@@ -2567,8 +2571,9 @@ Future<int> _deleteInChunks(
 
 /// Creates `jobs`, `job_batches` and `failed_jobs` with Laravel 11's schema
 /// and migration name. Those that are there are kept: up to Laravel 10 its
-/// migrations of them have other names.
-final class CreateJobsTable extends Migration {
+/// migrations of them have other names. A `failed_jobs` of Laravel 7 or older
+/// has no `uuid`; `migrate` then prints the statement that adds it.
+final class CreateJobsTable extends Migration implements KeepsTables {
   /// The migration creating `jobs` and `failed_jobs`, as Laravel's.
   const CreateJobsTable();
 
@@ -2598,16 +2603,24 @@ final class CreateJobsTable extends Migration {
       table.integer('created_at');
       table.integer('finished_at').nullable();
     });
-    await schema.createIfNotExists('failed_jobs', (table) {
-      table.id();
-      table.string('uuid').unique();
-      table.text('connection');
-      table.text('queue');
-      table.longText('payload');
-      table.longText('exception');
-      table.timestamp('failed_at').useCurrent();
-    });
+    await schema.createIfNotExists('failed_jobs', _defineFailedJobs);
   }
+
+  static void _defineFailedJobs(Blueprint table) {
+    table.id();
+    table.string('uuid').unique();
+    table.text('connection');
+    table.text('queue');
+    table.longText('payload');
+    table.longText('exception');
+    table.timestamp('failed_at').useCurrent();
+  }
+
+  /// `jobs` and `job_batches` have had the same columns in every release.
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) =>
+      schema.lacking('failed_jobs', _defineFailedJobs);
 
   /// Drops those without rows that no migration of Laravel's is recorded to
   /// have made: [up] keeps the ones it finds. Its migration of `jobs` makes all

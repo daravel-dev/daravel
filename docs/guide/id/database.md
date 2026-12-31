@@ -951,7 +951,7 @@ panjangnya: `character varying(100)` bukan `character varying(255)`, dan
 membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:3e73f87726b2 -->
+<!-- sha256:4e58a71cadd6 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -1697,7 +1697,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:d677025f5e1d -->
+<!-- sha256:2341c872fafe -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1734,16 +1734,15 @@ Laravel).
 `migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
 terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
 dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
-barisnya, termasuk `users`, `personal_access_tokens`, dan `features`. Dua hal
-tetap ada:
+barisnya, termasuk `users`. Dua hal tetap ada:
 
 - **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
   milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr
   (`Migration not found`) lalu melanjutkan ke migrasi berikutnya.
-- **Tabel yang mungkin milik Laravel**: `cache`, `cache_locks`, `jobs`,
-  `job_batches`, `failed_jobs`, `notifications`, `sessions`, `activity_log`, dan
-  `media`. Tabel ini dihapus hanya bila kosong dan `migrations` tidak mencatat
-  migrasi lain yang, menurut namanya, membuat tabel itu, seperti
+- **Tabel yang mungkin milik Laravel**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+  `sessions`, `activity_log`, dan `media`. Tabel ini dihapus hanya bila kosong
+  dan `migrations` tidak mencatat migrasi lain yang, menurut namanya, membuat tabel itu, seperti
   `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila
   tidak dihapus, keluarannya menyebut perintah untuk menghapusnya. `sessions`
   juga tetap ada di project buatan `dartisan new`, sebab `create_users_table` di

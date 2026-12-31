@@ -148,7 +148,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:792a09ab65b4 -->
+<!-- sha256:f2c8dbb9227b -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,

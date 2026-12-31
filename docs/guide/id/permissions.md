@@ -1,5 +1,5 @@
 <!-- source: permissions.md -->
-<!-- sha256:0ab05b7765da -->
+<!-- sha256:3a63307d3528 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -30,7 +30,10 @@ Rollback juga membiarkan tabel-tabel itu bila tabel `migrations` mencatat
 migration tersebut (`<timestamp>_create_permission_tables`), dan selain itu
 menghapusnya beserta isinya. Bila hanya sebagian tabel lainnya yang ada (run di
 MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
-belum ada.
+belum ada. `dartisan migrate` menyebut di stderr bila tabelnya tidak punya kolom
+yang dibaca di sini: kolom team selama `PERMISSION_TEAMS` aktif
+([Teams](#teams)), atau `model_id`, yang namanya bisa diubah dengan
+`model_morph_key` di Laravel, tetapi tidak di sini.
 
 ## Model
 <!-- sha256:433b0e0a0e9a -->
@@ -311,7 +314,7 @@ berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
 ulang ini berhenti bila proses yang membuat perubahan berakhir.
 
 ## Teams
-<!-- sha256:c015e1eccf96 -->
+<!-- sha256:3481ca5c29a1 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -421,7 +424,8 @@ migration `add_teams_fields` dari Spatie:
 ])
 ```
 
-Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
+Tanpa migration itu, setiap `migrate` dengan teams aktif menyebut di stderr bahwa
+kolomnya belum ada. Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
 melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
 dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
 kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu

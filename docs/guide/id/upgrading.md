@@ -109,7 +109,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:a7217684e892 -->
+<!-- sha256:6ab42b048473 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
@@ -147,10 +147,15 @@ pun.
   (`git grep -nE "migrate:(rollback|reset)"`). Dua hal kini disebut di stderr, di tempat command itu
   dulu berhenti atau menghapus tabel:
   - Migration yang tercatat tetapi tidak ada di `withMigrations()`, misalnya milik Laravel, dilewati.
-  - `cache`, `cache_locks`, `jobs`, `job_batches`, dan `failed_jobs` tetap ada selama berisi baris, atau
-    selama migration Laravel yang membuatnya tercatat; begitu pula `notifications`, `sessions`,
-    `activity_log`, dan `media`. Tabel kosong yang tertinggal bisa menghalangi migration Laravel
-    berikutnya yang membuatnya: hapus dulu tabel itu ([Database](database.md#migrasi)).
+  - `personal_access_tokens`, `features`, `cache`, `cache_locks`, `jobs`, `job_batches`, dan `failed_jobs`
+    tetap ada selama berisi baris, atau selama migration Laravel yang membuatnya tercatat; begitu pula
+    `notifications`, `sessions`, `activity_log`, dan `media`. Tabel kosong yang tertinggal bisa
+    menghalangi migration Laravel berikutnya yang membuatnya: hapus dulu tabel itu
+    ([Database](database.md#migrasi)).
+- **Baca stderr dari `dartisan migrate` bila berdampingan dengan Laravel.** Di situ kini disebut kolom
+  yang tidak ada di tabel buatan Laravel, misalnya `expires_at` di token Sanctum 2, beserta perintah yang
+  menambahkannya ([Koeksistensi Laravel](laravel-coexistence.md#apa-yang-dibagi-dan-bagaimana)).
+  Exit code-nya tetap 0.
 - **Pasang fake di setiap test, atau di `setUp`, untuk apa yang tidak boleh terkirim**
   (`git grep -nE "(Mail|Notifications|Broadcast|Storage)\.fake\(" -- test`). `refreshDatabase` kini
   melepas fake ini sesudah test yang memasangnya; dulu fake itu bertahan sampai akhir file. Fake dari
@@ -180,7 +185,7 @@ pun.
   buat sendiri; tanpa itu `dartisan down` tidak menahannya.
 
 ## Kembali ke 1.37
-<!-- sha256:9459ae1d24ca -->
+<!-- sha256:90a043bf9887 -->
 
 Kode Anda kembali bersama package-nya: `evenInMaintenanceMode()`, `force:` di `SupervisorPlan`,
 `keysFromEnv:`, dan nama-nama baru itu tidak bisa dikompilasi dengan 1.37.
@@ -194,8 +199,9 @@ Kode Anda kembali bersama package-nya: `evenInMaintenanceMode()`, `force:` di `S
 - **Di skrip dan file unit**, hapus `--force` dari `queue:work`, karena 1.37 tidak mengenalnya.
   `dartisan down` kembali hanya menghentikan request: hentikan worker dan scheduler sendiri.
 - **Bila berdampingan dengan Laravel, jangan jalankan `migrate:rollback`.** 1.38 mungkin sudah mencatat
-  `CreateCacheTable` atau `CreateJobsTable` untuk tabel yang dibuat Laravel, dan 1.37 menghapus tabel itu
-  beserta semua barisnya. `migrate`-nya juga berhenti di tabel yang ditinggalkan rollback dari 1.38.
+  `CreateCacheTable`, `CreateJobsTable`, `CreateFeaturesTable`, atau `CreatePersonalAccessTokensTable`
+  untuk tabel yang dibuat Laravel, dan 1.37 menghapus tabel itu beserta semua barisnya. `migrate`-nya juga
+  berhenti di tabel yang ditinggalkan rollback dari 1.38.
 
 1.38 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback, dan tidak ada pengaturan
 baru untuk `.env`. Server dan worker dari kedua versi bisa berjalan berdampingan di satu database dan satu

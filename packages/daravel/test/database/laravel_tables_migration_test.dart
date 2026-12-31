@@ -1,5 +1,7 @@
 // `dartisan migrate` on the database of a Laravel application: up to
 // Laravel 10 its migrations of these tables have other names than Daravel's.
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -118,6 +120,87 @@ void main() {
     expect(await found(), isEmpty);
   });
 
+  for (final made in [
+    // Pennant publishes its migration under the date of that day since
+    // Laravel 11, and under this very name before.
+    '2025_01_01_000000_create_features_table',
+    const CreateFeaturesTable().name,
+  ]) {
+    test('the features that $made of Pennant made are kept', () async {
+      final migrator = Migrator(db, const [CreateFeaturesTable()]);
+      await migrator.install();
+      await const CreateFeaturesTable().up(schema);
+      await db.table('migrations').insert({'migration': made, 'batch': 1});
+      await db.table('features').insert({
+        'name': 'new-api',
+        'scope': 'App\\Models\\User|1',
+        'value': 'true',
+      });
+
+      await migrator.run();
+      expect(await db.table('features').count(), 1);
+
+      expect(await migrator.rollback(), hasLength(1));
+      expect(await db.table('features').count(), 1);
+      expect(await migrator.run(), hasLength(1));
+    });
+  }
+
+  test('migrate names the uuid that failed_jobs has only since Laravel 8, and '
+      'what it gives to add it works', () async {
+    await schema.create('failed_jobs', (table) {
+      table.id();
+      table.text('connection');
+      table.text('queue');
+      table.longText('payload');
+      table.longText('exception');
+      table.timestamp('failed_at').useCurrent();
+    });
+    await db.table('failed_jobs').insert({
+      'connection': 'redis',
+      'queue': 'default',
+      'payload': '{}',
+      'exception': 'e',
+    });
+    final told = <String>[];
+    Future<void> migrate() => IOOverrides.runZoned(
+      Migrator(db, migrations).run,
+      stderr: () => _Told(told),
+    );
+
+    await migrate();
+
+    expect(told.single, allOf(contains('[failed_jobs]'), contains('[uuid]')));
+    // The row that is there has none, so the column takes NULL.
+    for (final statement in told.single.split('run: ').last.split('; ')) {
+      await (await db.executor()).execute(statement);
+    }
+    told.clear();
+    await migrate();
+    expect(told, isEmpty);
+    expect(await db.table('failed_jobs').whereNull('uuid').count(), 1);
+  });
+
+  test("a failed job of Laravel's driver `database`, which writes no uuid, is "
+      'named by its row id', () async {
+    await Migrator(db, migrations).run();
+    await schema.table('failed_jobs', (table) {
+      table.string('uuid').nullable().change();
+    });
+    await db.table('failed_jobs').insert({
+      'connection': 'redis',
+      'queue': 'default',
+      'payload': '{}',
+      'exception': 'e',
+    });
+    final failed = DatabaseFailedJobProvider(db);
+
+    final job = (await failed.all()).single;
+
+    expect(job.uuid, '1');
+    expect((await failed.find(job.uuid))?.id, 1);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();
@@ -140,4 +223,17 @@ void main() {
     await migrator.rollback();
     expect(await found(), isEmpty);
   });
+}
+
+/// A standard error that keeps its lines.
+final class _Told implements Stdout {
+  _Told(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

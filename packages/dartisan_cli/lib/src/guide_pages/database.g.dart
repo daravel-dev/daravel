@@ -958,11 +958,27 @@ databases.
   copy has ended. A source and a target that are one database are refused,
   also by another path of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
   server, or its socket and its port, are not known as one.
-- **A source in use.** Each chunk is a query of its own, not one snapshot:
-  rows that are written to the source while it is copied may be missing in the
-  target, and on MySQL a row may arrive without the one it refers to. Stop the
-  application first: `dartisan down` stops requests, queue workers and
-  scheduled tasks, but not what is running already.
+- **A source in use.** All tables are read in one transaction, as they were
+  when the copy began (since 1.38.0), as `pg_dump` and `mysqldump
+  --single-transaction` do: no row arrives without the one it refers to, and the
+  application goes on writing meanwhile. What it writes after the start is not in
+  the target. For a cutover stop it first: `dartisan down` stops requests, queue
+  workers and scheduled tasks, but not what is running already. On MySQL and
+  MariaDB this holds for tables of InnoDB; one of MyISAM is read as it is at
+  that moment.
+
+  A copy that takes long costs the source something until it ends. PostgreSQL
+  cannot clear away rows that were changed or deleted since, so busy tables grow;
+  MySQL keeps the old versions of the rows, and SQLite its `-wal` file, which
+  grows by what is written. (A SQLite file is in WAL mode from the first time that
+  Daravel opens it. Where it cannot be, as on some network drives, whoever writes
+  to it waits until the copy has ended, or fails with `database is locked`; the
+  command says so.) On PostgreSQL and MySQL a migration of a table that
+  was read waits for the end of the copy, and every query of that table waits
+  behind it: do not migrate the source meanwhile. A source connection that is
+  lost ends the copy, and the target stays as it was; an
+  `idle_in_transaction_session_timeout` of PostgreSQL has to be longer than one
+  chunk takes to write.
 
 ### PostgreSQL sequences at a cutover
 
@@ -1590,15 +1606,15 @@ row, unless it overrides `bool get withinTransaction` with false
 `migrate:rollback` takes back the last batch, with `--step=N` the last N
 migrations, and `migrate:reset` all of them. `--step` begins with the last batch
 and goes by name within it, as in Laravel. A table goes with its rows then, also
-`users`, `personal_access_tokens` and `features`. Two things stay:
+`users`. Two things stay:
 
 - **A recorded migration that is not in `withMigrations()`**, such as one of a
   Laravel application on the same database. The command names it on stderr
   (`Migration not found`) and goes on with the next.
-- **A table that may be Laravel's**: `cache`, `cache_locks`, `jobs`,
-  `job_batches`, `failed_jobs`, `notifications`, `sessions`, `activity_log` and
-  `media`. It goes only when it is empty and `migrations` holds no other
-  migration that makes it by its name, such as Laravel's
+- **A table that may be Laravel's**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+  `sessions`, `activity_log` and `media`. It goes only when it is empty and
+  `migrations` holds no other migration that makes it by its name, such as Laravel's
   `..._create_jobs_table`: Laravel would not make it again. Otherwise the output
   has the statement that drops it. `sessions` stays in a project of `dartisan
   new` too, whose `create_users_table` has the name of the one that makes it in

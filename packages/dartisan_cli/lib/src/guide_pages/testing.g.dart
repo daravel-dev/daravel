@@ -43,9 +43,9 @@ const String pageTesting = r'''# Testing
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
   `assertDispatched`, `assertPushed`, ... `refreshDatabase` takes those of
   `Event` and `Queue` out after every test, and those of `Mail`,
-  `Notifications`, `Broadcast` and `Storage` that the test or a `setUp` put
-  in; what a `setUpAll` faked stays. `Http.fake()` stays until
-  `Http.factory.restore()`.
+  `Notifications`, `Broadcast`, `Storage` and `Http` (since 1.38.0) that the
+  test or a `setUp` put in; what a `setUpAll` faked stays. Without
+  `refreshDatabase`, `Http.fake()` stays until `Http.factory.restore()`.
 - Outages: `Storm` takes Redis, the database or an upstream away for a test
   ([below](#when-something-fails)).
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time

@@ -228,7 +228,12 @@ body ditahan di memori: `POST` form atau multipart ke path yang punya route
 mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`
 route itu berlaku untuknya (yang terbesar), jadi upload ke Laravel di atasnya
 mendapat `413`. Dengan `middleware.methodOverride = false` body itu juga
-di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
+di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca.
+Middleware global Anda sendiri yang membaca form multipart (`request.all()`) atau
+`request.bodyStream()` menghabiskan body itu: request tersebut tidak diteruskan ke
+Laravel, tetapi menjadi `500` dengan sebabnya di log (sejak 1.38.0). Panggil dulu
+`await request.bytes()`, yang menyimpan body di memori, atau lewati path milik Laravel;
+body JSON diteruskan apa adanya. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
 jadi percayai Daravel di middleware `TrustProxies` Laravel
 (`$middleware->trustProxies(at: '127.0.0.1')`). Jika Laravel tidak
 menjawab, klien menerima 502; jika terlalu lambat (`timeout:`, 60 detik),

@@ -9,6 +9,7 @@ import '../advisory_lock.dart';
 import '../database_manager.dart';
 import '../query/query_builder.dart';
 import '../query_executor.dart';
+import 'keeps_tables.dart';
 import 'schema_builder.dart';
 
 /// A schema migration. [name] must be unique and stable (it is recorded in
@@ -299,6 +300,35 @@ final class Migrator {
   }
 
   Future<List<String>> _run() async {
+    final migrated = await _runPending();
+    // After them: one of the application's own may add the column.
+    await _tellLacking();
+    return migrated;
+  }
+
+  /// Says on stderr what the tables lack that [KeepsTables] kept. It is no
+  /// error: an application that does not use the column runs without it, and
+  /// one that cannot be looked at is no reason to stop a deployment.
+  Future<void> _tellLacking() async {
+    for (final migration in migrations) {
+      if (migration is! KeepsTables) {
+        continue;
+      }
+      try {
+        final lines = await migration.lacking(
+          SchemaBuilder(await _db.executor()),
+        );
+        lines.forEach(stderr.writeln);
+      } on Object catch (error) {
+        stderr.writeln(
+          'Could not look whether the tables of [${migration.name}] have '
+          'every column: $error',
+        );
+      }
+    }
+  }
+
+  Future<List<String>> _runPending() async {
     final all = _byName().values;
     await install();
     final ran = await _ranNames();

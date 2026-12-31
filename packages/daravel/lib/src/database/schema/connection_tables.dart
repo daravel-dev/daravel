@@ -59,7 +59,7 @@ mixin ConnectionTables on Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async =>
-      createTables(await _schema(schema));
+      createTables(await schemaOn(schema));
 
   /// Drops [connectionTables]. Of [laravelTables], and on a connection of their
   /// own of any, only those that are empty: that database may be another
@@ -67,7 +67,7 @@ mixin ConnectionTables on Migration {
   /// so the rows need not be this one's.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    final on = await _schema(schema);
+    final on = await schemaOn(schema);
     for (final table in connectionTables.reversed) {
       if (identical(on, schema)) {
         await (laravelTables
@@ -84,7 +84,7 @@ mixin ConnectionTables on Migration {
         // The migration is in no transaction there. This one keeps others
         // from writing between the look and the drop.
         await Container.current.make<DatabaseManager>().transaction(
-          () async => _dropIfEmpty(await _schema(schema), table),
+          () async => _dropIfEmpty(await schemaOn(schema), table),
           connection: _elsewhere,
         );
       }
@@ -171,7 +171,9 @@ mixin ConnectionTables on Migration {
     return name == db.config.defaultConnection ? null : name;
   }
 
-  Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+  /// The schema of the connection the setting names, or [given].
+  @internal
+  Future<SchemaBuilder> schemaOn(SchemaBuilder given) async {
     final name = _elsewhere;
     if (name == null) {
       return given;
