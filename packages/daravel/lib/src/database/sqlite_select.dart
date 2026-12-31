@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:sqlite3/sqlite3.dart';
@@ -201,6 +202,10 @@ final class SqliteSelect {
     final count = kinds.length;
     final rows = RowBuffer(_size);
     var data = ByteData.sublistView(rows.bytes);
+    // Where the next cell goes, and up to where one may go without a look at
+    // [rows]: most rows come into the room that those of the last run took.
+    var size = 0;
+    var room = min(data.lengthInBytes, ResultBuffer.mostBytes);
     for (; hasRow; hasRow = raw.step()) {
       final cells = rows.roomFor(0, count);
       var at = 2 * rows.length * count;
@@ -226,16 +231,19 @@ final class SqliteSelect {
         final length = kind == CellKind.text || kind == CellKind.bytes
             ? _columnBytes(statement, i)
             : 8;
-        if (!rows.takes(length)) {
-          return ColumnRows.of(
-            _tableOf(),
-            rows.lists(_tableOf())..addAll(_lists(true)),
-          );
-        }
-        final start = rows.size;
-        rows.roomFor(length, count);
-        if (rows.bytes.length != data.lengthInBytes) {
+        final start = size;
+        size += length;
+        if (size > room) {
+          rows.size = start;
+          if (!rows.takes(length)) {
+            return ColumnRows.of(
+              _tableOf(),
+              rows.lists(_tableOf())..addAll(_lists(true)),
+            );
+          }
+          rows.roomFor(length, count);
           data = ByteData.sublistView(rows.bytes);
+          room = min(data.lengthInBytes, ResultBuffer.mostBytes);
         }
         switch (kind) {
           case CellKind.text:
@@ -253,9 +261,11 @@ final class SqliteSelect {
             raw.columnBlobInto(i, rows.bytes, start);
         }
         cells[at] = start;
-        cells[at + 1] = rows.size = start + length;
+        cells[at + 1] = size;
       }
-      rows.length++;
+      rows
+        ..size = size
+        ..length += 1;
       rowsRead++;
     }
     return rows.result(_tableOf());
@@ -334,11 +344,15 @@ final class SqliteSelect {
   static bool _copyAscii(Pointer<Uint8> from, int length, ByteData to, int at) {
     var seen = 0;
     var i = 0;
-    if (_loadsAnywhere) {
-      for (; i + 8 <= length; i += 8) {
+    if (_loadsAnywhere && length >= 8) {
+      // The last eight bytes overlap those before them, unless they fit.
+      for (final last = length - 8; ; i = min(i + 8, last)) {
         final word = (from + i).cast<Uint64>().value;
         seen |= word;
         to.setUint64(at + i, word, Endian.host);
+        if (i == last) {
+          return seen & -0x7F7F7F7F7F7F7F80 == 0;
+        }
       }
     }
     for (; i < length; i++) {
