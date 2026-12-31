@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_log_viewer/daravel_log_viewer.dart';
@@ -155,20 +156,24 @@ void main() {
       expect(limited.next, isNotNull, reason: 'stopped by the scan limit');
     });
 
-    test('the last entries of a large file in constant time', () async {
-      final file = File(p.join(dir.path, 'big.log'));
-      final sink = file.openWrite();
+    test('the last entries of a file: only its end is read, however large '
+        'it is', () async {
       final line = '${jsonLine(1, context: {'pad': 'x' * 400})}\n';
-      for (var i = 0; i < 120000; i++) {
-        sink.write(line);
+      Future<int> bytesRead(int lines) async {
+        final file = write('big.log', line * lines);
+        final counted = _CountedFile(file);
+        final page = await IOOverrides.runZoned(
+          () => ReverseLogReader(file.path).page(limit: 50),
+          createFile: (_) => counted,
+        );
+        expect(page.entries, hasLength(50));
+        return counted.bytesRead;
       }
-      await sink.close();
-      expect(file.lengthSync(), greaterThan(50 * 1024 * 1024));
-      final watch = Stopwatch()..start();
-      final page = await ReverseLogReader(file.path).page(limit: 50);
-      watch.stop();
-      expect(page.entries, hasLength(50));
-      expect(watch.elapsedMilliseconds, lessThan(500));
+
+      const block = 64 * 1024;
+      final small = await bytesRead(500);
+      expect(small, inInclusiveRange(50 * line.length, 2 * block));
+      expect(await bytesRead(20000), small);
     });
 
     test('a file without entries is read in parts, up to the scan '
@@ -1432,4 +1437,49 @@ void _churn(String path) {
       // Open in the other isolate (Windows).
     }
   }
+}
+
+/// A file that counts the bytes read from it. It is only opened and read:
+/// what else is asked of it fails.
+final class _CountedFile implements File {
+  _CountedFile(this._file);
+
+  final File _file;
+  int bytesRead = 0;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _CountedAccess(await _file.open(mode: mode), this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _CountedAccess implements RandomAccessFile {
+  _CountedAccess(this._access, this._counted);
+
+  final RandomAccessFile _access;
+  final _CountedFile _counted;
+
+  @override
+  Future<int> length() => _access.length();
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) async {
+    await _access.setPosition(position);
+    return this;
+  }
+
+  @override
+  Future<Uint8List> read(int count) async {
+    final bytes = await _access.read(count);
+    _counted.bytesRead += bytes.length;
+    return bytes;
+  }
+
+  @override
+  Future<void> close() => _access.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
