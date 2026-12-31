@@ -212,12 +212,13 @@ final class JsonUtf8Writer {
   bool _inModel = false;
 
   /// Lists, maps and converted objects being written, for cycle detection
-  /// (identity, as `dart:convert`).
-  final List<Object?> _seen = <Object?>[];
+  /// (identity, as `dart:convert`): the first [_depth] of these.
+  List<Object?> _seen = List<Object?>.filled(16, null);
+  int _depth = 0;
 
   void _reset() {
     _length = 0;
-    _seen.clear();
+    _closeTo(0);
     _toEncodable = _refuse;
     _writesDates = false;
     _modelsWrite = true;
@@ -249,12 +250,26 @@ final class JsonUtf8Writer {
   }
 
   void _checkCycle(Object? object) {
-    for (var i = 0; i < _seen.length; i++) {
+    final depth = _depth;
+    for (var i = 0; i < depth; i++) {
       if (identical(object, _seen[i])) {
         throw JsonCyclicError(object);
       }
     }
-    _seen.add(object);
+    if (depth == _seen.length) {
+      _seen = List<Object?>.filled(depth * 2, null)..setAll(0, _seen);
+    }
+    _seen[depth] = object;
+    _depth = depth + 1;
+  }
+
+  /// The object of the last [_checkCycle] is written.
+  void _close() => _seen[--_depth] = null;
+
+  void _closeTo(int depth) {
+    while (_depth > depth) {
+      _close();
+    }
   }
 
   /// `_JsonStringifier.writeObject`: a JSON value as it is, anything else
@@ -277,7 +292,7 @@ final class JsonUtf8Writer {
       if (!_writeJsonValue(custom)) {
         throw JsonUnsupportedObjectError(object, partialResult: _partialResult);
       }
-      _seen.removeLast();
+      _close();
     } catch (error) {
       throw JsonUnsupportedObjectError(
         object,
@@ -297,7 +312,7 @@ final class JsonUtf8Writer {
       return Model.writeJson(model, this);
     }
     final start = _length;
-    final seen = _seen.length;
+    final depth = _depth;
     _inModel = true;
     try {
       if (Model.writeJson(model, this)) {
@@ -310,7 +325,7 @@ final class JsonUtf8Writer {
       _inModel = false;
     }
     _length = start;
-    _seen.length = seen;
+    _closeTo(depth);
     return false;
   }
 
@@ -787,13 +802,13 @@ final class JsonUtf8Writer {
     if (object is List) {
       _checkCycle(object);
       _writeList(object);
-      _seen.removeLast();
+      _close();
       return true;
     }
     if (object is Map) {
       _checkCycle(object);
       final written = _writeMap(object);
-      _seen.removeLast();
+      _close();
       return written;
     }
     return false;
