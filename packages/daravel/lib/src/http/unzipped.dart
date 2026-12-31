@@ -48,12 +48,43 @@ final class Unzipped implements EventSink<List<int>> {
     for (final byte in event.skip(max(0, event.length - 4))) {
       _last = _last >> 8 | byte << 24;
     }
-    _filter.process(event, 0, event.length);
-    List<int>? bytes;
-    while ((bytes = _filter.processed()) != null) {
-      _given += bytes!.length;
-      _out.add(bytes);
+    final piece = event is Uint8List ? event : Uint8List.fromList(event);
+    for (var at = 0; at < piece.length;) {
+      final next = _nextPart(piece, at + 1);
+      _filter.process(piece, at, next);
+      List<int>? bytes;
+      while ((bytes = _filter.processed()) != null) {
+        _given += bytes!.length;
+        _out.add(bytes);
+      }
+      at = next;
     }
+  }
+
+  /// Where a part may begin in [bytes], from [at] on, or their end. The filter
+  /// is given no more at once: where a part ends without giving anything, for
+  /// it is empty or only its end has come, it drops what is behind it. The
+  /// same three bytes in the data of a part do no harm.
+  static int _nextPart(Uint8List bytes, int at) {
+    final end = bytes.length;
+    // Only every third byte is looked at, as long as it is none of the three.
+    while (at + 2 < end) {
+      final third = bytes[at + 2];
+      if (third == 0x8b) {
+        at += 1;
+      } else if (third == 0x1f) {
+        at += 2;
+      } else if (third == 8 && bytes[at + 1] == 0x8b && bytes[at] == 0x1f) {
+        return at;
+      } else {
+        at += 3;
+      }
+    }
+    // The first one or two of them may be the last of the piece.
+    for (; at < end; at++) {
+      if (bytes[at] == 0x1f && (at + 1 == end || bytes[at + 1] == 0x8b)) break;
+    }
+    return at;
   }
 
   @override

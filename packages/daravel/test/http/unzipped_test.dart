@@ -42,6 +42,12 @@ void main() {
 
   for (final (what, body, text) in [
     ('one part', zipped, 'a report'),
+    ('two parts', [...zipped, ...zipped], 'a reporta report'),
+    (
+      'an empty part between others',
+      [...zipped, ...gzip.encode(const []), ...zipped],
+      'a reporta report',
+    ),
     ('a part of nothing', gzip.encode(const []), ''),
     (
       'an extra field',
@@ -53,6 +59,11 @@ void main() {
     // Ten bytes are missing, as many as a header has. The last four are the
     // length of what came out, so only the flags tell of the field.
     ('a cut in an extra field', [...header(4), 14, 0, 0, 0, 0, 0], null),
+    (
+      'a cut in the extra field of a second part',
+      [...zipped, ...header(4), 10, 0],
+      null,
+    ),
   ]) {
     test('$what is told in whatever pieces it comes', () async {
       for (final (how, chunks) in pieces(body)) {
@@ -60,6 +71,19 @@ void main() {
       }
     });
   }
+
+  test(
+    'a part behind one that fills the buffer of the filter is told',
+    () async {
+      final full = 'x' * (1 << 16);
+      expect(
+        await unzip([
+          [...gzip.encode(full.codeUnits), ...zipped],
+        ]),
+        '${full}a report',
+      );
+    },
+  );
 
   test('nothing at all is no body', () async {
     expect(await unzip(const []), '');
