@@ -815,7 +815,7 @@ void main() {
         final driver = await open(server, pool: 2, tls: true, rounds: 4);
         // Both connections keep the statement: two reads at once may have
         // shared one of them each time, so here neither ends before both run.
-        while (!server.isKeptByAll(read)) {
+        for (var i = 0; i < 10 && server.keeping(read) < 2; i++) {
           server.hold();
           final pair = [ask(driver, 0), ask(driver, 1)];
           await until(() => server.asked.length == 2);
@@ -823,6 +823,7 @@ void main() {
           await all(pair);
           server.asked.clear();
         }
+        expect(server.keeping(read), 2);
         server.hold();
         final heads = [ask(driver, 0), ask(driver, 1)];
         await until(() => server.asked.length == 2);
@@ -2388,9 +2389,15 @@ final class _Server {
 
   int get port => _tls?.port ?? _fake.port;
 
-  /// Whether every session was given [sql] to keep.
-  bool isKeptByAll(String sql) =>
-      _open.every((session) => _known[session]?.containsValue(sql) ?? false);
+  /// How many sessions keep [sql] under a name. One without a name is for the
+  /// batch that it comes in, and one that was closed is gone.
+  int keeping(String sql) => _open
+      .where(
+        (session) => (_known[session] ?? const {}).entries.any(
+          (it) => it.key.isNotEmpty && it.value == sql,
+        ),
+      )
+      .length;
   final Expando<Map<String, String>> _known = Expando();
 
   /// With TLS: lets nobody more in until told to.
@@ -2533,6 +2540,8 @@ final class _Server {
         if (type == 'P') {
           final [name, sql, ...] = latin1.decode(body).split('\x00');
           names[name] = sql;
+        } else if (type == 'C' && body.first == 0x53) {
+          names.remove(latin1.decode(body.sublist(1, body.length - 1)));
         }
       }
       final (:name, :first) = _read(messages.lastWhere((m) => m.$1 == 'B').$2);
