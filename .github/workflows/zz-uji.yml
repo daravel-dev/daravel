@@ -30,8 +30,8 @@ jobs:
             cp packages/daravel/test/zz_sementara/repeat_census_*_test.dart /tmp/w-$n/packages/daravel/test/zz_sementara/
             (cd /tmp/w-$n && dart pub get > /dev/null)
           done
-          for round in 1 2; do for n in B F; do cd /tmp/w-$n/packages/daravel
+          for round in 1 2 3 4 5 6 7 8 9 10 11 12; do for n in B F; do cd /tmp/w-$n/packages/daravel
             dart test -r expanded --no-color -j 4 test/zz_sementara/repeat_census_1_test.dart test/zz_sementara/repeat_census_2_test.dart test/zz_sementara/repeat_census_3_test.dart test/zz_sementara/repeat_census_4_test.dart \
               --name "a storm that is too much for the time" > /tmp/out 2>&1 || true
-            echo "== $n round $round: $(tail -1 /tmp/out)"; grep -A 3 "\[E\]" /tmp/out | grep -E "Expected|Actual|\{" | cut -c1-330 | head -40
+            echo "== $n round $round: $(tail -1 /tmp/out)"; grep -A 3 "\[E\]" /tmp/out | grep -E "Expected|Actual|\{" | cut -c1-330 | head -40 || true
           done; done
