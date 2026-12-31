@@ -1662,7 +1662,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:eaff3981a7c8 -->
+<!-- sha256:0c496ce0ac42 -->
 
 Ini daftar untuk `relic`; daftar untuk core ada
 [di bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang
@@ -1692,10 +1692,11 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   `dart:io`, sejak library native itu menyerahkan sebuah request: request yang
   body-nya (sampai 1 MiB) masih berdatangan belum dihitung in flight, dan
   request yang ditolak sudah dibaca body-nya. Library native itu menyerahkan
-  sampai 64 request yang dibacanya sekaligus secara bersamaan, sebelum yang
-  pertama berjalan, sehingga lonjakan pekerjaan sinkron yang lambat diterima
-  seluruhnya, padahal `dart:io` menolak request-request terakhirnya; yang
-  datang sesudahnya ditolak.
+  semua yang dibacanya sekaligus, sampai 64 request. Daravel memulainya sesuai
+  urutan datangnya, dalam satu putaran event loop sebanyak yang muat dalam
+  sekitar 5 ms kerja, sehingga timer, balasan database, dan health check tidak
+  menunggu semuanya; request yang sudah menunggu lebih lama dari
+  `HTTP_MAX_QUEUE_DELAY` saat gilirannya tiba ditolak.
 - **Request yang tidak bisa dibaca library native** mendapat `400` miliknya
   sendiri, tanpa body JSON Daravel dan tanpa baris log, padahal `dart:io`
   me-route request itu atau menjawabnya dengan `400` milik Daravel:
@@ -1813,7 +1814,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:11914f5c0e3e -->
+<!-- sha256:4e74c6d97dff -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1911,8 +1912,11 @@ menghitung sendiri. Yang sengaja berbeda:
   yang diabaikannya (paling banyak 256 byte).
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
-- **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
-  `HTTP_MAX_QUEUE_DELAY` hanya menolak yang datang sesudahnya.
+- **Koneksi baru segera diterima.** Di setiap putaran event loop core menerima
+  sampai 256 koneksi baru, dan request-nya dimulai beberapa demi beberapa,
+  seperti pada library `relic` (di atas). Jadi saat badai mereka menunggu di
+  tempat yang dihitung `HTTP_MAX_QUEUE_DELAY`, bukan di antrean kernel yang
+  tidak bisa dihitungnya, seperti banyak koneksi pada `dart:io`.
 - **Dua server milik satu user bisa mendengarkan di satu port** (Linux), lalu
   berbagi request-nya: itu untuk serah terima ke proses baru. Server yang tidak
   sengaja dijalankan di samping yang lain tidak gagal dengan `Address already

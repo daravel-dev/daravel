@@ -1,0 +1,405 @@
+/// Storms against a server on a transport that hands over all it has read in
+/// one turn of the event loop, as the native engine does: more requests come
+/// than the worker can answer, whatever it does.
+///
+/// The event loop and its clock are the test's ([_Loop]): only the work of the
+/// handlers takes time. So a storm has the same course on every machine.
+library;
+
+import 'dart:async';
+import 'dart:collection';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/serve_clock.dart';
+import 'package:test/test.dart';
+
+const int _ms = 1000;
+const int _second = 1000 * _ms;
+
+void main() {
+  // A handler does its work before it waits for anything (0 parts), in one
+  // piece after an `await`, or in many with nothing to wait for between them.
+  for (final (:factor, :work, :parts) in [
+    for (final (work, parts) in [
+      (1, 0),
+      (1, 1),
+      (10, 0),
+      (10, 1),
+      (10, 20),
+      (10, 1000),
+    ])
+      for (final factor in [2, 5, 10])
+        (factor: factor, work: work * _ms, parts: parts),
+  ]) {
+    test('$factor times what fits, ${work ~/ _ms} ms each in $parts: who is '
+        'answered has waited for no longer than HTTP_MAX_QUEUE_DELAY, and who '
+        'is refused hears of it then', () async {
+      final storm = await _Storm.run(
+        rate: factor * _second / work,
+        work: work,
+        parts: parts,
+        length: 6 * _second,
+      );
+      printOnFailure('$storm');
+      final each = work + (parts + 20) * _Loop._hop;
+      // A turn of the event loop. The longest is that of a handful that is
+      // begun before it is known what one of them takes, with the next turn.
+      final turn = 5 * _ms + each;
+      final longest = 8 * each + turn;
+      const limit = 500 * _ms;
+      expect(storm.requests.map((one) => one.status).toSet(), {200, 503});
+      expect([
+        for (final one in storm.requests)
+          if (one.status == 200) one.begun! - one.came!,
+      ], everyElement(lessThanOrEqualTo(limit)));
+      for (final status in [200, 503]) {
+        expect(storm.wait(status, .5), lessThan(limit + turn + each));
+        expect(storm.wait(status, 1), lessThan(limit + longest));
+      }
+      expect(storm.probes.map((one) => one.status), everyElement(200));
+      expect(storm.probeWait(.5), lessThan(turn + each));
+      expect(storm.probeWait(1), lessThan(longest));
+      // It has worked all the time, in the order in which they came.
+      expect(
+        storm.inTime(200) * each + storm.inTime(503) * _Exchange.refusal,
+        greaterThan(storm.length * .95),
+      );
+      expect(storm.begun, [...storm.begun]..sort());
+    });
+  }
+
+  test('nobody is refused where all fit', () async {
+    final storm = await _Storm.run(
+      rate: .9 * _second / _ms,
+      work: _ms,
+      length: 6 * _second,
+    );
+    printOnFailure('$storm');
+    expect(storm.requests.map((one) => one.status), everyElement(200));
+    expect(storm.wait(200, 1), lessThan(2 * _ms));
+  });
+}
+
+/// An event loop whose time stands still but for the work done on it, and
+/// [_hop] for each step after an `await`.
+///
+/// As in an isolate, one event runs at a time, all microtasks right after it,
+/// and what came due meanwhile follows in the order it did.
+final class _Loop {
+  /// The time now: [ServeClock] is held at it, and a handler's work moves it.
+  int get now => ServeClock.heldAt!;
+
+  final SplayTreeSet<_Event> _events = SplayTreeSet();
+  int _posted = 0;
+
+  _Event at(int due, void Function() run) {
+    final event = _Event(due, _posted++, run);
+    _events.add(event);
+    return event;
+  }
+
+  static const int _hop = 2;
+
+  /// Timers that are events of this loop.
+  late final ZoneSpecification zone = ZoneSpecification(
+    createTimer: (_, _, _, duration, run) =>
+        _LoopTimer(this, duration, (_) => run(), isPeriodic: false),
+    createPeriodicTimer: (_, _, _, duration, run) =>
+        _LoopTimer(this, duration, run, isPeriodic: true),
+    runUnary: <R, T>(_, parent, zone, run, value) {
+      ServeClock.heldAt = now + _hop;
+      return parent.runUnary(zone, run, value);
+    },
+  );
+
+  /// Runs what is due by [until], and what comes due by then.
+  Future<void> run(int until) async {
+    while (_events.isNotEmpty && _events.first.due <= until) {
+      final event = _events.first;
+      _events.remove(event);
+      ServeClock.heldAt = max(now, event.due);
+      event.run();
+      // A turn of the real event loop: every microtask has run after it.
+      await Zone.root.run(() => Future<void>.delayed(Duration.zero));
+    }
+  }
+}
+
+final class _Event implements Comparable<_Event> {
+  _Event(this.due, this._number, this.run);
+
+  final int due;
+  final int _number;
+  final void Function() run;
+
+  @override
+  int compareTo(_Event other) =>
+      due == other.due ? _number - other._number : due - other.due;
+}
+
+final class _LoopTimer implements Timer {
+  _LoopTimer(
+    this._loop,
+    Duration duration,
+    this._run, {
+    required bool isPeriodic,
+  }) : _everyUs = isPeriodic ? max(1, duration.inMicroseconds) : null {
+    _post(_loop.now + max(0, duration.inMicroseconds));
+  }
+
+  final _Loop _loop;
+  final void Function(Timer timer) _run;
+  final int? _everyUs;
+  _Event? _event;
+
+  void _post(int due) => _event = _loop.at(due, () {
+    _event = null;
+    tick++;
+    if (_everyUs case final every?) {
+      _post(max(due + every, _loop.now));
+    }
+    _run(this);
+  });
+
+  @override
+  int tick = 0;
+
+  @override
+  bool get isActive => _event != null;
+
+  @override
+  void cancel() {
+    if (_event case final event?) {
+      _loop._events.remove(event);
+      _event = null;
+    }
+  }
+}
+
+/// What came of a storm.
+final class _Storm {
+  _Storm._(this.work, this.length);
+
+  final int work;
+  final int length;
+  final List<_Exchange> requests = [];
+  final List<_Exchange> probes = [];
+  final List<int> begun = [];
+
+  /// [rate] requests a second for [length], each of which takes [work] of the
+  /// worker in [parts] (0: before the first `await`), and a health probe
+  /// every 100 ms.
+  static Future<_Storm> run({
+    required double rate,
+    required int work,
+    required int length,
+    int parts = 1,
+    Duration? maxQueueDelay = const Duration(milliseconds: 500),
+  }) async {
+    ServeClock.heldAt = 0;
+    addTearDown(() => ServeClock.heldAt = null);
+    final storm = _Storm._(work, length);
+    final loop = _Loop();
+    final transport = _BatchTransport();
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withHttpEngine('batches', (_) => transport)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router.get(
+            '/work',
+            parts == 0
+                ? (request) {
+                    storm.begun.add(int.parse(request.query['n']!));
+                    ServeClock.heldAt = loop.now + work;
+                    return {'ok': true};
+                  }
+                : (request) async {
+                    storm.begun.add(int.parse(request.query['n']!));
+                    for (var part = 0; part < parts; part++) {
+                      await null;
+                      ServeClock.heldAt = loop.now + work ~/ parts;
+                    }
+                    return {'ok': true};
+                  },
+          ),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    await runZoned(() async {
+      final server = ServerEngine(
+        app,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'batches',
+          maxQueueDelay: maxQueueDelay,
+        ),
+        kernel: app.kernel,
+        logger: Logger(handlers: [MemoryHandler()]),
+      );
+      await server.start();
+      for (var n = 0; n * _second / rate < length; n++) {
+        storm.requests.add(
+          _Exchange('/work?n=$n', (n * _second / rate).round(), loop),
+        );
+      }
+      for (var due = 0; due < length; due += 100 * _ms) {
+        storm.probes.add(_Exchange('/up', due, loop));
+      }
+      final all = ListQueue.of(
+        [...storm.requests, ...storm.probes]..sort((a, b) => a.due - b.due),
+      );
+      // One message for all that has come since the last, as it is posted with
+      // the first of them.
+      void read() {
+        while (all.isNotEmpty && all.first.due <= loop.now) {
+          final exchange = all.removeFirst()..came = loop.now;
+          transport.onExchange(exchange);
+        }
+        if (all.isNotEmpty) {
+          loop.at(all.first.due, read);
+        }
+      }
+
+      loop.at(0, read);
+      await loop.run(length + 60 * _second);
+    }, zoneSpecification: loop.zone);
+    return storm;
+  }
+
+  /// How many got [status] while the storm went on.
+  int inTime(int status) => requests
+      .where((one) => one.status == status && one.due + one.waited <= length)
+      .length;
+
+  /// For how long at most the given [share] of those who got [status] have
+  /// waited for it.
+  int wait(int status, double share) =>
+      _at(requests.where((one) => one.status == status), share);
+
+  int probeWait(double share) => _at(probes, share);
+
+  static int _at(Iterable<_Exchange> all, double share) {
+    final waits = [for (final one in all) one.waited]..sort();
+    return waits.isEmpty
+        ? 0
+        : waits[min(waits.length - 1, (share * waits.length).floor())];
+  }
+
+  @override
+  String toString() {
+    int count(int? status) =>
+        requests.where((one) => one.status == status).length;
+    String ms(int us) => (us / _ms).toStringAsFixed(0);
+    String waits(int status) =>
+        '${ms(wait(status, .5))}/${ms(wait(status, 1))} ms';
+    return 'answered ${count(200)} after ${waits(200)}, '
+        'refused ${count(503)} after ${waits(503)}, '
+        'left ${count(null)} without an answer, '
+        'health probes after ${ms(probeWait(.5))}/${ms(probeWait(1))} ms, '
+        'at work for ${inTime(200) * work * 100 ~/ length} %';
+  }
+}
+
+/// Hands over whatever is given to [onExchange].
+final class _BatchTransport implements ServerTransport {
+  late void Function(ServerTransportExchange exchange) onExchange;
+
+  @override
+  ServerTransportInfo get info => const ServerTransportInfo(
+    package: 'fake',
+    version: '1.0.0',
+    backend: 'none',
+    backendVersion: '0',
+    platform: 'test',
+  );
+
+  @override
+  Future<String?> unavailableReason() async => null;
+
+  @override
+  Future<ServerTransportListener> bind(
+    ServeOptions options,
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) async {
+    this.onExchange = onExchange;
+    return _Listener();
+  }
+}
+
+final class _Listener implements ServerTransportListener {
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  int get port => 4242;
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<void> forceClose() async {}
+}
+
+/// A request that came when it was [due].
+final class _Exchange implements ServerTransportExchange {
+  _Exchange(String target, this.due, this._loop) : target = Uri.parse(target);
+
+  final int due;
+  final _Loop _loop;
+
+  /// When it was handed over, and when the server has begun it: it looks for
+  /// the body then.
+  int? came;
+  int? begun;
+  int? status;
+
+  /// What it takes to refuse one.
+  static const int refusal = 20;
+
+  /// How long it took until it was answered.
+  int waited = 0;
+
+  @override
+  String get method => 'GET';
+
+  @override
+  final Uri target;
+
+  @override
+  final Headers headers = Headers({'host': 'localhost'});
+
+  @override
+  String get remoteAddress => '127.0.0.1';
+
+  @override
+  String get protocolVersion => '1.1';
+
+  @override
+  List<int>? get body {
+    begun ??= _loop.now;
+    return null;
+  }
+
+  @override
+  Stream<List<int>>? get bodyStream => null;
+
+  @override
+  Future<void> respond(ServerTransportResponse answer) {
+    status = answer.status;
+    waited = _loop.now - due;
+    if (status == HttpStatus.serviceUnavailable) {
+      ServeClock.heldAt = _loop.now + refusal;
+    }
+    return ServerTransportExchange.written;
+  }
+
+  @override
+  void abort() {}
+}

@@ -1560,10 +1560,11 @@ and probes of both engines found them:
   `HTTP_MAX_QUEUE_DELAY` and `HTTP_MAX_CONCURRENCY` apply as on `dart:io`,
   from the moment the native library hands a request over: one whose body (up
   to 1 MiB) still arrives is not in flight yet, and a refused one has had its
-  body read. The native library hands over up to 64 requests it read in one go
-  together, before the first of them has run, so a burst of slow synchronous
-  work is admitted whole where `dart:io` refuses its last requests; those that
-  come after it are refused.
+  body read. The native library hands over all it has read in one go, up to
+  64 requests. Daravel begins them in the order they came, as many in one turn
+  of the event loop as about 5 ms of work allow, so timers, the replies of a
+  database and health checks do not wait for all of them; one that has waited
+  for longer than `HTTP_MAX_QUEUE_DELAY` when its turn comes is refused.
 - **Requests the native library cannot read** get a `400` of its own, without
   Daravel's JSON body and without a log line, where `dart:io` routes them or
   answers with Daravel's `400`:
@@ -1763,8 +1764,11 @@ isolate for itself. What it does otherwise, on purpose:
   `upgrade` it ignores (256 bytes at most).
 - **A response held in memory counts as sent** once the core has it, so a
   client that leaves before it read the answer is not a failed write.
-- **A burst that is read in one go is admitted together**, so
-  `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **New connections are taken in soon.** The core takes in up to 256 of them at
+  each turn of the event loop, and their requests begin a few at a time, as
+  with the library of `relic` (above). So in a storm they wait where
+  `HTTP_MAX_QUEUE_DELAY` counts it, and not in the queue of the kernel, where
+  it cannot, as many do with `dart:io`.
 - **Two servers of one user can listen on one port** (Linux), and then share
   its requests: that is for a handover to a new process. One started beside
   another by mistake does not fail with `Address already in use`; it logs a
