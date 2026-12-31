@@ -129,7 +129,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:f3f9e87f7b8a -->
+<!-- sha256:8b5716da1fe3 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |

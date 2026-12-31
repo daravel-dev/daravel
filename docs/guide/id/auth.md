@@ -163,7 +163,7 @@ sendiri yang bertanya ke database seperti itu bisa berbuat sama:
 apakah dua teks dihitung sebagai satu.
 
 ## JWT
-<!-- sha256:701c3fa316bd -->
+<!-- sha256:d83117610199 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau [EdDSA](#eddsa) atau [ES256](#es256) dengan `JWT_PUBLIC_KEY` /

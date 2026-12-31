@@ -105,7 +105,7 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `dari sekarang`).
 
 ## `Number`
-<!-- sha256:99f25d69c842 -->
+<!-- sha256:dadfc1465a3d -->
 
 `Number` dari Laravel, dengan output yang sama seperti format intl Laravel
 untuk locale `en` dan `id` (`Number.useLocale('id')` menetapkan default

@@ -41,7 +41,11 @@ const String pageTesting = r'''# Testing
   SQL of its own (`COMMIT`, also in a script; on MySQL and MariaDB a
   `CREATE TABLE` too) fails with a `StateError`, for its rows would stay.
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
-  `assertDispatched`, `assertPushed`, ...
+  `assertDispatched`, `assertPushed`, ... `refreshDatabase` takes those of
+  `Event` and `Queue` out after every test, and those of `Mail`,
+  `Notifications`, `Broadcast` and `Storage` that the test or a `setUp` put
+  in; what a `setUpAll` faked stays. `Http.fake()` stays until
+  `Http.factory.restore()`.
 - Outages: `Storm` takes Redis, the database or an upstream away for a test
   ([below](#when-something-fails)).
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time

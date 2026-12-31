@@ -493,7 +493,7 @@ ikut dikirim di request yang sama tidak melindungi apa pun yang belum
 dilindungi koneksi TLS.
 
 ## Profil payload
-<!-- sha256:fb10fc8c530b -->
+<!-- sha256:b1cbd95b23a2 -->
 
 teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `withTeobiefyProfiles()` menambahkan profil dan middleware

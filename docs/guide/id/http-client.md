@@ -1,5 +1,5 @@
 <!-- source: http-client.md -->
-<!-- sha256:580055349c1f -->
+<!-- sha256:088209444c98 -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan

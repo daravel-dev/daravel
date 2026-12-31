@@ -493,19 +493,23 @@ teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `teobiefy.profile`:
 
 ```dart
-// bootstrap/app.dart, yang berjalan sebelum `.env` dibaca: key dengan id
-// datang dari environment prosesnya (`dart:io`).
+// bootstrap/app.dart, yang berjalan sebelum `.env` dibaca: fungsinya
+// dipanggil setelah itu.
 .withTeobiefyProfiles(
-  keys: {'v1': Platform.environment['TEOBIEFY_ENCRYPTION_KEY_V1'] ?? ''},
+  keysFromEnv: (env) => {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')},
   responseProfiles: {'api/v1/exams/*': 'encrypted'},
   requestProfiles: {'api/v1/exams/*': 'encrypted'},
 )
 ```
 
-Dengan `keys:`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID` menyebut key yang dipakai
+Variabel yang tidak ada menghentikan boot dengan menyebut namanya;
+`env.string(name, '')` melewatkan key itu. `keys:` menerima map berisi key yang
+sudah tersedia, dan keduanya boleh dipakai bersama. Dengan salah satunya,
+`TEOBIEFY_ENCRYPTION_ACTIVE_KID` menyebut key yang dipakai
 menulis body baru, di sini `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; key lainnya
 tetap membaca yang pernah ditulisnya. Tanpa variabel itu response terenkripsi
-menjadi 500, dan pemeriksaan konfigurasi memperingatkannya. `signingKeys:` dan
+menjadi 500, dan pemeriksaan konfigurasi memperingatkannya.
+`signingKeysFromEnv:`, `signingKeys:`, dan
 `TEOBIEFY_SIGNING_ACTIVE_KID` sama artinya untuk profil bertanda tangan. Satu
 key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
 tanpa `keys:`. Key ditulis sebagai base64 dari byte-nya, dengan atau tanpa

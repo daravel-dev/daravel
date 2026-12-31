@@ -228,7 +228,7 @@ menemukan sisanya.
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
 
 ## Queue dan penjadwalan
-<!-- sha256:ee97faed64da -->
+<!-- sha256:4283aef191a5 -->
 
 | Command | Fungsinya |
 | :-- | :-- |

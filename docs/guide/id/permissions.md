@@ -265,7 +265,7 @@ Spatie), permission dicocokkan per bagian:
 | `posts.*.own` | `posts.edit.own`, bukan `posts.edit.all` |
 
 ## Cache
-<!-- sha256:8155bf7ae2ee -->
+<!-- sha256:f5c49d289057 -->
 
 Role dan permission sebuah model disimpan di memori setelah pengecekan
 pertama, sehingga pengecekan cukup berupa lookup set, bukan tiga query.

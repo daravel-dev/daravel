@@ -75,7 +75,7 @@ jadi token yang diterbitkan Laravel bisa dipakai login di Daravel, begitu
 juga sebaliknya.
 
 ## 2. Tentukan satu pemilik skema
-<!-- sha256:b935f587598e -->
+<!-- sha256:41622c27bf08 -->
 
 Kedua framework mencatat migrasi di tabel `migrations` yang sama. Biarkan
 satu sisi memiliki skema selama keduanya berjalan:

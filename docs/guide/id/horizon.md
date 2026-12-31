@@ -92,7 +92,7 @@ setiap aplikasi; perintahnya berada di library tersendiri
 `default`.
 
 ## Supervisor
-<!-- sha256:928bbaf9bc56 -->
+<!-- sha256:d8b47bc216f1 -->
 
 Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 
@@ -256,7 +256,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 [anggaran koneksi](operations.md#koneksi-database).
 
 ### Berhenti
-<!-- sha256:870b5639ff76 -->
+<!-- sha256:c1b8b45d8f60 -->
 
 - **`dartisan horizon`** menghentikan supervisor-nya saat menerima
   `SIGINT`, `SIGTERM` (tidak dipantau di Windows), atau
@@ -534,7 +534,7 @@ yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
 halaman itu.
 
 ### JSON API
-<!-- sha256:60a2922a8046 -->
+<!-- sha256:e2136dbb0b18 -->
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
 `stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
@@ -555,7 +555,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah
-<!-- sha256:0ae0949a83eb -->
+<!-- sha256:1d9cded7e17a -->
 
 | Perintah | Fungsi |
 | :-- | :-- |

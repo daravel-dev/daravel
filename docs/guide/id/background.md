@@ -333,7 +333,7 @@ store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
 di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:8eedf94a86b9 -->
+<!-- sha256:34662951e9d3 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -904,7 +904,7 @@ melakukan hal yang sama seperti worker setiap menit untuk kondisi tugasnya
 (`when`).
 
 ## Penjadwalan
-<!-- sha256:9a93313b0ea8 -->
+<!-- sha256:868a9a7621d7 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 

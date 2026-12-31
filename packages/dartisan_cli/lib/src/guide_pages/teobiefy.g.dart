@@ -464,20 +464,23 @@ route. `withTeobiefyProfiles()` adds them and the `teobiefy.profile`
 middleware:
 
 ```dart
-// bootstrap/app.dart, which runs before `.env` is read: a key with an id
-// comes from the environment of the process (`dart:io`).
+// bootstrap/app.dart, which runs before `.env` is read: the function is
+// called once it is.
 .withTeobiefyProfiles(
-  keys: {'v1': Platform.environment['TEOBIEFY_ENCRYPTION_KEY_V1'] ?? ''},
+  keysFromEnv: (env) => {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')},
   responseProfiles: {'api/v1/exams/*': 'encrypted'},
   requestProfiles: {'api/v1/exams/*': 'encrypted'},
 )
 ```
 
-With `keys:`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID` names the one new bodies are
+A variable that is not set stops the boot, by its name; `env.string(name, '')`
+leaves the key out instead. `keys:` takes a map of keys that are at hand
+already, and both may be given. With either,
+`TEOBIEFY_ENCRYPTION_ACTIVE_KID` names the one new bodies are
 written with, here `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; the others still read
 what they wrote. Without it an encrypted response is a 500, and the config
-check warns. `signingKeys:` and `TEOBIEFY_SIGNING_ACTIVE_KID` are the same for
-the signed profiles. One key without an id is `TEOBIEFY_ENCRYPTION_KEY`
+check warns. `signingKeysFromEnv:`, `signingKeys:` and
+`TEOBIEFY_SIGNING_ACTIVE_KID` are the same for the signed profiles. One key without an id is `TEOBIEFY_ENCRYPTION_KEY`
 (`TEOBIEFY_SIGNING_KEY`), with no `keys:`. A key is base64 of its bytes, with
 or without `base64:` before it, or the text itself: 32 bytes for encryption,
 at least 32 for signing. Hex is not decoded. Text that is also valid base64

@@ -140,7 +140,7 @@ Map<String, List<String>> get allowedWithColumns => {
 ```
 
 ## Filter
-<!-- sha256:ab4dedb21cfa -->
+<!-- sha256:86a2fe8aafcb -->
 
 | Filter | SQL |
 | :-- | :-- |
@@ -221,7 +221,7 @@ melempar error, sedangkan `Filter.scope` tetap melewatinya. `sortScope` yang tid
 didefinisikan model selalu melempar error, pada sort pertama.
 
 ## Validasi, dokumentasi, dan audit
-<!-- sha256:bc6e5bd5d7e4 -->
+<!-- sha256:a3f3b62a33cf -->
 
 `PostQueryFilter().validationRules` memberi form request aturan untuk
 parameter listing dan setiap filter (`HasQueryFilterRules` dari

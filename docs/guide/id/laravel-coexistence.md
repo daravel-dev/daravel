@@ -68,7 +68,7 @@ tersebut dalam UTC, seperti Laravel menulis `created_at` yang diformat
 ISO-8601 UTC (`Carbon::toJSON()`).
 
 ## Apa yang dibagi, dan bagaimana
-<!-- sha256:68063d204d2c -->
+<!-- sha256:fcf60968fccb -->
 
 | Area | Kontrak |
 | :-- | :-- |
@@ -149,7 +149,7 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:c411d3e23810 -->
+<!-- sha256:343a2889f0b4 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain

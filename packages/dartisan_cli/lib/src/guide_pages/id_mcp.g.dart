@@ -403,7 +403,9 @@ Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
 `withMcp` lewat stdin dan stdout, untuk client desktop, termasuk di bundle
 AOT. stdout hanya berisi pesan protokol; log dan `print` dikirim ke
-stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
+stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut;
+command berakhir dengan error saat tidak ada user dengan id itu, dan pesan
+dijawab dengan error setelah user itu dihapus.
 
 ```json
 {

@@ -402,7 +402,7 @@ diterbitkan, juga bila session-nya terus berjalan, dan dari pesan yang tidak
 dibaca siapa pun, 1000 terakhir yang disimpan.
 
 ### stdio
-<!-- sha256:6b3307661aa7 -->
+<!-- sha256:75ac94922812 -->
 
 Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
 `bootstrap/commands.dart`,

@@ -89,7 +89,7 @@ final class PostResource extends JsonResource<Post> {
   [menyatakannya](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### JSON:API
-<!-- sha256:1f1a68472432 -->
+<!-- sha256:e1284086912e -->
 
 `JsonApiResource` menulis bentuk JSON:API v1.1 yang sama dengan Laravel 13, dengan
 content type `application/vnd.api+json`.
@@ -868,7 +868,7 @@ untuk request sebagai `application/pdf`, yang ditampilkan browser
 hash-nya dicatat.
 
 ## File statis
-<!-- sha256:3f200b22f9f9 -->
+<!-- sha256:e7390752805f -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:

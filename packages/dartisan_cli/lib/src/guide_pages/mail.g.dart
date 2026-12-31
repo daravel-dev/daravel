@@ -34,6 +34,8 @@ MAIL_FROM_NAME="${APP_NAME}"
   smtps, and `tls` requires STARTTLS. `MAIL_EHLO_DOMAIN` sets the EHLO
   name (the host of `APP_URL` by default) and `MAIL_TIMEOUT` the timeout
   of each SMTP step (30s).
+- `MAIL_SCHEME` knows `smtp` and `smtps`. Another value, such as `tls`, counts
+  as `smtp`, and a warning at boot says so.
 
 SMTP is built in (pure Dart): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`, one
 connection per message. As in Laravel, it signs in only when the server
@@ -305,6 +307,9 @@ final class OrderShipped extends Mailable with ShouldQueue {
 }
 await Mail.to(user).send(OrderShipped(order)); // queued; returns null
 ```
+
+`queue` and `later` go by the class's `queue`, `connection` and `delay` as
+well, unless the call names its own: `queue(mail, queue: 'high')`.
 
 Notifications use the same mixin:
 `final class InvoicePaid extends Notification with ShouldQueue`.
