@@ -158,7 +158,14 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   Object? value(int row, int column) {
     final at = 2 * (row * columns.names.length + column);
     final start = cells[at];
-    return start < 0 ? null : _value(_kinds[column], start, cells[at + 1]);
+    if (start < 0) {
+      return null;
+    }
+    final kind = _kinds[column];
+    // A key of PostgreSQL's, which a load asks each row for.
+    return kind == CellKind.int64Be
+        ? _int64Be(_data, start)
+        : _value(kind, start, cells[at + 1]);
   }
 
   /// The values of a row, in the order of the columns: a new list.
@@ -214,7 +221,7 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     final int number;
     switch (_kinds[column]) {
       case CellKind.int64Be:
-        number = _data.getInt64(start);
+        number = _int64Be(_data, start);
       case CellKind.int64Le:
         number = _data.getInt64(start, Endian.little);
       case CellKind.int32Be:
@@ -229,9 +236,9 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
             ? -1
             : _putDay(days, out, at);
       case CellKind.pgTimestamp:
-        return _putPgTimestamp(_data.getInt64(start), false, out, at);
+        return _putPgTimestamp(_int64Be(_data, start), false, out, at);
       case CellKind.pgTimestampTz:
-        return _putPgTimestamp(_data.getInt64(start), true, out, at);
+        return _putPgTimestamp(_int64Be(_data, start), true, out, at);
       case final kind && >= CellKind.mysqlDate:
         return _putMysqlDate(
           kind,
@@ -293,6 +300,19 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   }
 }
 
+/// `data.getInt64(at)`, whose bytes the SDK turns around in two halves.
+@pragma('vm:prefer-inline')
+int _int64Be(ByteData data, int at) {
+  var value = data.getInt64(at, Endian.little);
+  value =
+      ((value & 0x00FF00FF00FF00FF) << 8) |
+      ((value >>> 8) & 0x00FF00FF00FF00FF);
+  value =
+      ((value & 0x0000FFFF0000FFFF) << 16) |
+      ((value >>> 16) & 0x0000FFFF0000FFFF);
+  return (value << 32) | (value >>> 32);
+}
+
 /// The value of the cell `bytes[start..end)` of the [CellKind] [kind], which
 /// is not [CellKind.boxed]. [data] is a view of [bytes] from its start.
 Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
@@ -300,7 +320,7 @@ Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
     case CellKind.text:
       return _utf8.convert(bytes, start, end);
     case CellKind.int64Be:
-      return data.getInt64(start);
+      return _int64Be(data, start);
     case CellKind.int64Le:
       return data.getInt64(start, Endian.little);
     case CellKind.int32Be:
@@ -379,7 +399,7 @@ Object _digits(Uint8List bytes, int start, int end) {
 
 Object _pgDate(int kind, ByteData data, int start) {
   final isDate = kind == CellKind.pgDate;
-  final value = isDate ? data.getInt32(start) : data.getInt64(start);
+  final value = isDate ? data.getInt32(start) : _int64Be(data, start);
   final int end;
   if (isDate) {
     end = value < _firstDay || value > _lastDay
