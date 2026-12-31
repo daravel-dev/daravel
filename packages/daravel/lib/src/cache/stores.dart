@@ -46,7 +46,7 @@ final class _Entry {
 /// more time comes to its head together, and one put then has them all to
 /// pass or evicts an entry that is still good.
 final class _Dues {
-  final List<_Entry> _heap = [];
+  List<_Entry> _heap = [];
 
   bool get isNotEmpty => _heap.isNotEmpty;
   _Entry get first => _heap.first;
@@ -73,6 +73,43 @@ final class _Dues {
     }
   }
 
+  /// Whether more than [count] have expired by [now]. It looks at those and
+  /// what lies right below them, and moves none.
+  bool haveExpired(int now, {required int count}) {
+    final open = [0];
+    var found = 0;
+    while (open.isNotEmpty) {
+      final place = open.removeLast();
+      if (place >= _heap.length || _heap[place].expiresAt! > now) {
+        continue;
+      }
+      if (++found > count) {
+        return true;
+      }
+      open
+        ..add(2 * place + 1)
+        ..add(2 * place + 2);
+    }
+    return false;
+  }
+
+  /// Takes out all that have expired by [now], in one walk.
+  void removeExpired(int now) {
+    final kept = <_Entry>[];
+    for (final entry in _heap) {
+      if (entry.expiresAt! > now) {
+        entry.place = kept.length;
+        kept.add(entry);
+      } else {
+        entry.place = -1;
+      }
+    }
+    _heap = kept;
+    for (var i = kept.length ~/ 2 - 1; i >= 0; i--) {
+      _sink(kept[i]);
+    }
+  }
+
   /// Puts [entry] up or down from its place to where its time belongs.
   void _settle(_Entry entry) {
     final at = entry.expiresAt!;
@@ -87,6 +124,14 @@ final class _Dues {
       above.place = place;
       place = next;
     }
+    _heap[place] = entry;
+    entry.place = place;
+    _sink(entry);
+  }
+
+  void _sink(_Entry entry) {
+    final at = entry.expiresAt!;
+    var place = entry.place;
     while (true) {
       var below = 2 * place + 1;
       if (below >= _heap.length) {
@@ -293,16 +338,21 @@ final class MemoryStore
   int _removeExpiredEntries() {
     final now = _now;
     final before = _entries.length;
-    if (_dues case final dues?) {
-      while (dues.isNotEmpty && dues.first.expiresAt! <= now) {
-        _removeFirst(dues);
+    final dues = _dues;
+    if (dues != null) {
+      // One by one, many take longer than a walk over all.
+      if (!dues.haveExpired(now, count: before >> 3)) {
+        while (dues.isNotEmpty && dues.first.expiresAt! <= now) {
+          _removeFirst(dues);
+        }
+        return before - _entries.length;
       }
-    } else {
-      _entries.removeWhere((_, entry) {
-        final exp = entry.expiresAt;
-        return exp != null && exp <= now;
-      });
+      dues.removeExpired(now);
     }
+    _entries.removeWhere((_, entry) {
+      final exp = entry.expiresAt;
+      return exp != null && exp <= now;
+    });
     return before - _entries.length;
   }
 
