@@ -227,19 +227,21 @@ final class _JsonPlan {
   /// The relation [name] as a member.
   _JsonRelation relation(String name) {
     final last = _lastRelation;
-    if (last != null && identical(last.relation, name)) {
-      return last;
-    }
-    return _lastRelation = _kept<_JsonRelation>(
-      _relations,
-      name,
-      () => _JsonRelation(
-        name,
-        snake ? Model._snake(name) : name,
-        shown: shows(name),
-      ),
-    );
+    return last != null && identical(last.relation, name)
+        ? last
+        : _lastRelation = _relationOf(name);
   }
+
+  // Apart: the closure takes an object also where it is not reached.
+  _JsonRelation _relationOf(String name) => _kept<_JsonRelation>(
+    _relations,
+    name,
+    () => _JsonRelation(
+      name,
+      snake ? Model._snake(name) : name,
+      shown: shows(name),
+    ),
+  );
 
   _JsonRelation? _lastRelation;
   final Map<String, _JsonRelation> _relations = {};
