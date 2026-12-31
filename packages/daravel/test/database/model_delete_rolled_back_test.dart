@@ -64,6 +64,64 @@ void main() {
     return db.closeAll();
   });
 
+  test(
+    'what the observer of an increment saved before that failed is undone '
+    'by the next save, beside a column that the model does not hold',
+    () async {
+      final model = await _Invoice.definition.query(db: db).create({
+        'title': 'One',
+        'changed_by': 0,
+      });
+      _Invoice.act = (event, model) async {
+        if (event == ModelEvent.updating) {
+          _Invoice.act = null;
+          await model.update({'title': 'Two', 'deleted_at': null});
+          throw StateError('refused');
+        }
+      };
+      await expectLater(model.increment('changed_by'), throwsStateError);
+      expect((await row())['title'], 'Two');
+      expect(model.getAttr<String>('title'), 'One');
+      expect(model.attributes, isNot(contains('deleted_at')));
+
+      await model.save();
+      expect((await row())['title'], 'One');
+    },
+  );
+
+  test('a save that ends after an increment has failed keeps what the row '
+      'holds and the model does not', () async {
+    await invoice();
+    var overlapped = 0;
+    for (var turns = 0; turns < 12; turns++) {
+      final model = await _Invoice.definition.query(db: db).select([
+        'id',
+        'changed_by',
+      ]).firstOrFail();
+      late Future<bool> saving;
+      _Invoice.act = (event, model) async {
+        _Invoice.act = null;
+        model.setAttr('title', 'after $turns');
+        saving = model.saveQuietly();
+        for (var turn = 0; turn < turns; turn++) {
+          await null;
+        }
+        throw StateError('refused');
+      };
+      await expectLater(model.increment('changed_by'), throwsStateError);
+      await saving;
+      final title = model.original['title'];
+      if (title != null && !model.attributes.containsKey('title')) {
+        overlapped++;
+        expect((await row())['title'], title);
+      }
+      model.setAttr('changed_by', 10 * (turns + 1));
+      await model.save();
+      expect(model.original['title'], title, reason: 'after $turns turns');
+    }
+    expect(overlapped, isPositive, reason: 'failed while the statement ran');
+  });
+
   final writes = <String, Future<Object?> Function(_Invoice model)>{
     'saved quietly': (model) {
       model.setAttr('changed_by', 7);
