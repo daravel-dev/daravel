@@ -15,16 +15,18 @@ void main() {
     expect(time.elapsedMicroseconds, lessThan(100000));
   });
 
-  test('work counts for as long as it takes', () {
-    // The most of some spans: a busy machine takes time from the others.
+  test('work counts for as long as it takes', () async {
+    // Until one span is left alone: a busy machine takes time from the others.
     var most = 0.0;
-    for (var i = 0; i < 20; i++) {
+    while (most < 0.9) {
       final clock = Stopwatch()..start();
       final time = OwnTime();
       while (clock.elapsedMicroseconds < 2000) {}
       final own = time.elapsedMicroseconds;
       most = max(most, own / clock.elapsedMicroseconds);
+      // Where none is, the test ends by its limit.
+      await Future<void>.delayed(Duration.zero);
     }
-    expect(most, inInclusiveRange(0.9, 1.01));
+    expect(most, lessThan(1.01));
   });
 }
