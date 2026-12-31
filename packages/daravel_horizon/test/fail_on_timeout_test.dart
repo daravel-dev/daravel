@@ -95,8 +95,12 @@ final class Blocks extends Job {
       return Future<void>.delayed(const Duration(milliseconds: 1500));
     }
     if (label == 'late') {
+      // Blocked past its timeout until the master has decided about it.
       final watch = Stopwatch()..start();
-      while (watch.elapsed < const Duration(milliseconds: 1500)) {}
+      while (!logged().contains('decided') &&
+          watch.elapsed < const Duration(seconds: 20)) {
+        sleep(const Duration(milliseconds: 10));
+      }
       return;
     }
     if (label == 'every' || ctx.attempt == 1) {
@@ -182,16 +186,18 @@ final class _HoldsLate implements ExtendingQueueDriver, ReclaimableQueueDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// The database queue of a job that its worker releases just before the
-/// master asks to hold it.
-final class _ReleasedBefore
+/// The database queue [inner] where [first] happens just before the master's
+/// question to hold a job reaches it. The master asks once it has decided to
+/// kill the job's worker, and before it does.
+final class _Before
     implements
         ExtendingQueueDriver,
         AttemptReclaimableQueueDriver,
         ReservationQueueDriver {
-  _ReleasedBefore(this.inner);
+  _Before(this.inner, this.first);
 
   final DatabaseQueue inner;
+  final FutureOr<void> Function(QueuedJob job) first;
 
   @override
   String get name => inner.name;
@@ -207,7 +213,7 @@ final class _ReleasedBefore
 
   @override
   Future<DateTime?> extend(QueuedJob job) async {
-    await inner.release(job, const Duration(minutes: 1));
+    await first(job);
     return inner.extend(job);
   }
 
@@ -596,25 +602,29 @@ void main() {
         queue: 'a',
       );
     });
-    final m = master(timeout: null, killGrace: Duration.zero);
+    // The first job is past its time and still runs, with every report read:
+    // the kill is decided. It ends, and the next one begins, before the kill
+    // takes effect.
+    final m = master(
+      timeout: null,
+      killGrace: Duration.zero,
+      as: (queue) => _Before(queue as DatabaseQueue, (_) {
+        log('decided');
+        holdUntil('start:healthy:1');
+      }),
+    );
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
     final late = jsonDecode(
       '${(await app.run(() => DB.table('jobs').orderBy('id').first()))!['payload']}',
     ) as Map<String, Object?>;
-    // The first job is past its time and still runs, with every report read:
-    // the kill is decided. It ends, and the next one begins, before the kill
-    // takes effect.
-    var past = 0;
-    stall = () {
-      final at = m.workers('s').firstOrNull?.last?.jobReservedAtMs;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (at != null && now - at > 1000 && ++past == 2) {
-        holdUntil('start:healthy:1');
-      }
-    };
     await m.start();
     await until(() async => await jobRows() == 0, 'both jobs done');
-    expect(logged(), ['start:late:1', 'start:healthy:1', 'start:healthy:2']);
+    expect(logged(), [
+      'start:late:1',
+      'decided',
+      'start:healthy:1',
+      'start:healthy:2',
+    ]);
     expect(timedOut(), isEmpty, reason: 'the one past its time had ended');
     final marks = app.container.make<QueueManager>().signalStore!.store;
     await until(
@@ -757,7 +767,10 @@ void main() {
     beforeDeciding = () async => decided++;
     final signals = _Written();
     final m = master(
-      as: (queue) => _ReleasedBefore(queue as DatabaseQueue),
+      as: (queue) => _Before(
+        queue as DatabaseQueue,
+        (job) => queue.release(job, const Duration(minutes: 1)),
+      ),
       signals: signals,
     );
     addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
