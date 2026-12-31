@@ -161,9 +161,13 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.macro('name')` | Tipe yang didaftarkan dengan `FilterMacroRegistry.register` |
 
 Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
-`.required()`; dua yang pertama tidak berpengaruh pada `range` dan
-`dateRange`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
-keyword Dart.
+`.required()`. `range` dengan alias `v` membaca `v_min` dan `v_max`, dan
+parameter dengan nama yang dideklarasikan tetap dibaca; `dateRange` menamai
+parameternya sendiri, jadi alias tidak berpengaruh di sana. Default keduanya
+adalah list berisi dua batas, untuk request tanpa satu pun batas, dan `null`
+membiarkan satu batas terbuka: `Filter.range().withDefault([100, null])`.
+Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari keyword Dart.
+
 
 Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
 terakhir, seperti `BETWEEN`: kirim batas akhir beserta jamnya agar hari itu

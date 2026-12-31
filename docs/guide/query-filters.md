@@ -152,9 +152,14 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.scopeValue('name')` | A model scope, given the filter's value after `alias` and `withDefault` (Daravel-only) |
 | `Filter.macro('name')` | A type registered with `FilterMacroRegistry.register` |
 
-Each takes `.alias('q')`, `.withDefault(value)` and `.required()`; the first
-two do nothing on `range` and `dateRange`. The names with an underscore
+Each takes `.alias('q')`, `.withDefault(value)` and `.required()`. A `range`
+with the alias `v` reads `v_min` and `v_max`, and the parameters of its
+declared name still; `dateRange` names its parameters itself, so an alias
+does nothing there. The default of both is a list of the two ends, for a
+request without either, and `null` leaves an end open:
+`Filter.range().withDefault([100, null])`. The names with an underscore
 (`enum_`, `in_`, `null_`) avoid Dart keywords.
+
 
 With both ends, `Filter.dateRange()` compares with the start of the last day,
 as `BETWEEN` does: send the end with its time to take in the day up to its

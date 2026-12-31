@@ -235,6 +235,19 @@ final class CursorPostFilter extends QueryFilter<Post> {
     ..orderBy('posts.id');
 }
 
+/// Ranges with an alias and a default of their own.
+final class RangePostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => {
+    'views': Filter.range().alias('v').withDefault([100, null]),
+    'created': Filter.dateRange(
+      'created_at',
+      'start_date',
+      'end_date',
+    ).withDefault(['2026-12-01', '2026-12-31']),
+  };
+}
+
 /// A multi-column search over no column: its group is empty.
 final class CreatedPostFilter extends QueryFilter<Post> {
   @override
@@ -498,6 +511,31 @@ void teorionTests({String? databaseUrl}) {
     });
     expect(await found('$start&end_date=2026-12-31%2023:59:59'), 1);
     expect(await found('from=2026-12-01&before=2027-01-01'), 2);
+  });
+
+  test('range and dateRange take their alias and their default', () async {
+    await app.run(() async {
+      await DB.table('posts').update({'created_at': '2026-12-15 12:00:00'});
+      await DB.table('posts').where('id', 1).update({
+        'created_at': '2026-11-15 12:00:00',
+      });
+    });
+    Future<List<int>> ids(String query) async => [
+      for (final post
+          in (await list(query, RangePostFilter())) as ModelCollection<Post>)
+        post.getAttr<int>('id'),
+    ]..sort();
+    const always = 'start_date=2026-01-01&end_date=2027-01-01';
+    // The posts 1 to 3 have 150, 20 and 300 views. The alias, and the
+    // declared name beside it.
+    expect(await ids('$always&v_max=50'), [2]);
+    expect(await ids('$always&views_max=50'), [2]);
+    // The default stands in when neither end is sent, open at its null.
+    expect(await ids(always), [1, 3]);
+
+    // The default of the dates leaves out the first post.
+    expect(await ids('v_min=0'), [2, 3]);
+    expect(await ids('v_min=0&$always'), [1, 2, 3]);
   });
 
   test('multiLike over no column adds no condition', () async {
