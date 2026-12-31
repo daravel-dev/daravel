@@ -363,6 +363,23 @@ void main() {
     expect(answers, hasLength(400));
     expect({for (final answer in answers) answer.status}, {200, 503});
   });
+
+  test('nor any of those who come only once it has begun', () async {
+    await serve(
+      drainGrace: const Duration(seconds: 1),
+      shutdownTimeout: const Duration(seconds: 3),
+    );
+    // Eight seconds of work, on connections that wait for nothing yet.
+    final answering = _burst(engine.port!, 400, '/work/20');
+    while (engine.openConnections < 400) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final stopped = engine.stop();
+    final answers = await answering;
+    await stopped;
+    expect(answers, hasLength(400));
+    expect({for (final answer in answers) answer.status}, {200, 503});
+  });
 }
 
 const String _handshake =

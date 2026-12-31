@@ -1214,20 +1214,20 @@ final class ServerEngine {
   /// Runs from the moment a stop begins, for [ServeOptions.shutdownTimeout].
   final Stopwatch _sinceStop = Stopwatch();
 
-  /// In the stop of a [ServerTransport], from the moment on at which it accepts
-  /// nobody else: when those that have been read, and have yet to begin, are
-  /// refused, on the clock [_sinceStop]. At once when one of them had to be,
-  /// for what it has waited ([_countShed]).
+  /// In a stop, once nobody else is accepted: when those that have been read, and
+  /// have yet to begin, are refused, on the clock [_sinceStop]. At once with a
+  /// [ServerTransport] when one of them had to be, for what it has waited
+  /// ([_countShed]). `dart:io` has [GracefulServerSocket.isLate] for that, and
+  /// this for those of a stop in which nobody waited when the last call ended:
+  /// they have come on connections that were there.
   Duration? _lateAt;
 
   /// Whether a stop has more to answer than it has time for: they are refused
   /// ([GracefulServerSocket.isLate], [_lateAt]).
   bool get _isLate {
-    if (_socket case final socket?) {
-      return socket.isLate;
-    }
     final lateAt = _lateAt;
-    return lateAt != null && _sinceStop.elapsed >= lateAt;
+    return (_socket?.isLate ?? false) ||
+        lateAt != null && _sinceStop.elapsed >= lateAt;
   }
 
   /// Whether the time of the stop is over. Asked wherever a request is let in,
@@ -2409,7 +2409,7 @@ final class ServerEngine {
     }
     if (!isAtDoor && (most == null || _inFlight < most)) {
       _socket?.refuseRest();
-      if (_lateAt != null) {
+      if (_listener != null && _lateAt != null) {
         _lateAt = Duration.zero;
       }
     }
@@ -3121,6 +3121,8 @@ final class ServerEngine {
             timer.cancel();
             isAllRead = await _untilAllAreRead(drainWatch);
           }
+          final elapsed = drainWatch.elapsed;
+          _lateAt = elapsed + (options.shutdownTimeout - elapsed) ~/ 2;
           _connections.mayBeUnread = !isAllRead;
           await _within(
             Future.any([socket.finish(), _force.future]),
