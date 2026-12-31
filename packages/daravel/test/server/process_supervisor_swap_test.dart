@@ -698,6 +698,24 @@ void main() {
         expect(warned, isNot(contains(true)));
       });
 
+      test('not, with a warning, when that fails in a way nobody '
+          'expects', () async {
+        final log = <String>[];
+        manager = supervisor(
+          logger: Logger(minimumLevel: .warning, handlers: [_Warnings(log)]),
+        );
+        var asked = 0;
+        manager
+          ..servers = (() async => [first(stops: true, ports: [])])
+          ..takeReport = ({required warn}) async =>
+              asked++ == 0 ? null : throw StateError('no lock');
+        addTearDown(manager.stop);
+        await manager.start();
+        await pumpUntil(() => log.isNotEmpty);
+        expect(log, [allOf(contains('serve:swap'), contains('no lock'))]);
+        expect(children.map((child) => child.exited), [false, false]);
+      });
+
       test('no more when it is stopped meanwhile', () async {
         // An error, when it is stopped before its children listen.
         final ended = manager.run().then((_) {}, onError: (Object _) {});
@@ -2180,4 +2198,16 @@ final class _Proxied extends HttpOverrides {
   @override
   String findProxyFromEnvironment(Uri url, Map<String, String>? environment) =>
       proxy;
+}
+
+final class _Warnings implements LogHandler {
+  _Warnings(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void handle(LogRecord record) => lines.add(record.message);
+
+  @override
+  Future<void> close() async {}
 }

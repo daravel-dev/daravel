@@ -573,25 +573,32 @@ final class ProcessSupervisor {
     Future<SwapReport?> Function({required bool warn}) take,
   ) async {
     var stops = true;
-    while (!_stopping) {
-      if (await take(warn: !stops) case final taken?) {
-        report = taken;
-        if (_stopping) {
-          taken.stopping();
-        } else if (_started) {
-          _tellServing();
-          if (_swapping) {
-            taken.swapping();
+    try {
+      while (!_stopping) {
+        if (await take(warn: !stops) case final taken?) {
+          report = taken;
+          if (_stopping) {
+            taken.stopping();
+          } else if (_started) {
+            _tellServing();
+            if (_swapping) {
+              taken.swapping();
+            }
           }
+          return;
         }
-        return;
+        if (!stops) {
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        stops = (await _serversHere()).any(
+          (server) => server.appPort == options.port && server.stops,
+        );
       }
-      if (!stops) {
-        return;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      stops = (await _serversHere()).any(
-        (server) => server.appPort == options.port && server.stops,
+    } on Object catch (error) {
+      // It serves without it.
+      logger.warning(
+        '`serve:swap` cannot learn how a swap of this server ends: $error',
       );
     }
   }
