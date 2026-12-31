@@ -99,13 +99,13 @@ void main() {
     environment: environment,
   );
 
-  Future<Object?> served(int port) async {
+  Future<Object?> served(int port, [String what = 'version']) async {
     final client = HttpClient();
     try {
       final request = await client.get('127.0.0.1', port, '/version');
       final response = await request.close();
       final body = await utf8.decodeStream(response);
-      return (jsonDecode(body) as Map<String, Object?>)['version'];
+      return (jsonDecode(body) as Map<String, Object?>)[what];
     } finally {
       client.close(force: true);
     }
@@ -196,6 +196,59 @@ void main() {
       testOn: '!windows', // It has no SIGHUP.
       timeout: const Timeout(Duration(minutes: 3)),
     );
+
+    test('ends as well while the process of the first is started '
+        'again', () async {
+      final first = await serve(settings);
+      // It is started again after a pause, in which nobody has the port.
+      Process.killPid(await served(port, 'pid') as int, ProcessSignal.sigkill);
+      await expectLater(() async {
+        while (true) {
+          await served(port);
+        }
+      }(), throwsA(isA<IOException>()));
+      final second = await Process.run(
+        Platform.resolvedExecutable,
+        [program],
+        environment: {...environment, ...settings},
+      ).timeout(const Duration(minutes: 1), onTimeout: () => fail('it serves'));
+      expect(second.exitCode, isNot(0));
+      expect(
+        '${second.stdout}${second.stderr}',
+        contains('serves on port $port'),
+      );
+      expect(first.kill(ProcessSignal.sigkill), isTrue);
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('serves beside one with another APP_PORT, unless that has its '
+        'port', () async {
+      var other = port;
+      while ((other - port).abs() < 8) {
+        other = await freePorts();
+      }
+      const two = {
+        'APP_PROCESSES': '2',
+        'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
+      };
+      await serve(two);
+      output.clear();
+      await serve({...settings, 'APP_PORT': '$other'});
+      expect(await served(port), '1');
+      expect(await served(other), '1');
+      final third = await Process.run(
+        Platform.resolvedExecutable,
+        [program],
+        environment: {...environment, ...settings, 'APP_PORT': '${port + 1}'},
+      );
+      expect(third.exitCode, isNot(0));
+      expect(
+        '${third.stdout}${third.stderr}',
+        allOf(
+          contains('APP_PORT=$port,'),
+          contains('ports $port-${port + 1}.'),
+        ),
+      );
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test(
       'takes it over from one that stops',

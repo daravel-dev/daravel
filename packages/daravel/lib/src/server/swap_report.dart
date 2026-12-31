@@ -323,17 +323,37 @@ Future<_Reported?> _reportedHere(String basePath, int port) async {
 Future<List<int>> servingPorts(String basePath, int port) async =>
     (await _reportedHere(basePath, port))?.ports ?? const [];
 
-/// The pid of the server with `APP_PORT` [port] of the application at
-/// [basePath] when it serves on port [at] and goes on to: it lets go of that
-/// port only once somebody stops it. Null when it stops already, or when
-/// nothing tells of one.
-Future<int?> keeperOf(String basePath, int port, {required int at}) async =>
-    switch (await _reportedHere(basePath, port)) {
-      final server?
-          when server.state != 'stopping' && server.ports.contains(at) =>
-        server.pid,
-      _ => null,
-    };
+/// A server of an application, as it tells of itself: its `APP_PORT`, the pid
+/// of its launcher, whether that is stopping, and the ports it serves on, also
+/// while a process of its is started again. None before it serves.
+typedef RunningServer = ({int appPort, int pid, bool stops, List<int> ports});
+
+/// The servers with a launcher of the application at [basePath] that run here.
+/// One that was killed is none, though its report is still there.
+Future<List<RunningServer>> runningServers(String basePath) async {
+  final running = <RunningServer>[];
+  final directory = Directory(p.join(basePath, 'storage', 'framework'));
+  final List<FileSystemEntity> files;
+  try {
+    files = directory.listSync();
+  } on FileSystemException {
+    return running; // Not there, or not to be read by this user.
+  }
+  for (final file in files) {
+    if (_reportName.firstMatch(p.basename(file.path)) case final name?) {
+      final port = int.parse(name[1]!);
+      if (await _reportedHere(basePath, port) case final server?) {
+        running.add((
+          appPort: port,
+          pid: server.pid,
+          stops: server.state == 'stopping',
+          ports: server.ports,
+        ));
+      }
+    }
+  }
+  return running;
+}
 
 final RegExp _reportName = RegExp(r'^server-(\d+)\.json$');
 

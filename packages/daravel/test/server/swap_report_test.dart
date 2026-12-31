@@ -581,24 +581,35 @@ void main() {
     expect(log, everyElement(contains('serve:swap')));
   });
 
-  test('the keeper of a port is the server that serves on it and goes '
-      'on', () async {
-    Future<int?> keeper({int port = 8000, int at = 8000}) =>
-        keeperOf(base.path, port, at: at);
-    expect(await keeper(), isNull);
+  test('the servers that run here tell of themselves, each for its '
+      'APP_PORT', () async {
+    Future<List<(int, bool, String)>> running() async => [
+      for (final one in await runningServers(base.path))
+        (one.appPort, one.stops, one.ports.join(' ')),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    expect(await runningServers(p.join(base.path, 'none')), isEmpty);
+    expect(await running(), isEmpty);
     final report = await launcher();
-    expect(await keeper(), isNull, reason: 'it names no port');
-    report.serving(hangupSwaps: true, ports: [8000, 8001]);
-    expect(await keeper(), pid);
-    expect(await keeper(at: 8001), pid);
-    expect(await keeper(at: 8002), isNull, reason: 'the port of another');
-    expect(await keeper(port: 9000), isNull);
+    expect(await running(), [(8000, false, '')]);
+    report.serving(hangupSwaps: true, ports: [8004, 8005]);
+    expect((await runningServers(base.path)).single.pid, pid);
+    final other = await launcher(port: 9000);
+    expect(await running(), [(8000, false, '8004 8005'), (9000, false, '')]);
     report.swapping();
-    expect(await keeper(), pid);
+    expect((await running()).first, (8000, false, '8004 8005'));
     report.stopping();
-    expect(await keeper(), isNull, reason: 'it lets go of it');
+    expect((await running()).first, (8000, true, '8004 8005'));
+
+    // One that was killed leaves its report behind.
+    final file = File(
+      p.join(base.path, 'storage', 'framework', 'server-8000.json'),
+    );
+    final left = file.readAsStringSync();
     await report.close();
-    expect(await keeper(), isNull);
+    file.writeAsStringSync(left);
+    expect(await running(), [(9000, false, '')]);
+    await other.close();
+    expect(await running(), isEmpty);
   });
 }
 

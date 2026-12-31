@@ -458,6 +458,14 @@ void main() {
     expect(children.map((c) => c.signals), everyElement([_stopSignal]));
   });
 
+  Matcher failure(List<String> parts) => throwsA(
+    isA<StateError>().having(
+      (error) => error.message,
+      'message',
+      allOf([for (final part in parts) contains(part)]),
+    ),
+  );
+
   group('another program on a port of the first start', () {
     test('is not taken for the child: the start fails and says so', () async {
       await foreign(port + 1);
@@ -488,28 +496,122 @@ void main() {
       expect(children, hasLength(2));
     });
 
-    test('that is this application itself is not waited for, also where it '
-        'serves after a swap', () async {
-      for (final at in [port + 1, port + 2]) {
-        final other = await foreign(at);
-        final manager = supervisor(readyTimeout: const Duration(seconds: 5))
-          ..keeper = ((asked) async => asked == at ? 4242 : null);
-        addTearDown(manager.stop);
-        final watch = Stopwatch()..start();
-        await expectLater(
-          manager.start(),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains('pid 4242 '), contains('port $at.')),
-            ),
-          ),
+    test('that is a server of this application with other ports is '
+        'named', () async {
+      await foreign(port + 1);
+      final other = (
+        appPort: port + 1,
+        pid: 4242,
+        stops: false,
+        ports: [port + 1, port + 2],
+      );
+      final manager = supervisor(readyTimeout: const Duration(seconds: 5))
+        ..servers = () async => [other];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure([
+          'pid 4242 ',
+          'port ${port + 1} is',
+          'APP_PORT=${port + 1}',
+          'ports ${port + 1}-${port + 2}',
+        ]),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('is not looked for in the reports of servers with other '
+        'ports', () async {
+      final other = (
+        appPort: port + 1000,
+        pid: 4242,
+        stops: false,
+        ports: [port + 1000],
+      );
+      final manager = supervisor()..servers = () async => [other];
+      addTearDown(manager.stop);
+      await manager.start();
+      expect(children, hasLength(2));
+    });
+  });
+
+  group('beside the server that has the report', () {
+    var looks = 0;
+
+    setUp(() => looks = 0);
+
+    /// A supervisor that finds [running] at every look.
+    ProcessSupervisor second(
+      List<RunningServer> Function() running, {
+      Duration readyTimeout = const Duration(seconds: 5),
+    }) {
+      final manager = supervisor(readyTimeout: readyTimeout)
+        ..servers = () async {
+          looks++;
+          return running();
+        };
+      addTearDown(manager.stop);
+      return manager;
+    }
+
+    RunningServer first({bool stops = false, List<int>? ports, int pid = 42}) =>
+        (
+          appPort: port,
+          pid: pid,
+          stops: stops,
+          ports: ports ?? [for (var i = 4; i < 8; i++) port + i],
         );
-        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
-        expect(children, isEmpty);
-        await other.close(force: true);
-      }
+
+    test('it does not start, though nobody listens on a port of its '
+        'own', () async {
+      // It ran four processes and has swapped, or one is started again.
+      await expectLater(
+        second(() => [first()]).start(),
+        failure(['pid 42 ', 'ports ${port + 4}-${port + 7}.', 'serve:swap']),
+      );
+      expect(looks, 1);
+      expect(children, isEmpty);
+    });
+
+    test('it does not start while that one starts either', () async {
+      await expectLater(
+        second(() => [first(ports: [])]).start(),
+        failure(['pid 42 is starting']),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('it waits for that one to stop, on whatever port', () async {
+      final other = await foreign(port + 3);
+      final starting = second(
+        () => [
+          first(stops: true, ports: [port + 3]),
+        ],
+      ).start();
+      await pumpUntil(() => looks > 2);
+      expect(children, isEmpty);
+      await other.close(force: true);
+      await starting;
+      expect(children, hasLength(2));
+    });
+
+    test('it fails when that one does not stop in time', () async {
+      await foreign(port + 3);
+      await expectLater(
+        second(
+          () => [
+            first(stops: true, ports: [port + 3]),
+          ],
+          readyTimeout: const Duration(seconds: 1),
+        ).start(),
+        failure(['pid 42, which is stopping', 'port ${port + 3}']),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('it starts where that one is in another container', () async {
+      await second(() => [first(pid: pid)]).start();
+      expect(children, hasLength(2));
     });
   });
 

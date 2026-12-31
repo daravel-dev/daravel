@@ -196,10 +196,9 @@ final class ProcessSupervisor {
   @internal
   SwapReport? report;
 
-  /// The pid of another server of this application that serves on a port and
-  /// does not stop ([keeperOf]); null when nothing tells.
+  /// The servers of this application that run here ([runningServers]).
   @internal
-  Future<int?> Function(int port)? keeper;
+  Future<List<RunningServer>> Function()? servers;
 
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
@@ -481,49 +480,104 @@ final class ProcessSupervisor {
   /// Waits until nobody listens on the ports of the first generation: what
   /// accepts there before a child runs is another program, which [_waitReady]
   /// would take for the child. One that is stopping may still let go of them;
-  /// a [StateError] when it does not within [_portsAllowance], and at once
-  /// when it is a server that goes on ([keeper]).
+  /// a [StateError] when it does not within [_portsAllowance].
+  ///
+  /// The server that has the [report] of this one is asked itself, whatever
+  /// its ports are: they are others since a swap, or with another number of
+  /// processes, and nobody listens there while a process is started again.
+  /// This one was started a second time by mistake when that one does not stop:
+  /// a [StateError] at once. When it stops, its ports are waited for too.
   Future<void> _waitForPorts() async {
     final allowed = _atMost(_portsAllowance, options.readyTimeout);
     final watch = Stopwatch()..start();
     var told = false;
     while (!_stopping) {
-      if (keeper case final keeper?) {
-        // Started a second time by mistake: it would wait in vain, or serve
-        // beside the other, which has the ports of the other bank after a swap.
-        for (final port in allPorts) {
-          final pid = await keeper(port);
-          if (pid != null && await _accepts(port)) {
-            throw StateError(
-              'The server could not be started: the server of this '
-              'application with pid $pid serves on port $port. Stop that one '
-              'first, or give it a new release with `serve:swap`.',
-            );
-          }
-        }
+      // Read once for each look.
+      List<RunningServer>? running;
+      RunningServer? before;
+      if (report == null) {
+        running = await _serversHere();
+        before = _refuseBeside(running);
       }
-      final taken = await Future.wait([
-        for (final port in ports)
+      final asked = {...ports, ...?before?.ports}.toList();
+      final accepts = await Future.wait([
+        for (final port in asked)
           _accepts(port, within: const Duration(milliseconds: 500)),
       ]);
-      final index = taken.indexOf(true);
-      if (index < 0) {
+      final taken = [
+        for (final (i, port) in asked.indexed)
+          if (accepts[i]) port,
+      ];
+      if (taken.isEmpty) {
         return;
       }
-      final why = 'another program listens on port ${portOf(index)}';
+      running ??= await _serversHere();
+      for (final other in running) {
+        if (!other.stops && other.ports.any(taken.contains)) {
+          throw StateError(
+            'The server could not be started: port '
+            '${other.ports.firstWhere(taken.contains)} is one of the server of '
+            'this application with pid ${other.pid} and '
+            'APP_PORT=${other.appPort}, which serves on '
+            '${_inWords(other.ports)}. Choose an APP_PORT whose ports are free.',
+          );
+        }
+      }
+      final port = taken.first;
+      final stopping = running
+          .where((other) => other.ports.contains(port))
+          .firstOrNull;
+      final (who, why) = stopping == null
+          ? (
+              'Process ${ports.indexOf(port)}',
+              'another program listens on port $port',
+            )
+          : (
+              'The server',
+              'the one with pid ${stopping.pid}, which is stopping, still '
+                  'listens on port $port',
+            );
       if (watch.elapsed >= allowed) {
-        throw StateError('Process $index could not be started: $why.');
+        throw StateError('$who could not be started: $why.');
       }
       if (!told) {
         told = true;
         logger.warning(
-          'Process $index is not started yet: $why. Waiting up to '
+          '$who is not started yet: $why. Waiting up to '
           '${readyTimeoutText(allowed)} for it to end.',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
+
+  /// [servers], but for those that have the pid of this process: that is one
+  /// in another container, whose ports are not those of this one.
+  Future<List<RunningServer>> _serversHere() async => [
+    for (final server in await servers?.call() ?? const <RunningServer>[])
+      if (server.pid != pid) server,
+  ];
+
+  /// The one of [running] that has the [report] of this server, which is
+  /// stopping; null when there is none, and a [StateError] when it goes on.
+  RunningServer? _refuseBeside(List<RunningServer> running) {
+    final one = running
+        .where((server) => server.appPort == options.port)
+        .firstOrNull;
+    if (one == null || one.stops) {
+      return one;
+    }
+    throw StateError(
+      'The server could not be started: the server of this application with '
+      'pid ${one.pid} '
+      '${one.ports.isEmpty ? 'is starting' : 'serves on ${_inWords(one.ports)}'}'
+      '. Stop that one first, or give it a new release with `serve:swap`.',
+    );
+  }
+
+  static String _inWords(List<int> ports) => ports.length == 1
+      ? 'port ${ports.single}'
+      : 'ports ${ports.first}-${ports.last}';
 
   /// How long a server that ends may take to let go of its ports.
   static const Duration _portsAllowance = Duration(seconds: 10);
