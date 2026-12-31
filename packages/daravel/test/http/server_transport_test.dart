@@ -973,26 +973,37 @@ void main() {
       await stopping;
     });
 
-    test('a stop answers those that wait for a turn, however long they '
-        'have', () async {
+    test('a stop refuses all others once one has waited for too long for a '
+        'turn', () async {
       ServeClock.heldAt = ServeClock.read();
       addTearDown(() => ServeClock.heldAt = null);
       final (engine, fake) = await serve(
-        options: limited(
-          maxInFlight: 1,
-          maxQueueDelay: const Duration(milliseconds: 60),
-        ),
+        options: limited(maxQueueDelay: const Duration(milliseconds: 60)),
       );
-      fake.closeUntilAnswered = true;
-      final answers = [
-        for (var n = 0; n < 30; n++) fake.send(_FakeExchange('GET', '/work')),
-      ];
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
       final stopping = engine.stop();
-      expect([
-        for (final response in await Future.wait(answers)) response.status,
-      ], List.filled(30, 200));
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await pumpEventQueue();
+      // They all came before the listener closed. The last one, when the
+      // sixteenth was done, has waited for 30 ms by then.
+      final answers = [
+        for (var n = 0; n < 25; n++) fake.send(_FakeExchange('GET', '/work')),
+      ];
+      final last = answers[15].then(
+        (_) => fake.send(_FakeExchange('GET', '/work')),
+      );
+      expect(
+        [for (final response in await Future.wait(answers)) response.status],
+        [...List.filled(19, 200), ...List.filled(6, 503)],
+      );
+      expect((await last).status, 503);
+      release.complete();
+      expect((await slow).status, 200);
       await stopping;
-      expect(warnings(), isEmpty);
+      expect(warnings(), [contains('has waited 190ms for the event loop')]);
     });
 
     test('a stop refuses those that wait for a turn once half of its time is '

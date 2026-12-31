@@ -158,10 +158,8 @@ void main() {
     expect(engine.queueDelay, lessThan(const Duration(milliseconds: 100)));
   });
 
-  test('a stop answers those that wait in line, also when that takes longer '
-      'than HTTP_MAX_QUEUE_DELAY lets a burst take', () async {
-    const limit = Duration(milliseconds: 200);
-    await serve(maxQueueDelay: limit);
+  test('a stop answers those that wait in line', () async {
+    await serve();
     late final Future<void> stopped;
     onBegun = () {
       if (begun == 3) {
@@ -172,16 +170,25 @@ void main() {
     final answers = await _burst(engine.port!, 200, '/work/10');
     await stopped;
     expect(answers, hasLength(200));
-    // Where the machine held up the loop for that long, some are refused for
-    // it, as at any other time.
-    if (behind < limit) {
-      expect(
-        {for (final answer in answers) answer.status},
-        {200},
-        reason: log.records.map((line) => line.message).join('\n'),
-      );
-      expect(begun, 200);
-    }
+    expect({for (final answer in answers) answer.status}, {200});
+    expect(begun, 200);
+  });
+
+  test('a stop refuses all others once one of those in line has waited for '
+      'too long', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 200));
+    late final Future<void> stopped;
+    onBegun = () {
+      if (begun == 3) {
+        stopped = engine.stop();
+      }
+    };
+    // Four seconds of work. A burst may take 600 ms.
+    final answers = await _burst(engine.port!, 400, '/work/10');
+    await stopped;
+    expect(answers, hasLength(400));
+    expect({for (final answer in answers) answer.status}, {200, 503});
+    expect(begun, lessThan(100));
   });
 
   test('a WebSocket handshake that comes in a stop does not wait behind those '
@@ -193,19 +200,19 @@ void main() {
         stopped = engine.stop();
       }
     };
-    // Two seconds of work.
+    // Two seconds of work. It is sent when a tenth of that is done.
     final answers = await _burst(
       engine.port!,
       200,
       '/work/10',
       then: ['/ws'],
-      every: const Duration(milliseconds: 200),
+      after: 20,
     );
     await stopped;
     expect(answers, hasLength(201));
     final at = answers.indexWhere((answer) => answer.path == '/ws');
     expect(answers.removeAt(at).status, 101);
-    expect(at, lessThan(100));
+    expect(at, lessThan(150));
     expect({for (final answer in answers) answer.status}, {200});
   });
 
@@ -236,13 +243,14 @@ typedef _Answer = ({String path, int status});
 
 /// Asks [count] times for [path] in one go, on a connection of its own each
 /// that the server has accepted before, and for each of [then] when all of
-/// those are sent, one [every] so often. From another isolate, for this one is
-/// busy.
+/// those are sent and [after] of them answered, one [every] so often. From
+/// another isolate, for this one is busy.
 Future<List<_Answer>> _burst(
   int port,
   int count,
   String path, {
   List<String> then = const [],
+  int after = 0,
   Duration every = Duration.zero,
 }) => Isolate.run(() async {
   final paths = [for (var n = 0; n < count; n++) path, ...then];
@@ -263,6 +271,9 @@ Future<List<_Answer>> _burst(
           .whenComplete(socket.destroy),
     );
     if (n >= count) {
+      if (answers.length < after) {
+        await Future.wait(all.take(after));
+      }
       await Future<void>.delayed(every);
     }
     socket.write(

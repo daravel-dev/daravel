@@ -1203,12 +1203,9 @@ final class ServerEngine {
 
   /// In the stop of a [ServerTransport], from the moment on at which it accepts
   /// nobody else: when those that have been read, and have yet to begin, are
-  /// refused, on the clock [_sinceStop].
+  /// refused, on the clock [_sinceStop]. At once when one of them had to be,
+  /// for what it has waited ([_countShed]).
   Duration? _lateAt;
-
-  /// Whether a stop has a deadline for those that had come before it. They are
-  /// served until then, however long they have waited.
-  bool get _hasDeadline => _socket?.hasDeadline ?? _lateAt != null;
 
   /// Whether a stop has more to answer than it has time for: they are refused
   /// ([GracefulServerSocket.isLate], [_lateAt]).
@@ -1852,7 +1849,7 @@ final class ServerEngine {
       return false;
     }
     final limitUs = patience.limitUs;
-    return !_hasDeadline && patience.refuses(waitedUs, nowUs) ||
+    return patience.refuses(waitedUs, nowUs) ||
         _poolStandingUs > limitUs && _lagTimer != null ||
         _lineWaitUs(nowUs) > limitUs;
   }
@@ -2374,6 +2371,9 @@ final class ServerEngine {
     }
     if (most == null || _inFlight < most) {
       _socket?.refuseRest();
+      if (_lateAt != null) {
+        _lateAt = Duration.zero;
+      }
     }
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -3617,7 +3617,7 @@ final class ServerEngine {
   }
 
   /// Whether one that `dart:io` has read at [nowUs] waits in [_line]: others
-  /// do, or it lay behind some that took longer than a turn there, by the tick
+  /// do, or it lay behind some that took longer than [_behindUs], by the tick
   /// of the lag timer that has not run since ([_lagExpectedUs]).
   ///
   /// So a request costs nothing more while the loop is on time. Without
@@ -3626,7 +3626,14 @@ final class ServerEngine {
   bool _isBehindLoop(int nowUs) =>
       _lagTimer != null &&
       !_isOver &&
-      (_line.isNotEmpty || nowUs - _lagExpectedUs > LoopLine.turnUs);
+      (_line.isNotEmpty || nowUs - _lagExpectedUs > _behindUs);
+
+  /// How late the event loop is when the line begins. Who stands in it has been
+  /// read already, and lives on with all that `dart:io` made of it: that made
+  /// the smallest handlers a fifth slower, where a few hundred connections had
+  /// the next request ready at any moment. For less than this nobody else needs
+  /// a turn so soon.
+  static const int _behindUs = 50000;
 
   /// Answers [httpRequest] of [connection], or refuses it: it came at
   /// [arrived], it is [now], and it has waited for its turn for [waitedUs].

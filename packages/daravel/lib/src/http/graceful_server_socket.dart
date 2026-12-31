@@ -479,10 +479,6 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// waited.
   Duration? _lateAt;
 
-  /// Whether that says until when who waits is served: how long they have
-  /// waited does not.
-  bool get hasDeadline => _lateAt != null;
-
   /// How many the last call took in in turns that were full, and how long
   /// those took: what a connection costs on this machine at this moment.
   int _takenIn = 0;
