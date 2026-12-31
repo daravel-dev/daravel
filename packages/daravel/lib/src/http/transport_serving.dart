@@ -189,9 +189,10 @@ extension _TransportServing on ServerEngine {
     timer.cancel();
   }
 
-  /// Begins [held], whose turn has come; whether it is at work now.
-  bool _begin(_Held held, int now) {
+  /// Begins [held], whose turn has come, or refuses it.
+  LoopTurn _begin(_Held held, int now) {
     final inFlight = _inFlight;
+    final shed = _shed;
     final waitedUs = now - held.since;
     _patience?.hadTurn(waitedUs, now);
     try {
@@ -227,7 +228,11 @@ extension _TransportServing on ServerEngine {
     } finally {
       _lookIdle(); // It may have been the last, and refused.
     }
-    return _inFlight > inFlight;
+    return _shed > shed
+        ? .refused
+        : _inFlight > inFlight
+        ? .atWork
+        : .done;
   }
 
   /// [ServerEngine._handle] for a request a transport read.
@@ -283,6 +288,11 @@ extension _TransportServing on ServerEngine {
           !_isOver &&
           !_isBehindAt(arrived, waitedUs) &&
           !_isLateUpgrade(exchange, headers)) {
+        final aheadUs = _lineTooLongUs(arrived);
+        if (aheadUs > 0) {
+          _refuseExchange(exchange, path, aheadUs: aheadUs);
+          return;
+        }
         _line.add(
           _HeldExchange(
             exchange,
@@ -329,15 +339,7 @@ extension _TransportServing on ServerEngine {
         !exempt &&
             _overloadedAt(now, waitedUs) &&
             !(_isLateUpgrade(exchange, headers) && _takesLateHandshake())) {
-      _countShed(exchange.method, path, loopUs: waitedUs);
-      _answerEarly(
-        exchange,
-        HttpStatus.serviceUnavailable,
-        'Service Unavailable',
-        close: _stopping,
-        end: .refused,
-        headers: {'retry-after': RetryAfterSpread.next()},
-      );
+      _refuseExchange(exchange, path, loopUs: waitedUs);
       return;
     }
     final requestLine = exchange.method.length + targetText.length;
@@ -387,6 +389,24 @@ extension _TransportServing on ServerEngine {
       serving.run,
       onUncaughtError: serving.uncaught,
       onFailure: serving.failed,
+    );
+  }
+
+  /// Answers [exchange] with `503`: see [ServerEngine._countShed].
+  void _refuseExchange(
+    ServerTransportExchange exchange,
+    String path, {
+    int loopUs = 0,
+    int aheadUs = 0,
+  }) {
+    _countShed(exchange.method, path, loopUs: loopUs, aheadUs: aheadUs);
+    _answerEarly(
+      exchange,
+      HttpStatus.serviceUnavailable,
+      'Service Unavailable',
+      close: _stopping,
+      end: .refused,
+      headers: {'retry-after': RetryAfterSpread.next()},
     );
   }
 

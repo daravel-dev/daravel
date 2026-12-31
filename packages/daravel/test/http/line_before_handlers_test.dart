@@ -117,6 +117,32 @@ void main() {
     expect(engine.shedRequests, 200 - served.length);
   });
 
+  test('once a line is known for that of a storm, who comes behind too many is '
+      'told at once', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 200));
+    // At least twice what one worker can do, for more than a second.
+    final answers = await _burst(
+      engine.port!,
+      10,
+      '/work/30',
+      then: List.filled(250, '/work/30'),
+      every: const Duration(milliseconds: 5),
+    );
+    expect({for (final answer in answers) answer.status}, {200, 503});
+    final known = answers.firstWhere((answer) => answer.status == 503).at;
+    expect(known, greaterThan(3 * 200));
+    // Those that were in line by then have waited for one and a half times the
+    // limit, or were served.
+    final waits = [
+      for (final answer in answers)
+        if (answer.status == 503 && answer.sentAt > known + 300)
+          answer.at - answer.sentAt,
+    ]..sort();
+    expect(waits.length, greaterThan(20));
+    expect(waits[waits.length ~/ 2], lessThan(100));
+    expect(engine.shedRequests, greaterThan(waits.length));
+  });
+
   test('the access log counts the wait in line', () async {
     await serve();
     // Half a second of work.
@@ -238,8 +264,8 @@ const String _handshake =
     'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n';
 
 /// An answer, in the order they came: 0 for a connection that ended without
-/// one.
-typedef _Answer = ({String path, int status});
+/// one. The times are in milliseconds.
+typedef _Answer = ({String path, int status, int sentAt, int at});
 
 /// Asks [count] times for [path] in one go, on a connection of its own each
 /// that the server has accepted before, and for each of [then] when all of
@@ -260,14 +286,23 @@ Future<List<_Answer>> _burst(
   await Future<void>.delayed(const Duration(milliseconds: 500));
   final answers = <_Answer>[];
   final all = <Future<void>>[];
+  final clock = Stopwatch()..start();
   for (final (n, socket) in sockets.indexed) {
+    var sentAt = 0;
     all.add(
       socket.first
           .then(
             (bytes) => int.parse(String.fromCharCodes(bytes, 9, 12)),
             onError: (Object _) => 0,
           )
-          .then((status) => answers.add((path: paths[n], status: status)))
+          .then(
+            (status) => answers.add((
+              path: paths[n],
+              status: status,
+              sentAt: sentAt,
+              at: clock.elapsedMilliseconds,
+            )),
+          )
           .whenComplete(socket.destroy),
     );
     if (n >= count) {
@@ -276,6 +311,7 @@ Future<List<_Answer>> _burst(
       }
       await Future<void>.delayed(every);
     }
+    sentAt = clock.elapsedMilliseconds;
     socket.write(
       'GET ${paths[n]} HTTP/1.1\r\nHost: a\r\n'
       '${paths[n] == '/ws' ? _handshake : ''}\r\n',

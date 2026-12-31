@@ -671,14 +671,13 @@ final class ServeOptions {
   /// `serve --max-queue-delay`): a request that has waited for the worker for
   /// longer than this when its turn comes is refused with `503` like
   /// [maxInFlight]. Not in a burst, though: until somebody has been waiting,
-  /// without a break, for three times as long, nobody is refused for it. This
-  /// catches synchronous work: a handler that only
-  /// touches SQLite or the CPU finishes within one event-loop turn, so it
-  /// never counts as in flight, and the queue in front of it is invisible
-  /// to [maxInFlight]. On Linux the wait is what the kernel says, also of a
-  /// connection that was not accepted yet; elsewhere `dart:io` counts how late
-  /// the event loop runs. And requests are refused while queries keep waiting
-  /// longer than this for a pooled database connection
+  /// without a break, for three times as long, nobody is refused for it (a wait
+  /// of less than a tenth of this is a break). This catches synchronous work: a
+  /// handler that only touches SQLite or the CPU finishes within one event-loop
+  /// turn, so it never counts as in flight, and the queue in front of it is
+  /// invisible to [maxInFlight]. The wait is how late the event loop ran when
+  /// the request was read, and the time since. And requests are refused while
+  /// queries keep waiting longer than this for a pooled database connection
   /// (`ServerEngine.recordPoolWait`), or would if
   /// [HandlerConcurrency.auto] kept no request in line. A pool that gives
   /// nobody a connection refuses a request as it asks for its first one
@@ -1177,6 +1176,7 @@ final class ServerEngine {
   /// for longer than [_patience] has it.
   late final LoopLine<_Held> _line = LoopLine(
     begin: _begin,
+    isLost: (held, atUs) => atUs - held.since > (_patience?.mostUs ?? atUs),
     isFull: () => _isFull,
     zone: () => _zone,
   );
@@ -1854,6 +1854,20 @@ final class ServerEngine {
         _lineWaitUs(nowUs) > limitUs;
   }
 
+  /// How long those in [_line] will take, behind whom one that comes at
+  /// [nowUs] is refused at once in a storm ([LoopPatience.isStorm]); zero if it
+  /// is not.
+  int _lineTooLongUs(int nowUs) {
+    final patience = _patience;
+    if (patience == null ||
+        !_line.isNotEmpty ||
+        !patience.isStorm(nowUs - _line.first.since, nowUs)) {
+      return 0;
+    }
+    final aheadUs = _line.aheadUs(nowUs);
+    return aheadUs > patience.limitUs ? aheadUs : 0;
+  }
+
   /// One that comes at [nowUs] has its turn at once, for which it has waited
   /// for [waitedUs]. Where others wait in [_line], theirs is what counts: they
   /// came before it.
@@ -2181,14 +2195,20 @@ final class ServerEngine {
   void _shedRequest(
     HttpRequest httpRequest,
     RequestFramingSocket? connection,
-    int number,
-    int waitedUs,
-  ) {
+    int number, {
+    int loopUs = 0,
+    int aheadUs = 0,
+  }) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
     }
     final body = _discardBody(httpRequest);
-    _countShed(httpRequest.method, httpRequest.uri.path, loopUs: waitedUs);
+    _countShed(
+      httpRequest.method,
+      httpRequest.uri.path,
+      loopUs: loopUs,
+      aheadUs: aheadUs,
+    );
     if (body != null) {
       unawaited(
         _writeClosing(httpRequest, _refusal(), end: .refused).catchError((
@@ -2287,7 +2307,12 @@ final class ServerEngine {
     final nowUs = ServeClock.read();
     final waitedUs = _currentLagUs(nowUs);
     _hadTurnAt(nowUs, waitedUs);
-    _countShed(method, path, loopUs: waitedUs);
+    _countShed(
+      method,
+      path,
+      loopUs: waitedUs,
+      aheadUs: _overloadedAt(nowUs, waitedUs) ? 0 : _lineTooLongUs(nowUs),
+    );
     return (_stopping ? _lastRefusals : _refusals)[RetryAfterSpread.next()];
   }
 
@@ -2346,17 +2371,21 @@ final class ServerEngine {
   };
 
   /// Counts a request refused by load shedding, which has waited for its turn in
-  /// the event loop for [loopUs] or for a handler for [handlerUs], and logs why,
-  /// once a second at most.
+  /// the event loop for [loopUs] or for a handler for [handlerUs], or comes
+  /// behind others that will take [aheadUs], and logs why, once a second at
+  /// most.
   ///
-  /// In a stop [ServeOptions.maxQueueDelay] refuses once and for good: see
-  /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] does not: it
-  /// says how many are served at once, and not that the server is behind.
+  /// In a stop [ServeOptions.maxQueueDelay] refuses once and for good, when one
+  /// has waited for too long: see [GracefulServerSocket.refuseRest]. Who comes
+  /// behind too many others says nothing about those, who are still in time.
+  /// Nor does [ServeOptions.maxInFlight]: it says how many are served at once,
+  /// and not that the server is behind.
   void _countShed(
     String method,
     String path, {
     int loopUs = 0,
     int handlerUs = 0,
+    int aheadUs = 0,
   }) {
     _shed++;
     _stir();
@@ -2369,7 +2398,7 @@ final class ServerEngine {
             (options.maxQueueDelay?.inMicroseconds ?? 0)) {
       _gate?.refused();
     }
-    if (most == null || _inFlight < most) {
+    if (aheadUs == 0 && (most == null || _inFlight < most)) {
       _socket?.refuseRest();
       if (_lateAt != null) {
         _lateAt = Duration.zero;
@@ -2399,8 +2428,9 @@ final class ServerEngine {
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
-        // The longest of the three waits is what holds the worker up.
-        final gate = waited > loopUs && waited > pooled ? _gate : null;
+        // The longest of these waits is what holds the worker up.
+        final loop = max(loopUs, aheadUs);
+        final gate = waited > loop && waited > pooled ? _gate : null;
         final cause = gate != null && handlerUs == 0 && _door!.knowsPace
             ? 'one more request would wait ${ms(waited)}ms for a handler, '
                   'behind ${gate.before} others '
@@ -2413,8 +2443,11 @@ final class ServerEngine {
             : gate != null
             ? 'a request has waited ${ms(waited)}ms for a handler '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
-            : pooled > loopUs
+            : pooled > loop
             ? 'queries waited ${ms(pooled)}ms for a database connection'
+            : aheadUs > loopUs
+            ? 'one more request would wait ${ms(aheadUs)}ms for the event '
+                  'loop, behind ${_line.length} others'
             : 'a request has waited ${ms(loopUs)}ms for the event loop';
         reason =
             '$cause (HTTP_MAX_QUEUE_DELAY='
@@ -2563,7 +2596,8 @@ final class ServerEngine {
         refusal: _refuseUnread,
         refuses: () {
           final nowUs = ServeClock.read();
-          return _overloadedAt(nowUs, _currentLagUs(nowUs));
+          return _overloadedAt(nowUs, _currentLagUs(nowUs)) ||
+              _lineTooLongUs(nowUs) > 0;
         },
         closes: () => _stopping,
         onHeard: () => _heard++,
@@ -3598,6 +3632,11 @@ final class ServerEngine {
     final waitedUs = _currentLagUs(arrived);
     if (!exempt) {
       if (_isBehindLoop(arrived) && !_isLateHandshake(httpRequest)) {
+        final aheadUs = _lineTooLongUs(arrived);
+        if (aheadUs > 0) {
+          _shedRequest(httpRequest, connection, number, aheadUs: aheadUs);
+          return;
+        }
         _line.add(
           _HeldRequest(httpRequest, connection, number, arrived - waitedUs),
         );
@@ -3647,7 +3686,7 @@ final class ServerEngine {
     required int waitedUs,
   }) {
     if (_mustShed(httpRequest, now, waitedUs, exempt: exempt)) {
-      _shedRequest(httpRequest, connection, number, waitedUs);
+      _shedRequest(httpRequest, connection, number, loopUs: waitedUs);
       return;
     }
     if (_headersTooLarge(httpRequest) case final reason?) {

@@ -265,6 +265,151 @@ void main() {
     });
   });
 
+  group('how long the line will take', () {
+    test('is what those in the last turns took, for each of them', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..come(100);
+      expect(worker.aheadUs, 0, reason: 'nobody knows yet');
+      await worker.turn();
+      await worker.turn();
+      expect(worker.line.length, 85);
+      expect(worker.aheadUs, 85 * _ms);
+    });
+
+    test('is told anew in each turn, once, and with who comes '
+        'meanwhile', () async {
+      var asked = 0;
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..isLost = ((_, _) {
+          asked++;
+          return false;
+        })
+        ..come(100);
+      await worker.turn();
+      await worker.turn();
+      expect(asked, 0);
+      expect(worker.aheadUs, 85 * _ms);
+      worker.wait(5);
+      expect(worker.aheadUs, 90 * _ms);
+      worker.now += 2 * _ms;
+      expect(worker.aheadUs, 88 * _ms);
+      expect(asked, 85);
+      await worker.turn();
+      expect(worker.line.length, 85);
+      expect(worker.aheadUs, greaterThan(85 * _ms));
+      expect(asked, 170);
+    });
+
+    test('counts all that the event loop does meanwhile', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..come(100);
+      for (var turns = 0; turns < 4; turns++) {
+        await worker.turn();
+        worker.now += 5 * _ms;
+      }
+      expect(worker.line.length, 75);
+      expect(worker.aheadUs, 75 * 2 * _ms);
+    });
+
+    test('counts what those do that wait for something first', () async {
+      worker
+        ..later = _ms
+        ..come(100);
+      await worker.turn();
+      await worker.turn();
+      expect(worker.line.length, 82);
+      expect(worker.aheadUs, 82 * _ms);
+    });
+
+    test('counts who will be refused for what that took', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..come(1000);
+      for (var turns = 0; turns < 4; turns++) {
+        await worker.turn();
+      }
+      worker
+        ..refuses = ((item) => item < 500)
+        ..isLost = ((item, _) => item < 500)
+        ..refusal = 100;
+      expect(await worker.turn(), hasLength(50));
+      expect(await worker.turn(), hasLength(50));
+      expect(worker.line.length, 875);
+      expect(worker.aheadUs, 375 * 100 + 500 * _ms);
+    });
+
+    test('does not count that for those between them that are not', () async {
+      // One of six is served.
+      worker
+        ..first = 500
+        ..isDone = true
+        ..refuses = ((item) => item % 6 != 0)
+        ..isLost = ((item, _) => item % 6 != 0)
+        ..refusal = 100
+        ..come(1000);
+      for (var turns = 0; turns < 4; turns++) {
+        await worker.turn();
+      }
+      expect(
+        worker.aheadUs,
+        closeTo(worker.line.length * (500 + 5 * 100) / 6, _ms),
+      );
+    });
+
+    test('counts nobody who will be refused by the time their turn '
+        'comes', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..isLost = ((_, atUs) => atUs > 50 * _ms)
+        ..come(100);
+      await worker.turn();
+      await worker.turn();
+      expect(worker.now, 15 * _ms);
+      expect(worker.line.length, 85);
+      expect(worker.aheadUs, 36 * _ms);
+    });
+
+    test('follows them soon', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..come(1000);
+      for (var turns = 0; turns < 10; turns++) {
+        await worker.turn();
+      }
+      worker.first = 100;
+      for (var turns = 0; turns < 8; turns++) {
+        await worker.turn();
+      }
+      expect(
+        worker.aheadUs,
+        inInclusiveRange(worker.line.length * 100, worker.line.length * 115),
+      );
+    });
+
+    test('does not count the time in which nobody was in it', () async {
+      worker
+        ..first = _ms
+        ..isDone = true
+        ..come(20);
+      await worker.drain();
+      expect(worker.aheadUs, 0);
+      worker.now += 100 * _ms;
+      worker.wait(20);
+      expect(worker.aheadUs, 20 * _ms, reason: 'as in the last one');
+      await worker.turn();
+      expect(worker.aheadUs, 15 * _ms);
+    });
+  });
+
   group('a server that is full', () {
     setUp(
       () => worker
@@ -350,7 +495,7 @@ void main() {
     final line = LoopLine<int>(
       begin: (_, _) {
         seen.add(Zone.current[#own]);
-        return true;
+        return .atWork;
       },
       isFull: () => false,
       zone: () => zone,
@@ -368,6 +513,7 @@ final class _Worker {
   late final LoopLine<int> line = LoopLine(
     begin: _begin,
     isFull: () => isFull,
+    isLost: (item, atUs) => isLost(item, atUs),
     zone: () => Zone.current,
     clock: () => now,
   );
@@ -390,9 +536,13 @@ final class _Worker {
   int? limit;
   bool get isFull => waiting + _working >= (limit ?? 1 << 30);
 
-  /// Who is refused, and what that takes.
+  /// Who is refused, and what that takes, and who is known to be if their
+  /// turn comes then.
   bool Function(int item) refuses = (_) => false;
   int refusal = 0;
+  bool Function(int item, int atUs) isLost = (_, _) => false;
+
+  int get aheadUs => line.aheadUs(now);
   int? fails;
 
   /// Those that were begun or refused.
@@ -417,7 +567,7 @@ final class _Worker {
     }
   }
 
-  bool _begin(int item, int nowUs) {
+  LoopTurn _begin(int item, int nowUs) {
     expect(nowUs, now);
     begun.add(item);
     if (item == fails) {
@@ -425,18 +575,18 @@ final class _Worker {
     }
     if (refuses(item)) {
       now += refusal;
-      return false;
+      return .refused;
     }
     now += first;
     if (isDone) {
-      return false;
+      return .done;
     }
     _working++;
     scheduleMicrotask(() {
       now += later;
       _working--;
     });
-    return true;
+    return .atWork;
   }
 
   /// What follows from this turn of the event loop, and not the next one.

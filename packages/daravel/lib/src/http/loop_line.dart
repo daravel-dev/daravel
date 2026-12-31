@@ -6,6 +6,11 @@ import 'package:meta/meta.dart';
 
 import 'serve_clock.dart';
 
+/// What came of one whose turn it was: it was refused, or let in, and has ended
+/// already or is at work now.
+@internal
+enum LoopTurn { refused, done, atWork }
+
 /// The line for the event loop: of those that come together, more than a
 /// handful, each handful is begun in a turn of its own, in the order they came.
 ///
@@ -27,19 +32,23 @@ import 'serve_clock.dart';
 /// ask of a database in one turn is sent together.
 @internal
 final class LoopLine<T> {
-  /// [begin] begins an item, and says whether it is at work now: neither
-  /// refused nor done. Nobody is begun while [isFull]; if it still is in the
-  /// next turn, those in line are given to [begin] to be refused. A turn runs
-  /// in the zone that [zone] gives, and [clock] tells the microseconds of a
-  /// clock that only goes on.
+  /// [begin] begins an item, or refuses it: [isLost] tells whether it does if
+  /// the item has its turn at a time. Nobody is begun while [isFull]; if it
+  /// still is in the next turn, those in line are given to [begin] to be
+  /// refused. A turn runs in the zone that [zone] gives, and [clock] tells the
+  /// microseconds of a clock that only goes on.
   LoopLine({
     required this._begin,
     required this._isFull,
     required this._zone,
+    this._isLost = _isNever,
     this._clock = ServeClock.read,
   });
 
-  final bool Function(T item, int nowUs) _begin;
+  static bool _isNever(Object? item, int atUs) => false;
+
+  final LoopTurn Function(T item, int nowUs) _begin;
+  final bool Function(T item, int atUs) _isLost;
   final bool Function() _isFull;
   final Zone Function() _zone;
   final int Function() _clock;
@@ -63,6 +72,42 @@ final class LoopLine<T> {
   int get length => _line.length;
   bool get isNotEmpty => _line.isNotEmpty;
   T get first => _line.first;
+
+  /// How long after [nowUs] those in line will have had their turn: each takes
+  /// as long as those before it did, whether it will be let in, or has waited
+  /// for too long by then and is refused. Zero while nobody knows, before the
+  /// second turn of the first line.
+  ///
+  /// They are gone through once in a turn, and only if somebody asks.
+  int aheadUs(int nowUs) => _line.isEmpty || _letIn.eachUs == 0
+      ? 0
+      : math.max(0, (_throughUs ??= _count(nowUs)) - nowUs);
+
+  int _count(int nowUs) {
+    final letInUs = _letIn.eachUs;
+    final refusedUs = _refused.eachUs;
+    var atUs = nowUs.toDouble();
+    for (final item in _line) {
+      atUs += _isLost(item, atUs.toInt()) ? refusedUs : letInUs;
+    }
+    return atUs.toInt();
+  }
+
+  /// When the last one in line will have had its turn, if anybody has asked in
+  /// this one.
+  int? _throughUs;
+
+  /// What each took that was let in, with all that the event loop had to do
+  /// meanwhile, and what each did that was refused.
+  final _Pace _letIn = _Pace();
+  final _Pace _refused = _Pace();
+
+  /// Whether others were left in line after the last turn, how many were let in
+  /// or refused in it, and how long the latter took.
+  bool _goesOn = false;
+  int _letInLast = 0;
+  int _refusedLast = 0;
+  int _refusingUs = 0;
 
   /// How many are begun in a turn, and when one last said that.
   int _handful = atOnce;
@@ -118,6 +163,9 @@ final class LoopLine<T> {
   /// loop is behind.
   void add(T item) {
     _line.add(item);
+    if (_throughUs case final throughUs?) {
+      _throughUs = throughUs + _letIn.eachUs.round();
+    }
     _plan();
   }
 
@@ -155,6 +203,12 @@ final class LoopLine<T> {
   void _take() {
     _isPlanned = false;
     var now = _clock();
+    if (_goesOn) {
+      _letIn.add(now - _sinceUs - _refusingUs, _letInLast);
+      _refused.add(_refusingUs, _refusedLast);
+    }
+    _letInLast = _refusedLast = _refusingUs = 0;
+    _throughUs = null;
     _learn(now);
     _forget(now);
     _begun = 0;
@@ -164,15 +218,42 @@ final class LoopLine<T> {
       while (_line.isNotEmpty &&
           now - _sinceUs < turnUs &&
           (refuses || _begun < _handful && !_isFull())) {
-        if (_begin(_line.removeFirst(), now)) {
-          _begun++;
-        }
+        final turn = _begin(_line.removeFirst(), now);
+        final beganUs = now;
         now = _clock();
+        switch (turn) {
+          case .atWork:
+            _begun++;
+            _letInLast++;
+          case .done:
+            _letInLast++;
+          case .refused:
+            _refusedLast++;
+            _refusingUs += now - beganUs;
+        }
       }
     } finally {
-      if (_line.isNotEmpty || _begun >= atOnce) {
+      _goesOn = _line.isNotEmpty;
+      if (_goesOn || _begun >= atOnce) {
         _plan();
       }
+    }
+  }
+}
+
+/// What each of those takes that had their turn last. Of what was known before,
+/// each new time leaves three quarters.
+final class _Pace {
+  double _tookUs = 0;
+  double _count = 0;
+
+  double get eachUs => _count == 0 ? 0 : _tookUs / _count;
+
+  /// [count] took [tookUs].
+  void add(int tookUs, int count) {
+    if (count > 0) {
+      _tookUs = _tookUs * .75 + tookUs;
+      _count = _count * .75 + count;
     }
   }
 }

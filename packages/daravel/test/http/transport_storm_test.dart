@@ -41,8 +41,9 @@ void main() {
   ]) {
     test(
       '$factor times what fits, ${work ~/ _ms} ms each in $parts: once it is '
-      'known for a storm, who is answered has waited for no longer than '
-      'HTTP_MAX_QUEUE_DELAY, and who is refused hears of it then',
+      'known for a storm, who comes is refused at once if others will take '
+      'longer than HTTP_MAX_QUEUE_DELAY, and nobody is answered who has waited '
+      'for more than one and a half times that',
       () async {
         final storm = await _Storm.run(
           rate: factor * _second / work,
@@ -70,18 +71,15 @@ void main() {
           for (final one in storm.requests)
             if (one.status == 200 && one.begun! > _known + since)
               one.begun! - one.came!,
-        ], everyElement(lessThanOrEqualTo(_limit)));
+        ], everyElement(lessThanOrEqualTo(_limit * 3 ~/ 2)));
         for (final status in [200, 503]) {
           expect(storm.wait(status, 1), lessThan(_known + longest));
-          expect(
-            storm.wait(status, .5, from: _known),
-            lessThan(_limit + turn + each),
-          );
-          expect(
-            storm.wait(status, 1, from: _known),
-            lessThan(_limit + longest),
-          );
         }
+        expect(storm.wait(200, .5, from: _known), lessThan(_limit + 2 * turn));
+        expect(
+          storm.wait(503, 1, from: _known + since + longest),
+          lessThan(longest),
+        );
         expect(storm.probes.map((one) => one.status), everyElement(200));
         expect(storm.probeWait(.5), lessThan(turn + each));
         expect(storm.probeWait(1), lessThan(longest));
@@ -93,6 +91,34 @@ void main() {
         expect(storm.begun, [...storm.begun]..sort());
       },
     );
+  }
+
+  for (final (factor, cause) in [
+    (2.0, r'a request has waited 7\d\dms for the event loop'),
+    // It is known for a storm before anybody has waited for so long.
+    (
+      1.4,
+      r'one more request would wait 70\dms for the event loop, '
+          r'behind 1[34]\d others',
+    ),
+  ]) {
+    test('the log says what the first is refused for, at $factor times what '
+        'fits', () async {
+      final storm = await _Storm.run(
+        rate: factor * _second / (5 * _ms),
+        work: 5 * _ms,
+        length: 3 * _second,
+      );
+      printOnFailure('$storm');
+      expect(
+        storm.warnings.first,
+        matches(
+          '^Load shedding: $cause '
+          r'\(HTTP_MAX_QUEUE_DELAY=500ms\); refused GET /work with 503 '
+          r'\(1 refused so far\)\.$',
+        ),
+      );
+    });
   }
 
   for (final parts in [0, 1]) {
@@ -123,14 +149,30 @@ void main() {
       printOnFailure('$storm');
       final refused = storm.requests.where((one) => one.status == 503);
       // Of two seconds of work, and what came beside it.
-      expect(refused.length, inInclusiveRange(130, 170));
+      expect(refused.length, inInclusiveRange(110, 150));
       expect(storm.wait(503, 1), lessThan(_known + 50 * _ms));
       expect(
         refused.map((one) => one.due),
-        everyElement(lessThan(_Storm.burstAt + _known - _limit + 50 * _ms)),
+        everyElement(
+          lessThan(_Storm.burstAt + _known - _limit * 3 ~/ 2 + 50 * _ms),
+        ),
       );
     });
   }
+
+  test('nor is anybody of as many clients as wait for less than '
+      'HTTP_MAX_QUEUE_DELAY, each of whom comes again at once', () async {
+    final storm = await _Storm.run(
+      rate: 0,
+      work: 5 * _ms,
+      length: 6 * _second,
+      clients: 90,
+    );
+    printOnFailure('$storm');
+    expect(storm.requests.map((one) => one.status), everyElement(200));
+    expect(storm.wait(200, .5), greaterThan(_limit * .85));
+    expect(storm.requests.length, greaterThan(1100));
+  });
 
   test('nobody is refused where all fit', () async {
     final storm = await _Storm.run(
@@ -249,19 +291,26 @@ final class _Storm {
   final List<_Exchange> requests = [];
   final List<_Exchange> probes = [];
   final List<int> begun = [];
+  final MemoryHandler _log = MemoryHandler();
+
+  Iterable<String> get warnings => _log.records
+      .where((record) => record.level == LogLevel.warning)
+      .map((record) => record.message);
 
   /// When a [run]'s burst comes.
   static const int burstAt = _second;
 
   /// [rate] requests a second for [length], each of which takes [work] of the
   /// worker in [parts] (0: before the first `await`), as many as [burst] more
-  /// in one go, and a health probe every 100 ms.
+  /// in one go, and a health probe every 100 ms. Or [clients], each of whom
+  /// sends the next one when it is answered.
   static Future<_Storm> run({
     required double rate,
     required int work,
     required int length,
     int parts = 1,
     int burst = 0,
+    int clients = 0,
   }) async {
     ServeClock.heldAt = 0;
     addTearDown(() => ServeClock.heldAt = null);
@@ -306,12 +355,13 @@ final class _Storm {
           maxQueueDelay: const Duration(microseconds: _limit),
         ),
         kernel: app.kernel,
-        logger: Logger(handlers: [MemoryHandler()]),
+        logger: Logger(handlers: [storm._log]),
       );
       await server.start();
       final dues = [
-        for (var n = 0; n * _second / rate < length; n++)
-          (n * _second / rate).round(),
+        if (rate > 0)
+          for (var n = 0; n * _second / rate < length; n++)
+            (n * _second / rate).round(),
         for (var n = 0; n < burst; n++) burstAt,
       ]..sort();
       for (final (n, due) in dues.indexed) {
@@ -336,6 +386,20 @@ final class _Storm {
       }
 
       loop.at(0, read);
+      void ask() {
+        if (loop.now < length) {
+          final n = storm.requests.length;
+          final next = _Exchange('/work?n=$n', loop.now, loop)..onAnswer = ask;
+          storm.requests.add(next);
+          loop.at(loop.now, () {
+            transport.onExchange(next..came = loop.now);
+          });
+        }
+      }
+
+      for (var n = 0; n < clients; n++) {
+        ask();
+      }
       await loop.run(length + 60 * _second);
     }, zoneSpecification: loop.zone);
     return storm;
@@ -435,6 +499,7 @@ final class _Exchange implements ServerTransportExchange {
 
   /// How long it took until it was answered.
   int waited = 0;
+  void Function()? onAnswer;
 
   @override
   String get method => 'GET';
@@ -467,6 +532,7 @@ final class _Exchange implements ServerTransportExchange {
     if (status == HttpStatus.serviceUnavailable) {
       ServeClock.heldAt = _loop.now + refusal;
     }
+    onAnswer?.call();
     return ServerTransportExchange.written;
   }
 

@@ -1006,6 +1006,65 @@ void main() {
       expect(warnings(), [contains('has waited 190ms for the event loop')]);
     });
 
+    test('a stop refuses who comes behind too many others, and none of '
+        'those', () async {
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      final (engine, fake) = await serve(
+        options: limited(maxQueueDelay: const Duration(milliseconds: 60)),
+      );
+      // It learns from these to begin one in a turn.
+      await Future.wait([
+        for (var n = 0; n < 9; n++) fake.send(_FakeExchange('GET', '/work')),
+      ]);
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      final stopping = engine.stop();
+      while (!fake.listener.closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await pumpEventQueue();
+      // They all came before the listener closed: six while five are served,
+      // until one is refused.
+      final answers = <Future<ServerTransportResponse>>[];
+      final statuses = <int>[];
+      var due = 4;
+      void read() {
+        for (; due > 0 && !statuses.contains(503); due--) {
+          final answer = fake.send(_FakeExchange('GET', '/work'));
+          answers.add(answer);
+          unawaited(
+            answer.then((response) {
+              statuses.add(response.status);
+              if (due == 0) {
+                Timer.run(read);
+              }
+              due += statuses.length % 5 == 0 ? 2 : 1;
+            }),
+          );
+        }
+      }
+
+      read();
+      while (!statuses.contains(503)) {
+        await pumpEventQueue();
+      }
+      await Future.wait(answers);
+      // Those in line by then take longer than the limit.
+      final last = statuses.sublist(statuses.indexOf(503));
+      expect(last.where((status) => status == 200).length, greaterThan(5));
+      expect(last.where((status) => status == 503).length, lessThan(3));
+      expect(warnings(), [
+        matches(
+          r'would wait \d\dms for the event loop, behind \d others '
+          r'\(HTTP_MAX_QUEUE_DELAY=60ms\)',
+        ),
+      ]);
+      release.complete();
+      expect((await slow).status, 200);
+      await stopping;
+    });
+
     test('a stop refuses those that wait for a turn once half of its time is '
         'over', () async {
       final (engine, fake) = await serve(
