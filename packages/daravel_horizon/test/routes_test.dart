@@ -413,6 +413,38 @@ void main() {
     expect((await client.get('/horizon/api/jobs/failed/x1')).status, 200);
   });
 
+  test("a failed job of Laravel's on a connection that is not shared: retry "
+      'answers 409 and retry-all skips it, both with the command that retries '
+      'it', () async {
+    await boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'sqs',
+        queue: 'a',
+        payload: jsonEncode({
+          'uuid': 'l1',
+          'displayName': r'App\Jobs\SendInvoice',
+          'job': r'Illuminate\Queue\CallQueuedHandler@call',
+          'data': {
+            'commandName': r'App\Jobs\SendInvoice',
+            'command': r'O:20:"App\Jobs\SendInvoice":0:{}',
+          },
+        }),
+        exception: 'RuntimeException',
+      ),
+    );
+    final one = await client.post('/horizon/api/jobs/retry/l1');
+    expect(one.status, 409);
+    expect(one.jsonMap['message'], contains('`php artisan queue:retry l1`'));
+    final all = (await client.post('/horizon/api/jobs/retry-all')).jsonMap;
+    expect(all['retried'], 0);
+    expect(
+      ((all['skipped']! as List).single as Map)['reason'],
+      contains('`php artisan queue:retry l1`'),
+    );
+    expect((await client.get('/horizon/api/jobs/failed/l1')).status, 200);
+  });
+
   test('retry-all: at most 1000 a request, continued with after and up_to; '
       'an unreadable payload stays, reported', () async {
     await boot();
