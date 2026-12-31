@@ -1,0 +1,74 @@
+# Temporary: is every change of 1.38 seen by a test?
+name: Mutants (temporary)
+on:
+  push:
+    branches: [zz-mutan-138c]
+permissions:
+  contents: read
+jobs:
+  mutants:
+    name: ${{ matrix.kind }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kind: db, shard: base, shards: 1}
+          - {kind: db, shard: 0, shards: 5}
+          - {kind: db, shard: 1, shards: 5}
+          - {kind: db, shard: 2, shards: 5}
+          - {kind: db, shard: 3, shards: 5}
+          - {kind: db, shard: 4, shards: 5}
+          - {kind: http, shard: base, shards: 1}
+          - {kind: http, shard: 0, shards: 3}
+          - {kind: http, shard: 1, shards: 3}
+          - {kind: http, shard: 2, shards: 3}
+          - {kind: native, shard: 0, shards: 3}
+          - {kind: native, shard: 1, shards: 3}
+          - {kind: native, shard: 2, shards: 3}
+          - {kind: rest, shard: base, shards: 1}
+          - {kind: rest, shard: 0, shards: 4}
+          - {kind: rest, shard: 1, shards: 4}
+          - {kind: rest, shard: 2, shards: 4}
+          - {kind: rest, shard: 3, shards: 4}
+          - {kind: redis, shard: 0, shards: 1}
+          - {kind: mysql, shard: 0, shards: 1}
+    env:
+      HTTP_NATIVE_BACKEND: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - name: The native library of these sources
+        if: matrix.kind == 'native'
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' packages/daravel_native/native/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          (cd packages/daravel_native/native && cargo build --release --locked --lib)
+          printf '\nhooks:\n  user_defines:\n    daravel_native:\n      core_lib: "%s"\n' \
+            "$PWD/packages/daravel_native/native/target/release/libdaravel_native.so" >> pubspec.yaml
+          echo "DARAVEL_TEST_NATIVE_CORE=required" >> "$GITHUB_ENV"
+      - name: The server
+        run: |
+          ready() { for i in $(seq 90); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done; echo "not ready"; return 1; }
+          case ${{ matrix.kind }} in
+            redis)
+              docker run -d --name svc -p 6379:6379 redis:7
+              ready docker exec svc redis-cli ping
+              echo "DARAVEL_TEST_REDIS=redis://127.0.0.1:6379/15" >> "$GITHUB_ENV" ;;
+            mysql)
+              docker run -d --name svc -p 3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret mysql:8.4
+              ready docker exec svc mysqladmin ping -h 127.0.0.1 -psecret
+              echo "DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV"
+              echo "DARAVEL_TEST_MYSQL_ROOT=mysql://root:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV" ;;
+          esac
+      - run: dart pub get > /dev/null
+      - uses: ./.github/actions/sqlite3-prebuilt
+      - name: The changes
+        run: |
+          case ${{ matrix.kind }} in
+            native) export DARAVEL_ENGINE=native DARAVEL_TEST_TRANSPORT=socket ;;
+          esac
+          bash bench/zz_badai/mutan3.sh bench/zz_badai/mutan138-luas.tsv ${{ matrix.kind }} ${{ matrix.shard }} ${{ matrix.shards }}
