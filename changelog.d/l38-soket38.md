@@ -5,8 +5,10 @@
 ### Upgrade notes
 
 - In a test, `terminate()` of a middleware and the callbacks of `request.defer` run before a call of `TestClient` returns, as on a server. A test that called `request.takeDeferred()` after such a call finds nothing left, and one whose deferred work needs a service it did not fake sees that work run.
+- A test that runs over a socket (`DARAVEL_TEST_TRANSPORT=socket`) and whose handler leaves an unawaited future that fails is red now, as it is in process: await that future, or handle its error.
 
 ### Fixed
 
 - `TestClient` in process, its default, never ran `terminate()` of a middleware nor the callbacks of `request.defer`, which it did over a socket. Both have run, after the body was read, when the call returns, as in Laravel's tests.
+- `TestClient` over a socket (`DARAVEL_TEST_TRANSPORT=socket`) fails with an error that a handler left to nobody, as it does in process: the server only logged it and the test passed. A streamed body that stops half way fails the call with the server's reason instead of `Connection closed while receiving data` alone.
 - `HEAD` of a streamed response whose length is not known (`Response.stream`, `streamDownload`, `streamJson`) declares no `Content-Length`. It said `0`, which is not the length of its `GET`: a cache or a download tool took the body for empty.

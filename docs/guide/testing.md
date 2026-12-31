@@ -365,7 +365,7 @@ same JSON, form and multipart bytes), `actingAs`, `withSession` and the
 session and guard assertions still work, redirects are followed only with
 `followingRedirects()` and gzip bodies are not unpacked. `terminate()` of a
 middleware and `request.defer` callbacks have run when the call returns, as on a
-server. Two things stay in process:
+server, and an error that nobody awaited fails the call. Two things stay in process:
 `withoutExceptionHandling()` (an exception cannot cross a socket) and
 headers `HttpClient` cannot send (non-ASCII values, as in fuzzing). Under
 `refreshDatabase` the server runs inside the test's transaction. Running
