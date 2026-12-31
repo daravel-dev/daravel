@@ -3124,6 +3124,13 @@ final class Application {
   /// Those of a child of [processes] are [childArguments], and are let
   /// through.
   ///
+  /// Given [arguments], also an empty list, it speaks for the program: a
+  /// start that fails (the port is taken, a setting is wrong, a provider does
+  /// not reach its database) is one line on stderr and the exit code 1, as
+  /// `dartisan serve` has it ([commandFailureReport]; `DARAVEL_DEBUG=true`
+  /// adds the stack trace). Without them the error is thrown, as is one that
+  /// is not reported that way.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -3157,9 +3164,10 @@ final class Application {
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
-    List<String> arguments = const <String>[],
+    List<String>? arguments,
   }) async {
-    if (arguments.isNotEmpty &&
+    if (arguments != null &&
+        arguments.isNotEmpty &&
         !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
       if (arguments.first == swapCommand) {
         // Not booted: the server that runs has all it needs.
@@ -3176,7 +3184,7 @@ final class Application {
       );
       return 64;
     }
-    if (arguments.isEmpty && swapArgumentLost()) {
+    if ((arguments == null || arguments.isEmpty) && swapArgumentLost()) {
       _writeToStderr(
         '`$swapCommand` was not started: bin/server.dart keeps its arguments '
         'to itself, so this would be a second server. Hand them on: '
@@ -3184,6 +3192,38 @@ final class Application {
         '`main(List<String> arguments)`.',
       );
       return 64;
+    }
+    if (arguments != null) {
+      try {
+        return await serveWith(
+          factory,
+          host: host,
+          port: port,
+          isolates: isolates,
+          embedQueue: embedQueue,
+          embedScheduler: embedScheduler,
+          embedWorkers: embedWorkers,
+          maxInFlight: maxInFlight,
+          maxQueueDelay: maxQueueDelay,
+          maxConcurrency: maxConcurrency,
+          concurrency: concurrency,
+          commandRunner: commandRunner,
+          processes: processes,
+          childArguments: childArguments,
+        );
+      } on Object catch (error, stackTrace) {
+        final report = commandFailureReport(error, stackTrace, const []);
+        if (report == null) {
+          rethrow;
+        }
+        _writeToStderr(report);
+        // Thrown, the error would end the process, whatever the boot left
+        // running. Not where a program runs this in an isolate of its own.
+        if (Isolate.current.debugName == 'main') {
+          await ExitBackstop.arm(const Duration(seconds: 1), 1, () async {});
+        }
+        return 1;
+      }
     }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
