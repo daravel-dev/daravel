@@ -222,6 +222,9 @@ pub struct Out {
     sent: usize,
     /// Why the socket takes nothing any more, whenever it is asked.
     pub failed: Option<Error>,
+    /// The system had no room for what waits, though the socket may have: no
+    /// event tells when it goes on, so a tick has to ask again.
+    pub is_untold: bool,
 }
 
 /// `ENOBUFS`: the system has no room at the moment.
@@ -250,11 +253,12 @@ impl Out {
 
     /// Keeps the first error after which no write goes well.
     fn note(&mut self, is: std::io::Result<usize>) {
-        if let Err(e) = is
-            && self.failed.is_none()
-            && !is_passing(&e)
-        {
-            self.failed = Some(e);
+        if let Err(e) = is {
+            if is_passing(&e) {
+                self.is_untold = e.kind() != ErrorKind::WouldBlock;
+            } else if self.failed.is_none() {
+                self.failed = Some(e);
+            }
         }
     }
 
@@ -264,6 +268,7 @@ impl Out {
     /// whole process.
     pub fn send(&mut self, sock: &mut impl Write, parts: &[&[u8]]) -> bool {
         let mut moves = false;
+        self.is_untold = false;
         while self.sent < self.b.len() {
             match sock.write(&self.b[self.sent..]) {
                 Ok(n) if n > 0 => (self.sent, moves) = (self.sent + n, true),
@@ -420,7 +425,8 @@ mod tests {
     /// A write that may go well later says nothing; any other is the end.
     #[test]
     fn a_write_that_never_goes_well_is_told_from_one_that_waits() {
-        struct Fails(fn() -> Error);
+        type Fault = fn() -> Error;
+        struct Fails(Fault);
         impl Write for Fails {
             fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
                 Err(self.0())
@@ -429,21 +435,27 @@ mod tests {
                 Ok(())
             }
         }
-        let all: [(fn() -> Error, bool); 6] = [
-            (|| ErrorKind::WouldBlock.into(), false),
-            (|| ErrorKind::OutOfMemory.into(), false),
-            (|| Error::from_raw_os_error(NO_ROOM), false),
-            (|| ErrorKind::BrokenPipe.into(), true),
-            (|| ErrorKind::ConnectionReset.into(), true),
-            (|| ErrorKind::TimedOut.into(), true),
+        // Whether it is the end, and whether nobody will say when it goes on.
+        let all: [(Fault, bool, bool); 6] = [
+            (|| ErrorKind::WouldBlock.into(), false, false),
+            (|| ErrorKind::OutOfMemory.into(), false, true),
+            (|| Error::from_raw_os_error(NO_ROOM), false, true),
+            (|| ErrorKind::BrokenPipe.into(), true, false),
+            (|| ErrorKind::ConnectionReset.into(), true, false),
+            (|| ErrorKind::TimedOut.into(), true, false),
         ];
-        for (error, is_end) in all {
+        for (error, is_end, is_untold) in all {
             // With nothing before it, and behind something that waits.
             for waits in [&b""[..], b"abc"] {
                 let mut out = Out::default();
                 out.keep(waits);
                 assert!(!out.send(&mut Fails(error), &[b"de"]));
                 assert_eq!((out.failed.is_some(), out.left()), (is_end, waits.len() + 2), "{:?}", error());
+                assert_eq!(out.is_untold, is_untold, "{:?}", error());
+                if !is_end {
+                    assert!(out.send(&mut Takes { rooms: vec![9], ..Default::default() }, &[]));
+                    assert!(!out.is_untold && out.is_empty());
+                }
             }
         }
     }

@@ -1,0 +1,5 @@
+### Fixed
+
+- `daravel_native`: with the next core library, whoever waits for what it sent a WebSocket client hears that the client is gone also when it paused reading right after. Before, it heard so only once it read on or sent more.
+- `daravel_native`: with the next core library, an answer or a message that the system had no memory for at that moment (`ENOBUFS`) goes out within a quarter of a second. Before, it waited for the next one on that connection, and an answer until the time of `HTTP_SEND_TIMEOUT` was over.
+- `daravel_native`: with the next core library, a turn of the event loop accepts 256 new connections at most, also while more of them keep coming, so a crowd holds up the open connections less.

@@ -360,9 +360,9 @@ final class NativeCore implements Finalizable {
     _schedule();
   }
 
-  /// Answers request [id]: whole, or with [part]s to follow. Throws a
-  /// [FormatException], and has sent nothing, for a field that cannot be
-  /// written.
+  /// Answers request [id]: whole, or with no [body] and [part]s to follow.
+  /// Throws a [FormatException], and has sent nothing, for a field that cannot
+  /// be written.
   void answer(
     int id,
     int status,
@@ -681,26 +681,30 @@ final class NativeCore implements Finalizable {
     _hearFailure();
     // The end of the server before this one, if it waits to be said.
     _say();
-    final core = _core;
+    // Before the core is taken: an address may be of an application's making.
     final raw = address.rawAddress;
     final at = dnAlloc(raw.length);
-    at.asTypedList(raw.length).setAll(0, raw);
-    final n = dnListen(
-      core,
-      at,
-      raw.length,
-      port,
-      shared,
-      headBytes,
-      headFields,
-      inlineBody,
-      maxConnections,
-      idle.inMilliseconds,
-      head.inMilliseconds,
-      body.inMilliseconds,
-      stall.inMilliseconds,
-    );
-    dnFree(at);
+    final int n;
+    try {
+      at.asTypedList(raw.length).setAll(0, raw);
+      n = dnListen(
+        _core,
+        at,
+        raw.length,
+        port,
+        shared,
+        headBytes,
+        headFields,
+        inlineBody,
+        maxConnections,
+        idle.inMilliseconds,
+        head.inMilliseconds,
+        body.inMilliseconds,
+        stall.inMilliseconds,
+      );
+    } finally {
+      dnFree(at);
+    }
     if (n == _broken) {
       _failed();
       throw StateError('The native core failed to listen');

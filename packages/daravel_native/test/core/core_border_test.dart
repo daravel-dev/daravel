@@ -148,6 +148,25 @@ ServerTransportResponse _whole(
 ServerTransportResponse _parts(Stream<List<int>> stream) =>
     ServerTransportResponse(status: 200, headers: Headers(), stream: stream);
 
+/// An address of an application's making, which does something as it is read.
+final class _Address implements InternetAddress {
+  _Address(this._read);
+
+  final void Function() _read;
+
+  @override
+  Uint8List get rawAddress {
+    _read();
+    return InternetAddress.loopbackIPv4.rawAddress;
+  }
+
+  @override
+  String get host => 'an address';
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   final core = testCore();
   if (core == null) {
@@ -248,6 +267,28 @@ void main() {
     await expectLater(
       CoreSocket.connect(own, '127.0.0.1', 1).timeout(_soon),
       closed,
+    );
+  });
+
+  test('a core that the address to listen on closes, as it is read, is not '
+      'listened on', () async {
+    await serve((_) {}); // Has the isolate's core, so the next is another.
+    final own = NativeCore.forServer()!;
+    expect(
+      () => own.listen(
+        _Address(own.close),
+        0,
+        shared: false,
+        headBytes: 1024,
+        headFields: 10,
+        inlineBody: 0,
+        maxConnections: 0,
+        idle: _soon,
+        head: _soon,
+        body: _soon,
+        stall: _soon,
+      ),
+      throwsStateError,
     );
   });
 

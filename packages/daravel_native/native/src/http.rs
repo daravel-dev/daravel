@@ -36,7 +36,8 @@ pub struct Limits {
     /// The engine's own limits are below and answer with a body.
     pub head_bytes: usize,
     pub head_fields: usize,
-    /// The largest body that Dart gets whole, with its request.
+    /// The largest body that is waited for, to go to Dart whole with its
+    /// request. One of any length does that came whole with its head.
     pub inline: u64,
     pub idle: Duration,
     /// From the first byte of a head to its end.
@@ -188,6 +189,8 @@ pub struct Https {
     pub more: bool,
     /// Somebody was accepted in this turn.
     pub accepted: bool,
+    /// The calls of this turn that accept a connection ([ACCEPTS]).
+    pub tries: usize,
     /// How many connections were accepted, and how those ended that are not
     /// open any more ([End]). They only grow: who asks subtracts what they were
     /// before.
@@ -328,6 +331,7 @@ impl Default for Https {
             parting: 0,
             more: false,
             accepted: false,
+            tries: 0,
             census: [0; CENSUS],
             fields: http1::Fields::new(),
             text: Vec::new(),
@@ -369,15 +373,14 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
-        let mut tries = 0;
         self.more = false;
         while let Some((l, _)) = &self.listener {
             // Also of those that give nobody: they may come without end.
-            if tries == ACCEPTS {
+            if self.tries == ACCEPTS {
                 self.more = true;
                 return;
             }
-            tries += 1;
+            self.tries += 1;
             if self.open + self.upgraded - self.parting >= self.limits.connections {
                 self.accepting = false;
                 return;
@@ -506,8 +509,9 @@ impl Https {
     // ---- answers ----
 
     /// u64 id, u16 status, u16 flags (1 close, 2 no length, 4 parts follow, 8
-    /// the request is sent away: [End::Refused]), u32 length of the lines, u64 content length, u32 length of the body,
-    /// u32 0, the lines, the body.
+    /// the request is sent away: [End::Refused]), u32 length of the lines, u64
+    /// content length, u32 length of the body, u32 0, the lines, the body: none
+    /// where parts follow.
     pub fn answer(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
         let id = r.u64()?;
@@ -759,6 +763,7 @@ impl Https {
         self.parting += self.list.iter().flatten().filter(|c| c.is_said()).count();
         let end = Instant::now() + TAKES;
         for _ in 0..=BACKLOG as usize / ACCEPTS {
+            self.tries = 0;
             self.accept(cx);
             if !self.more || Instant::now() >= end {
                 break;
@@ -1105,11 +1110,12 @@ impl Https {
     pub fn tick(&mut self, cx: &mut Cx) {
         let (now, body) = (cx.now, self.limits.body);
         let is_stuck = |c: &Option<Conn>| c.as_ref().is_some_and(|c| !c.out.is_empty() && now >= c.stall);
+        let is_untold = |c: &Option<Conn>| c.as_ref().is_some_and(|c| c.out.is_untold);
         // The requests that Dart has not taken: looked for once, for as many as
         // may end here. None is added meanwhile.
         let mut waiting: Option<HashSet<u64>> = None;
         for k in 0..self.list.len() {
-            if is_stuck(&self.list[k]) {
+            if is_stuck(&self.list[k]) || is_untold(&self.list[k]) {
                 // An event tells of room only once a good part of the
                 // system's buffer is free; a slow client may have read a
                 // little.
@@ -1215,5 +1221,45 @@ fn hex(mut n: usize) -> (usize, [u8; 18]) {
         if n == 0 {
             return (at, d);
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(miri))] // Miri has no sockets.
+mod tests {
+    use super::*;
+    use crate::batch::Queue;
+
+    /// The system had no room for an answer, which passes, and no event says
+    /// when it has. The client may take its time as before.
+    #[test]
+    fn an_answer_that_the_system_had_no_room_for_goes_out_with_a_tick() {
+        let mut poll = mio::Poll::new().unwrap();
+        let registry = poll.registry().try_clone().unwrap();
+        let (mut http, mut batch, mut queue) = (Https::default(), Batch::default(), Queue::default());
+        let mut cx = Cx {
+            registry: &registry,
+            batch: &mut batch,
+            scratch: &mut vec![0; SCRATCH],
+            budget: &mut SCRATCH.clone(),
+            queue: &mut queue,
+            now: Instant::now(),
+        };
+        let long = Duration::from_secs(60);
+        let limits = Limits { idle: long, stall: long, connections: 1, ..Https::default().limits };
+        let port = http.listen(([127, 0, 0, 1], 0).into(), false, limits, &mut cx).unwrap();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        poll.poll(&mut mio::Events::with_capacity(8), Some(Duration::from_secs(1))).unwrap();
+        http.accept(&mut cx);
+        // As a write leaves it.
+        let c = http.list[0].as_mut().unwrap();
+        c.out.keep(b"late");
+        (c.out.is_untold, c.stall) = (true, cx.now + long);
+        http.tick(&mut cx);
+        assert_eq!(http.open(), 1);
+        let mut got = [0; 4];
+        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"late");
     }
 }

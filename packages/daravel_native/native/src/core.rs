@@ -150,7 +150,7 @@ impl Core {
             return BROKEN;
         }
         self.http.upgraded = self.pipes.adopted();
-        self.http.accepted = false;
+        (self.http.accepted, self.http.tries) = (false, 0);
         if !to.is_empty() {
             self.serve();
         }

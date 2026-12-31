@@ -1136,6 +1136,41 @@ fn a_reset_is_heard_while_reading_rests() {
     assert_ne!(end.number, 0);
 }
 
+/// Dart may wait for a write to one that left HTTP, and read nothing meanwhile:
+/// it hears that the write failed, whichever of the two it said first. No event
+/// says so, for the one of the reset came while there was more to read than one
+/// go takes. Without a write, all that the client had said comes before the end,
+/// once Dart reads on.
+#[test]
+fn a_pause_hides_no_write_that_failed() {
+    let write = record(6, &[&9u64.to_le_bytes()[..], &1u32.to_le_bytes(), &[0; 4], b"x"].concat());
+    let (pause, reads_on) = (numbered(8, 9, 1, None), numbered(8, 9, 0, None));
+    for says in [&[&write, &pause][..], &[&pause, &write], &[&pause]] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let request = lab.until(1).id;
+        lab.say = record(13, &[&request.to_le_bytes()[..], &9u64.to_le_bytes(), &[0; 8]].concat());
+        lab.turn();
+        fill(&mut c);
+        reset(c);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(lab.turn().iter().all(|s| s.kind == 5));
+        assert!(lab.core.is_queued(9, true), "nothing is left to read");
+        lab.say = says.iter().flat_map(|one| one.iter().copied()).collect();
+        let is_read = says.len() == 1;
+        if is_read {
+            assert!((0..5).all(|_| lab.turn().is_empty()));
+            lab.say = reads_on.clone();
+        }
+        let said: Vec<_> = (0..5).flat_map(|_| lab.turn()).collect();
+        let (end, rest) = said.split_last().expect("nothing is told");
+        assert_eq!((end.kind, end.id, end.number != 0), (6, 9, true));
+        assert!(rest.iter().all(|s| s.kind == 5) && rest.is_empty() != is_read, "{} more", rest.len());
+        assert_eq!(lab.core.sockets(true), 0);
+    }
+}
+
 /// A read that comes back short ends the turn of a socket, unless the event said
 /// that there is an end or an error behind it: no other event says so again.
 #[test]
@@ -1227,6 +1262,28 @@ fn a_crowd_is_accepted_over_several_turns() {
     lab.turn();
     assert_eq!(lab.core.open_connections(), 300);
     drop(crowd);
+}
+
+/// Also when others connect while it accepts, which the poll tells of anew.
+#[test]
+fn a_turn_accepts_its_share_and_no_more() {
+    let _alone = CROWD.lock();
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    let _crowd: Vec<_> = (0..300).map(|_| lab.client()).collect();
+    let (addr, (begun, begins)) = (lab.addr, std::sync::mpsc::channel());
+    let others = std::thread::spawn(move || {
+        let connect = |_| {
+            let c = TcpStream::connect(addr).unwrap();
+            begun.send(()).unwrap();
+            c
+        };
+        (0..100).map(connect).collect::<Vec<_>>()
+    });
+    begins.recv().unwrap();
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 256);
+    let _others = others.join().unwrap();
+    lab.until_open(400);
 }
 
 /// Turns until one more client is heard, while everybody else has much more
