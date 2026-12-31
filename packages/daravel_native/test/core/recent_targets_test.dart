@@ -20,15 +20,19 @@ void main() {
   });
 
   /// [target] behind other bytes, as it lies in a batch.
-  Uri of(String target, [int before = 7]) => targets.read(
-    Uint8List.fromList([
+  Uri of(String target, [int before = 7]) {
+    final batch = Uint8List.fromList([
       ...List.filled(before, 0x2f),
       ...target.codeUnits,
       0x61,
-    ]),
-    before,
-    target.length,
-  );
+    ]);
+    return targets.read(
+      batch,
+      ByteData.sublistView(batch),
+      before,
+      target.length,
+    );
+  }
 
   test('a target that comes again and again is read twice', () {
     for (var i = 0; i < 5; i++) {

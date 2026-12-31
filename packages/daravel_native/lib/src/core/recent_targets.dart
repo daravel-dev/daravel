@@ -20,14 +20,14 @@ final class RecentTargets {
   /// The longest that is kept.
   static const int longest = 64;
 
-  final List<Uint8List> _bytes = List.filled(_most, Uint8List(0));
+  final List<ByteData> _bytes = List.filled(_most, ByteData(0));
   final List<Uri?> _uris = List.filled(_most, null);
 
   /// What came to each place last and was not kept.
   final Uint32List _seen = Uint32List(_most);
 
-  /// The target of [length] bytes from [at] on in [b].
-  Uri read(Uint8List b, int at, int length) {
+  /// The target of [length] bytes from [at] on in [b], which [data] views.
+  Uri read(Uint8List b, ByteData data, int at, int length) {
     if (length == 0 || length > longest) {
       return _read(String.fromCharCodes(b, at, at + length));
     }
@@ -42,21 +42,39 @@ final class RecentTargets {
         0x9E3779B1;
     final place = hash >>> 24 & _most - 1;
     final kept = _bytes[place];
-    if (kept.length == length) {
-      var i = 0;
-      while (i < length && kept[i] == b[at + i]) {
-        i++;
-      }
-      if (i == length) return _uris[place]!;
+    if (kept.lengthInBytes == length && _isSame(kept, data, at, length)) {
+      return _uris[place]!;
     }
     final uri = _read(String.fromCharCodes(b, at, end));
     final mark = hash & 0xFFFFFFFF;
     if (_seen[place] != mark) {
       _seen[place] = mark;
     } else if (!uri.hasQuery) {
-      _bytes[place] = Uint8List.fromList(Uint8List.sublistView(b, at, end));
+      _bytes[place] = ByteData.sublistView(
+        Uint8List.fromList(Uint8List.sublistView(b, at, end)),
+      );
       _uris[place] = uri;
     }
     return uri;
+  }
+
+  /// Eight bytes at once: one by one costs as much for each of them. The
+  /// last eight lie over those before.
+  static bool _isSame(ByteData kept, ByteData data, int at, int length) {
+    if (length < 8) {
+      for (var i = 0; i < length; i++) {
+        if (kept.getUint8(i) != data.getUint8(at + i)) return false;
+      }
+      return true;
+    }
+    final last = length - 8;
+    for (var i = 0; i < last; i += 8) {
+      if (kept.getUint64(i, Endian.host) !=
+          data.getUint64(at + i, Endian.host)) {
+        return false;
+      }
+    }
+    return kept.getUint64(last, Endian.host) ==
+        data.getUint64(at + last, Endian.host);
   }
 }

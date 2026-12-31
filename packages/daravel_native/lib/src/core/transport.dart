@@ -556,7 +556,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         ? 'GET'
         : String.fromCharCodes(b, p, p + methodLength);
     p += methodLength;
-    final target = _targets.read(b, p, targetLength);
+    final target = _targets.read(b, d, p, targetLength);
     p += targetLength;
     final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
     p += headers.unreadLength;
@@ -593,9 +593,10 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   static String _last = '';
 
   static String _peer(Uint8List b, ByteData d, int at) {
-    final high = d.getUint64(at + 36);
-    final low = d.getUint64(at + 44);
-    final family = b[at + 17];
+    // Compared only: in whatever order the machine reads them.
+    final high = d.getUint64(at + 36, Endian.host);
+    final low = d.getUint64(at + 44, Endian.host);
+    final family = d.getUint8(at + 17);
     if (high != _lastHigh ||
         low != _lastLow ||
         family != _lastFamily ||
