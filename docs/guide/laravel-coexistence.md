@@ -95,7 +95,9 @@ on an empty database Laravel's own migration has made them already, and
 migrations of Laravel's, as `php artisan` does with Daravel's, and those stay
 recorded. When a table goes that one of them has added a column to, that column
 does not come back with the table: `php artisan migrate` takes its migration for
-done. So roll back Laravel's migrations first.
+done. So roll back Laravel's migrations first. A migration that both know by the
+same name (`0001_01_01_000002_create_jobs_table`) is one migration for both: a
+rollback here takes its tables away too, unless they hold rows.
 
 ## Deliberate differences
 
@@ -191,11 +193,13 @@ Both can also use one `failed_jobs` table: `queue:retry` on either side puts a
 job of the other back on its queue. Daravel keeps the payload that Laravel
 wrote, but for the attempts and the retry window, which start again as with
 Laravel's own `queue:retry`; it adds the length of the window as
-`daravel:retryWindow`. Laravel writes the payload of a Daravel job anew from PHP
-arrays, where an empty object in the job's data (`{"options": {}}`) becomes an
-empty list, so let `fromJson` take both. Daravel puts back only a job whose
-connection is a `jobs` table here; retry one of Laravel's on Redis or SQS with
-`php artisan queue:retry`.
+`daravel:retryWindow`. The window starts again only for a job of Laravel 12 or
+later: its length is told from `createdAt`, which earlier payloads do not have,
+and comes out too long for a job that Laravel itself has retried before. Laravel
+writes the payload of a Daravel job anew from PHP arrays, where an empty object
+in the job's data (`{"options": {}}`) becomes an empty list, so let `fromJson`
+take both. Daravel puts back only a job whose connection is a `jobs` table here;
+retry one of Laravel's on Redis or SQS with `php artisan queue:retry`.
 
 The [parity table](parity.md) lists every mapped API and what is missing.
 **Model events.** An observer or listener runs in the application that writes.
