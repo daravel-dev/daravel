@@ -148,6 +148,10 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   /// The [CellKind] of [column].
   int kindOf(int column) => _kinds[column];
 
+  /// Eight of [bytes] from [at] on, the first of them the lowest.
+  @pragma('vm:prefer-inline')
+  int wordAt(int at) => _data.getUint64(at, Endian.little);
+
   /// Whether the cells of [column] are numbers of fixed size or booleans.
   bool isPlainNumber(int column) {
     final kind = _kinds[column];

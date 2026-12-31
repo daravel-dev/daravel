@@ -435,6 +435,9 @@ final class JsonUtf8Writer {
     if (kind == CellKind.text) {
       final start = buffer.startOf(row, column);
       final length = buffer.endOf(row, column) - start;
+      if (length == 19) {
+        return _writeMoment(buffer, start, dateOnly);
+      }
       if (length < 10 || length > 26) {
         return false;
       }
@@ -457,6 +460,70 @@ final class JsonUtf8Writer {
       return true;
     }
     return _finishDate(end - at, dateOnly);
+  }
+
+  /// [writeDateCell] for the 19 bytes `Y-m-d H:i:s` (or with `T`) that stand
+  /// at [start], as nearly every date of SQLite does: read, looked at and
+  /// written eight at a time. There is room for it.
+  bool _writeMoment(ResultBuffer buffer, int start, bool dateOnly) {
+    final yearMonth = buffer.wordAt(start); // YYYY-MM-
+    final dayTime = buffer.wordAt(start + 8); // DD HH:MM
+    final time = buffer.wordAt(start + 11); // HH:MM:SS
+    // XOR with the pattern leaves the number of a digit, and 0 for what
+    // stands between them; adding what is missing to 0x80 for the least that
+    // is too much (10 for most, 6 for the tens of minutes and seconds, 3 for
+    // those of hours, 1 between) sets the top bit of a byte that is wrong.
+    final a = yearMonth ^ 0x2D30302D30303030;
+    final b = (dayTime & 0xFFFF) ^ 0x3030;
+    final c = time ^ 0x30303A30303A3030;
+    if (((a + 0x7F76767F76767676) |
+                a |
+                (b + 0x7676) |
+                b |
+                (c + 0x767A7F767A7F767D) |
+                c) &
+            -0x7F7F7F7F7F7F7F80 !=
+        0) {
+      return false;
+    }
+    final separator = (dayTime >> 16) & 0xFF;
+    final month = ((a >> 40) & 0xF) * 10 + ((a >> 48) & 0xF);
+    final day = (b & 0xF) * 10 + (b >> 8);
+    if (separator != 0x20 && separator != 0x54 ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        (c & 0xF) * 10 + ((c >> 8) & 0xF) > 23 ||
+        day > 28 &&
+            day >
+                _daysIn(
+                  ((a & 0xF) * 10 + ((a >> 8) & 0xF)) * 100 +
+                      ((a >> 16) & 0xF) * 10 +
+                      ((a >> 24) & 0xF),
+                  month,
+                )) {
+      return false;
+    }
+    final out = _words;
+    final at = _length;
+    out
+      ..setUint8(at, 0x22) // "
+      ..setUint64(at + 1, yearMonth, Endian.little)
+      ..setUint64(
+        at + 9,
+        dateOnly
+            ? 0x30303A3030540000 | dayTime & 0xFFFF
+            : dayTime & -0xFF0001 | 0x540000,
+        Endian.little,
+      ) // DDTHH:MM
+      ..setUint64(
+        at + 17,
+        0x303030302E000000 | (dateOnly ? 0x30303A : time >>> 40),
+        Endian.little,
+      ) // :SS.0000
+      ..setUint32(at + 25, 0x225A3030, Endian.little); // 00Z"
+    _length = at + 29;
+    return true;
   }
 
   /// A date with its quotes, and what [ResultBuffer.putAscii] asks for.
