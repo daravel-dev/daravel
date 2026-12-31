@@ -2943,3 +2943,32 @@ mod local {
         }
     }
 }
+
+/// A turn that accepts somebody looks at the poll again: a request that lies
+/// there comes with it, and of one that says nothing yet no event is left that
+/// would wake Dart, though the poll tells of the room to write of each new
+/// socket.
+#[test]
+#[cfg(target_os = "linux")]
+fn who_connects_wakes_dart_once() {
+    use std::os::fd::AsRawFd;
+
+    let mut lab = Lab::new();
+    let mut to = [0; 4096];
+    let mut turn = |lab: &mut Lab| lab.core.turn(&[], &mut to, Duration::ZERO);
+    let has_event = |lab: &Lab| {
+        let mut p = libc::pollfd { fd: lab.core.poll.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut p, 1, 0) > 0 }
+    };
+    let quiet = lab.client();
+    assert!(has_event(&lab));
+    assert_eq!(turn(&mut lab), 0);
+    assert_eq!(lab.core.open_connections(), 1);
+    assert!(!has_event(&lab));
+
+    let mut asks = lab.client();
+    asks.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    assert!(turn(&mut lab) > 0);
+    assert!(!has_event(&lab));
+    drop(quiet);
+}

@@ -186,6 +186,8 @@ pub struct Https {
     pub parting: usize,
     /// More clients may wait than one turn accepts.
     pub more: bool,
+    /// Somebody was accepted in this turn.
+    pub accepted: bool,
     /// How many connections were accepted, and how those ended that are not
     /// open any more ([End]). They only grow: who asks subtracts what they were
     /// before.
@@ -325,6 +327,7 @@ impl Default for Https {
             upgraded: 0,
             parting: 0,
             more: false,
+            accepted: false,
             census: [0; CENSUS],
             fields: http1::Fields::new(),
             text: Vec::new(),
@@ -402,6 +405,7 @@ impl Https {
                         return;
                     }
                     self.open += 1;
+                    self.accepted = true;
                     self.list[k] = Some(Conn {
                         sock,
                         peer,
