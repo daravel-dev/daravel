@@ -222,7 +222,8 @@ final class PlanRun {
   /// The input that was checked, for that `Validator`.
   Map<String, Object?> get checked => {..._input, ..._data};
 
-  /// The answer of the next rule, for [take]; null when none is left.
+  /// The answer of the next rule that has to wait for it, for [take]; null
+  /// when none is left. One that has its answer at once is taken here.
   Future<String?>? next() {
     while (_at < _waiting.length) {
       final attribute = _waiting[_at];
@@ -232,8 +233,13 @@ final class PlanRun {
         final rule = rules[_next++];
         // As in the Validator: no query for what another rule refused.
         if (_failed == null || rule is EmailRule) {
-          final answer = rule.passes(context);
-          return answer is Future<String?> ? answer : Future.value(answer);
+          final answer = rule is EmailRule
+              ? rule.answer(context)
+              : rule.passes(context);
+          if (answer is Future<String?>) {
+            return answer;
+          }
+          take(answer);
         }
       }
       _at++;

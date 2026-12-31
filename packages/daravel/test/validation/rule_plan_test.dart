@@ -177,6 +177,48 @@ void main() {
     );
   });
 
+  group('a rule that has its answer at once', () {
+    test('is not waited for', () async {
+      const rules = {'a': 'required|email', 'b': 'nullable|email'};
+      await known(rules);
+      final plan = RulePlan.of(rules)!;
+      for (final (input, refused) in [
+        ({'a': 'a@x.io', 'b': 'b@x.io'}, null),
+        ({'a': 'a@x.io', 'b': null}, null),
+        ({'a': 'none', 'b': 'none'}, ['a', 'b']),
+        ({'a': 'a@x.io', 'b': 'none'}, ['b']),
+      ]) {
+        final run = plan.run(input, plan.validated(input)!, null);
+        expect(run.next(), isNull, reason: '$input');
+        expect(run.refusals?.keys, refused, reason: '$input');
+      }
+    });
+
+    test('and one behind it that throws ends the validation', () async {
+      const rules = {'a': 'required|email|exists:users', 'b': 'email'};
+      await known(rules);
+      for (final mail in ['a@x.io', 'none']) {
+        final answer = post({'a': 'a@x.io', 'b': mail}).validate(rules);
+        await expectLater(answer, throwsStateError);
+      }
+    });
+
+    test('a bail after it is kept', () async {
+      const rules = {'a': 'bail|required|email|email:strict', 'b': 'email'};
+      await known(rules);
+      final input = {'a': 'none', 'b': 'none'};
+      try {
+        await post(input).validate(rules);
+        fail('Neither is an address.');
+      } on ValidationException catch (error) {
+        expect(error.errors, {
+          'a': [isA<String>()],
+          'b': [isA<String>()],
+        });
+      }
+    });
+  });
+
   test('messages and names of the caller are in the errors', () async {
     await known(rules);
     try {
