@@ -95,22 +95,24 @@ abstract class FormRequest<D extends ValidatedData> {
     final locale = request.attributes['locale'] as String? ?? currentLocale();
     final plan = RulePlan.of(rules);
     final data = plan?.validated(input);
-    Map<String, Object>? refusals;
+    PlanRun? refused;
     if (plan != null && data != null) {
       if (plan.waits) {
-        final run = plan.run(input, _containerOrNull());
+        final run = plan.run(input, data, _containerOrNull());
         for (var answer = run.next(); answer != null; answer = run.next()) {
           run.take(await answer);
         }
-        refusals = run.refusals;
+        if (run.refusals != null) {
+          refused = run;
+        }
       }
-      if (refusals == null) {
+      if (refused == null) {
         return form.passed(request, data);
       }
     }
     final validator = Validator(
-      input,
-      refusals ?? rules,
+      refused?.checked ?? input,
+      refused?.refusals ?? rules,
       messages: messages,
       attributes: attributes,
       container: _containerOrNull(),

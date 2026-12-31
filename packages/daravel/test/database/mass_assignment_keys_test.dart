@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
@@ -79,6 +80,31 @@ void main() {
     if (pg != null && pg.isNotEmpty)
       'PostgreSQL': () => build({'DB_CONNECTION': 'pgsql', 'DB_URL': pg}),
   };
+
+  // fill() goes through a map by forEach, which a map of its own may inherit.
+  test('fill() takes what the entries of any map say', () {
+    final given = <String, Object?>{
+      'name': 'Ada',
+      'role': 'admin',
+      'meta': {'a': 1},
+    };
+    for (final attributes in <Map<String, Object?>>[
+      given,
+      UnmodifiableMapView(given),
+      _Upper(given),
+    ]) {
+      final model = Fillable()..fill(attributes);
+      final expected = Fillable();
+      for (final MapEntry(:key, :value) in attributes.entries) {
+        if (key != 'role') {
+          expected.setAttr(key, value);
+        }
+      }
+      expect(model.attributes, expected.attributes);
+      expect(model.attributes.keys, ['name', 'meta']);
+    }
+    expect((Fillable()..fill(_Upper(given)))['name'], 'ADA');
+  });
 
   group('isFillable', () {
     test('guarded columns: a plain identifier not guarded in any case; '
@@ -344,4 +370,26 @@ void main() {
       );
     }, tags: name == 'PostgreSQL' ? 'integration' : null);
   }
+}
+
+/// A map of an application: its texts are read in upper case, and all but
+/// the four members that it has to have are inherited.
+final class _Upper extends MapBase<String, Object?> {
+  _Upper(this._values);
+
+  final Map<String, Object?> _values;
+
+  @override
+  Iterable<String> get keys => _values.keys;
+  @override
+  Object? operator [](Object? key) => switch (_values[key]) {
+    final String text => text.toUpperCase(),
+    final other => other,
+  };
+  @override
+  void operator []=(String key, Object? value) => throw UnsupportedError('');
+  @override
+  Object? remove(Object? key) => throw UnsupportedError('');
+  @override
+  void clear() => throw UnsupportedError('');
 }

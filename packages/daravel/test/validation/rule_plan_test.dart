@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 
@@ -177,6 +178,69 @@ void main() {
     );
   });
 
+  test('any map of an application is read by what its entries say', () async {
+    const own = {'a': 'required|integer', 'b': 'string'};
+    await known(own);
+    final plan = RulePlan.of(own);
+    expect(plan, isNotNull);
+    for (final rules in <Map<String, Object>>[
+      UnmodifiableMapView(own),
+      _Lower(const {'a': 'REQUIRED|INTEGER', 'b': 'STRING'}),
+    ]) {
+      expect(RulePlan.of(rules), same(plan));
+      expect((await post({'a': 1, 'b': 'x', 'c': 2}).validate(rules)).toMap(), {
+        'a': 1,
+        'b': 'x',
+      });
+      await expectLater(
+        post({'a': 'no', 'b': 'x'}).validate(rules),
+        throwsA(isA<ValidationException>()),
+      );
+    }
+  });
+
+  group('a rule that has its answer at once', () {
+    test('is not waited for', () async {
+      const rules = {'a': 'required|email', 'b': 'nullable|email'};
+      await known(rules);
+      final plan = RulePlan.of(rules)!;
+      for (final (input, refused) in [
+        ({'a': 'a@x.io', 'b': 'b@x.io'}, null),
+        ({'a': 'a@x.io', 'b': null}, null),
+        ({'a': 'none', 'b': 'none'}, ['a', 'b']),
+        ({'a': 'a@x.io', 'b': 'none'}, ['b']),
+      ]) {
+        final run = plan.run(input, plan.validated(input)!, null);
+        expect(run.next(), isNull, reason: '$input');
+        expect(run.refusals?.keys, refused, reason: '$input');
+      }
+    });
+
+    test('and one behind it that throws ends the validation', () async {
+      const rules = {'a': 'required|email|exists:users', 'b': 'email'};
+      await known(rules);
+      for (final mail in ['a@x.io', 'none']) {
+        final answer = post({'a': 'a@x.io', 'b': mail}).validate(rules);
+        await expectLater(answer, throwsStateError);
+      }
+    });
+
+    test('a bail after it is kept', () async {
+      const rules = {'a': 'bail|required|email|email:strict', 'b': 'email'};
+      await known(rules);
+      final input = {'a': 'none', 'b': 'none'};
+      try {
+        await post(input).validate(rules);
+        fail('Neither is an address.');
+      } on ValidationException catch (error) {
+        expect(error.errors, {
+          'a': [isA<String>()],
+          'b': [isA<String>()],
+        });
+      }
+    });
+  });
+
   test('messages and names of the caller are in the errors', () async {
     await known(rules);
     try {
@@ -325,4 +389,22 @@ final class _Form extends FormRequest {
   @override
   ValidatedData passed(Request request, ValidatedData data) =>
       ValidatedData({...data.toMap(), 'passed': true});
+}
+
+/// Rules in capitals, given in small letters by all that [MapBase] makes.
+final class _Lower extends MapBase<String, Object> {
+  _Lower(this._texts);
+
+  final Map<String, String> _texts;
+
+  @override
+  Iterable<String> get keys => _texts.keys;
+  @override
+  Object? operator [](Object? key) => _texts[key]?.toLowerCase();
+  @override
+  void operator []=(String key, Object value) => throw UnsupportedError('');
+  @override
+  Object? remove(Object? key) => throw UnsupportedError('');
+  @override
+  void clear() => throw UnsupportedError('');
 }

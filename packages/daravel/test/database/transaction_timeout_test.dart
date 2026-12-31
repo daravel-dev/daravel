@@ -50,49 +50,68 @@ void transactionTimeoutTests(DatabaseOpener open) {
 
   test('what waits behind a nested call that hangs fails at the timeout, '
       'not when that one ends', () async {
+    final limit = _HeldLimit(timeout);
     final hung = Completer<void>();
-    late Future<void> query;
-    late Future<void> nested;
-    await expectLater(
-      db.transaction(() async {
-        final open = db.transaction(() => hung.future)..ignore();
-        query = db.table('tt_items').insert({'name': 'query'})..ignore();
-        // Until it waits, behind the hanging call and nothing else.
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        nested = db.transaction(
-          () => db.table('tt_items').insert({'name': 'nested'}),
-        )..ignore();
-        await open;
-      }, timeout: timeout),
+    final opened = Completer<void>();
+    final waiting = Completer<List<Future<void>>>();
+    final ended = expectLater(
+      limit.of(
+        () => db.transaction(() async {
+          final open = db.transaction(() {
+            opened.complete();
+            return hung.future;
+          })..ignore();
+          final query = db.table('tt_items').insert({'name': 'query'})
+            ..ignore();
+          // Until it waits, behind the hanging call and nothing else.
+          await opened.future;
+          final nested = db.transaction(
+            () => db.table('tt_items').insert({'name': 'nested'}),
+          )..ignore();
+          waiting.complete([query, nested]);
+          await open;
+        }, timeout: timeout),
+      ),
       throwsA(isA<TransactionTimeoutException>()),
     );
-    const soon = Duration(seconds: 2);
-    for (final waiting in [query, nested]) {
-      await expectLater(
-        waiting.timeout(soon),
-        throwsA(isA<TransactionTimeoutException>()),
-      );
+    final calls = await waiting.future;
+    await pumpEventQueue();
+    limit.pass();
+    await ended;
+    for (final call in calls) {
+      // Else it is the test that ends: nothing lets the nested call go on.
+      await expectLater(call, throwsA(isA<TransactionTimeoutException>()));
     }
     hung.complete();
     expect(await names(), isEmpty);
   });
 
   test('a body past the timeout rolls back and throws', () async {
+    final limit = _HeldLimit(timeout);
+    final hangs = Completer<void>();
+    final external = Completer<void>();
     final late = Completer<Object>();
-    await expectLater(
-      db.transaction(() async {
-        await db.table('tt_items').insert({'name': 'lost'});
-        // An external call that hangs, holding the transaction open.
-        await Future<void>.delayed(timeout * 3);
-        try {
-          await db.table('tt_items').insert({'name': 'after'});
-          late.complete('ran');
-        } on Object catch (error) {
-          late.complete(error);
-        }
-      }, timeout: timeout),
+    final ended = expectLater(
+      limit.of(
+        () => db.transaction(() async {
+          await db.table('tt_items').insert({'name': 'lost'});
+          // An external call that hangs, holding the transaction open.
+          hangs.complete();
+          await external.future;
+          try {
+            await db.table('tt_items').insert({'name': 'after'});
+            late.complete('ran');
+          } on Object catch (error) {
+            late.complete(error);
+          }
+        }, timeout: timeout),
+      ),
       throwsA(isA<TransactionTimeoutException>()),
     );
+    await hangs.future;
+    limit.pass();
+    await ended;
+    external.complete();
     // The connection is back and the writes are gone.
     expect(await names(), isEmpty);
     // The body's query after the timeout did not run.
@@ -201,29 +220,34 @@ void transactionTimeoutTests(DatabaseOpener open) {
     final resume = Completer<void>();
     final after = Completer<Object?>();
     final call = Completer<Object?>();
-    await expectLater(
-      db.transaction(() async {
-        try {
-          await db.transaction(() async {
-            await db.table('tt_items').insert({'name': 'inner-before'});
-            childOpen.complete();
-            await resume.future;
-            try {
-              await db.table('tt_items').insert({'name': 'inner-after'});
-              after.complete(null);
-            } on Object catch (error) {
-              after.complete(error);
-              rethrow;
-            }
-          });
-          call.complete(null);
-        } on Object catch (error) {
-          call.complete(error);
-        }
-      }, timeout: timeout),
+    final limit = _HeldLimit(timeout);
+    final ended = expectLater(
+      limit.of(
+        () => db.transaction(() async {
+          try {
+            await db.transaction(() async {
+              await db.table('tt_items').insert({'name': 'inner-before'});
+              childOpen.complete();
+              await resume.future;
+              try {
+                await db.table('tt_items').insert({'name': 'inner-after'});
+                after.complete(null);
+              } on Object catch (error) {
+                after.complete(error);
+                rethrow;
+              }
+            });
+            call.complete(null);
+          } on Object catch (error) {
+            call.complete(error);
+          }
+        }, timeout: timeout),
+      ),
       throwsA(isA<TransactionTimeoutException>()),
     );
-    expect(childOpen.isCompleted, isTrue);
+    await childOpen.future;
+    limit.pass();
+    await ended;
     // Another transaction runs in between, on the same connection.
     await db.transaction(() => db.table('tt_items').insert({'name': 'other'}));
     resume.complete();
@@ -264,23 +288,31 @@ void transactionTimeoutTests(DatabaseOpener open) {
     final timedOut = Completer<void>();
     final resume = Completer<void>();
     final query = Completer<Object?>();
-    final transaction = db.transaction(() async {
-      // Not awaited: the savepoint stays open while the level times out.
-      final child = db.transaction(() async {
-        childOpen.complete();
-        await resume.future;
-      });
-      await childOpen.future;
-      await timedOut.future;
-      try {
-        await db.table('tt_items').insert({'name': 'parent-after'});
-        query.complete(null);
-      } on Object catch (error) {
-        query.complete(error);
-      }
-      await child.then((_) {}, onError: (_) {});
-    }, timeout: timeout);
-    await expectLater(transaction, throwsA(isA<TransactionTimeoutException>()));
+    final limit = _HeldLimit(timeout);
+    final ended = expectLater(
+      limit.of(
+        () => db.transaction(() async {
+          // Not awaited: the savepoint stays open while the level times out.
+          final child = db.transaction(() async {
+            childOpen.complete();
+            await resume.future;
+          });
+          await childOpen.future;
+          await timedOut.future;
+          try {
+            await db.table('tt_items').insert({'name': 'parent-after'});
+            query.complete(null);
+          } on Object catch (error) {
+            query.complete(error);
+          }
+          await child.then((_) {}, onError: (_) {});
+        }, timeout: timeout),
+      ),
+      throwsA(isA<TransactionTimeoutException>()),
+    );
+    await childOpen.future;
+    limit.pass();
+    await ended;
     timedOut.complete();
     // Answered while the savepoint's body is still waiting.
     expect(await query.future, isA<TransactionTimeoutException>());
@@ -319,4 +351,29 @@ void transactionTimeoutTests(DatabaseOpener open) {
     });
     expect(await names(), ['outer']);
   });
+}
+
+/// Holds back the timer of a transaction's timeout until [pass]: what has to
+/// happen before the time is up has happened then, however slow the machine.
+final class _HeldLimit {
+  _HeldLimit(this._limit);
+
+  final Duration _limit;
+  void Function()? _timeIsUp;
+
+  /// What [body] gives, with its timers of the limit held back.
+  T of<T>(T Function() body) => runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, after, run) {
+        if (after != _limit) {
+          return parent.createTimer(zone, after, run);
+        }
+        _timeIsUp = run;
+        return parent.createTimer(zone, const Duration(days: 1), () {});
+      },
+    ),
+  );
+
+  void pass() => _timeIsUp!();
 }

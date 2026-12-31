@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
@@ -1428,7 +1430,11 @@ final class EmailRule extends Rule {
   };
 
   @override
-  Future<String?> passes(ValidationContext context) async {
+  Future<String?> passes(ValidationContext context) async => answer(context);
+
+  /// What [passes] gives, at once unless the DNS has to be asked.
+  @internal
+  FutureOr<String?> answer(ValidationContext context) {
     final value = context.value;
     if (value is! String || value.contains('\r') || value.contains('\n')) {
       return name;
@@ -1459,11 +1465,12 @@ final class EmailRule extends Rule {
       return name;
     }
     // Last, so an address that fails the cheap checks costs no lookup.
-    if (checks.contains('dns') &&
-        !await emailDomainResolves(value, _resolver(context))) {
-      return name;
-    }
-    return null;
+    return checks.contains('dns')
+        ? emailDomainResolves(
+            value,
+            _resolver(context),
+          ).then((resolves) => resolves ? null : name)
+        : null;
   }
 }
 

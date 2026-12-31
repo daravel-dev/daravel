@@ -48,15 +48,22 @@ final class RulePlan {
     final length = rules.length;
     // Once, and not by an iterator: every request comes through here.
     rules.forEach((key, value) {
+      if (!isText) {
+        return;
+      }
       if (value is! String) {
         isText = false;
+        return;
+      }
+      if (!isKnown) {
+        // Whether the rest is text too is all that [_another] has to know.
         return;
       }
       if (i == 0) {
         place = _place(key, value, length);
         plan = _plans[place];
       }
-      isKnown = isKnown && (plan?._has(i, key, value, length) ?? false);
+      isKnown = plan?._has(i, key, value, length) ?? false;
       i++;
     });
     return !isText
@@ -169,9 +176,22 @@ final class RulePlan {
   /// Whether there are rules for a [PlanRun].
   bool get waits => _waiting.isNotEmpty;
 
-  /// Runs the rules that [validated] left, on the [input] that it passed.
-  PlanRun run(Map<String, Object?> input, Container? container) =>
-      PlanRun._(_waiting, input, container);
+  /// Runs the rules that [validated] left, on the [input] of which it gave
+  /// [data]: at once, before anybody else can change that input. It is
+  /// copied where a rule is asked after another one has waited: one alone has
+  /// read what it needs before its query leaves.
+  PlanRun run(
+    Map<String, Object?> input,
+    ValidatedData data,
+    Container? container,
+  ) => PlanRun._(
+    _waiting,
+    _waiting.length == 1 && _waiting[0]._waiting.length == 1
+        ? input
+        : <String, Object?>{...input},
+    data as Map<String, Object?>,
+    container,
+  );
 }
 
 /// The rules of a [RulePlan] that wait, one after the other. The caller awaits
@@ -183,10 +203,17 @@ final class RulePlan {
 /// }
 /// ```
 final class PlanRun {
-  PlanRun._(this._waiting, this._input, this._container);
+  PlanRun._(this._waiting, this._input, this._data, this._container);
 
   final List<_Attribute> _waiting;
+
+  /// The input, for what a rule reads of other keys. The application may hold
+  /// it too, and change it while a rule waits.
   final Map<String, Object?> _input;
+
+  /// What the other rules have passed and the caller gives back: the values
+  /// that these rules are asked about, and no others.
+  final Map<String, Object?> _data;
   final Container? _container;
 
   // The attribute, and the rule of it that is next.
@@ -199,18 +226,27 @@ final class PlanRun {
   /// those did, for their errors.
   Map<String, Object>? refusals;
 
-  /// The answer of the next rule, for [take]; null when none is left.
+  /// The input that was checked, for that `Validator`.
+  Map<String, Object?> get checked => {..._input, ..._data};
+
+  /// The answer of the next rule that has to wait for it, for [take]; null
+  /// when none is left. One that has its answer at once is taken here.
   Future<String?>? next() {
     while (_at < _waiting.length) {
       final attribute = _waiting[_at];
       final rules = attribute._waiting;
-      final context = _context ??= attribute._asked(_input, _container);
+      final context = _context ??= attribute._asked(_data, _input, _container);
       while (context != null && _next < rules.length) {
         final rule = rules[_next++];
         // As in the Validator: no query for what another rule refused.
         if (_failed == null || rule is EmailRule) {
-          final answer = rule.passes(context);
-          return answer is Future<String?> ? answer : Future.value(answer);
+          final answer = rule is EmailRule
+              ? rule.answer(context)
+              : rule.passes(context);
+          if (answer is Future<String?>) {
+            return answer;
+          }
+          take(answer);
         }
       }
       _at++;
@@ -323,10 +359,14 @@ final class _Attribute {
     isArray: _isArray,
   );
 
-  /// The context of the rules that wait; null when [input] has nothing for them.
-  ValidationContext? _asked(Map<String, Object?> input, Container? container) {
-    final value = input[key];
-    return value == null && (_isNullable || !input.containsKey(key)) ||
+  /// The context of the rules that wait; null when [data] has nothing for them.
+  ValidationContext? _asked(
+    Map<String, Object?> data,
+    Map<String, Object?> input,
+    Container? container,
+  ) {
+    final value = data[key];
+    return value == null && (_isNullable || !data.containsKey(key)) ||
             value is String && isBlank(value)
         ? null
         : _context(value, input, present: true, container: container);
