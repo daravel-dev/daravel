@@ -83,49 +83,68 @@ void main() {
     });
   });
 
-  test('one put looks at 64 deadlines at most, the next ones at the '
-      'rest', () async {
+  for (final (what, gone, first) in [
+    ('', 64, false),
+    (', nor behind one that is there', 300, true),
+  ]) {
+    test(
+      'deadlines of entries that are gone hide no expired one$what',
+      () async {
+        final store = storeOf(1000);
+        for (var i = 0; i < gone; i++) {
+          await store.put('gone-$i', 1, ttl: second * 60);
+        }
+        await store.put('revoked', 1, ttl: const Duration(hours: 1));
+        await store.put('spent', 1, ttl: second * 61);
+        if (first) {
+          await store.put('first', 1, ttl: second * 59);
+        }
+        for (var i = store.size; i < 1000 + gone; i++) {
+          await store.put('key-$i', 1, ttl: const Duration(hours: 2));
+        }
+        expect(dropped, [for (var i = 0; i < gone; i++) 'gone-$i']);
+        dropped.clear();
+        now = now.add(second * 62);
+        await store.put('new-1', 1);
+        if (first) {
+          await store.put('new-2', 1); // Two have expired.
+        }
+        expect(dropped, isEmpty);
+      },
+    );
+  }
+
+  test('nor do those of entries that were given more time', () async {
     final store = storeOf(1000);
     for (var i = 0; i < 1000; i++) {
-      await store.put('key-$i', 1, ttl: second * (i < 998 ? 60 : 61));
+      await store.put('key-$i', 1, ttl: second * (i < 999 ? 60 : 61));
     }
     await store.put('full', 1);
     expect(dropped, ['key-0']);
-    // The deadlines before the last two have moved.
-    for (var i = 1; i < 998; i++) {
+    for (var i = 1; i < 999; i++) {
       await store.touch('key-$i', const Duration(hours: 1));
     }
-    await store.get('key-998');
+    await store.get('full');
     await store.get('key-999');
     dropped.clear();
     now = now.add(const Duration(minutes: 2));
-    var puts = 0;
-    while (store.size == 1000 && puts < 100) {
-      await store.put('new-${puts++}', 1);
-    }
-    // 998 deadlines come first: 15 times 64, and the rest in the 16th put.
-    expect(puts, 16);
-    expect(dropped, ['full', for (var i = 1; i < 15; i++) 'key-$i']);
-    expect(await store.get('key-998'), isNull);
+    await store.put('new', 1);
+    expect(dropped, isEmpty);
+    expect(store.size, 1000);
+    expect(await store.get('key-999'), isNull);
   });
 
-  test('an expired one that is the least recently used goes unfound, and '
-      'does not count as live', () async {
-    final store = storeOf(1000);
-    await store.put('gone', 1);
-    await store.put('late', 1, ttl: const Duration(seconds: 61));
-    for (var i = 0; i < 999; i++) {
-      await store.put('key-$i', 1, ttl: const Duration(minutes: 1));
+  test('prune takes the expired ones of a store that was full', () async {
+    final store = storeOf(10);
+    for (var i = 0; i < 12; i++) {
+      await store.put('key-$i', 1, ttl: second * (20 - i));
     }
-    expect(dropped, ['gone']);
-    for (var i = 0; i < 999; i++) {
-      await store.touch('key-$i', const Duration(hours: 1));
+    now = now.add(second * 13);
+    expect(await store.pruneExpired(), 5, reason: 'key-7 to key-11');
+    expect(await store.pruneExpired(), 0);
+    for (var i = 2; i < 12; i++) {
+      expect(await store.get('key-$i'), i < 7 ? 1 : null, reason: 'key-$i');
     }
-    now = now.add(const Duration(minutes: 2));
-    await store.put('new', 1);
-    expect(store.size, 1000);
-    expect(dropped, ['gone']);
-    expect(store.liveEvictions, 1);
   });
 
   test('whatever happens to it, a live value goes only when no expired one is '
@@ -168,6 +187,8 @@ void main() {
           case 3 when random.nextInt(40) == 0:
             await store.flush();
             model.clear();
+          case 4 when random.nextInt(10) == 0:
+            await store.pruneExpired();
           default:
             await store.put(key, 1, ttl: ttl);
             model
