@@ -278,6 +278,14 @@ server.
 Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
 
+Spatie menyimpan daftar role dan permission di cache Laravel selama 24 jam,
+jadi Laravel bisa belum mengenal permission yang dibuat di sini, atau belum
+tahu bahwa sebuah role kehilangan permission. Perubahan lewat Daravel menghapus
+daftar itu bila keduanya memakai satu cache store (`database` atau `redis`)
+dengan `CACHE_PREFIX` yang sama. Kalau tidak, jalankan
+`php artisan permission:cache-reset` sesudahnya. Role dan permission yang
+dimiliki sebuah model selalu dibaca dari database.
+
 Mengosongkan cache tidak mengubah hal ini: versi bersama lalu mendapat
 nilai baru, dan setiap server membaca ulang role dan permission. Selama
 cache store tidak bisa dihubungi, pengecekan membaca database kira-kira

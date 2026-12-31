@@ -24,7 +24,8 @@ RUN composer require spatie/laravel-permission:^6.0 --no-interaction -q \
  && php -r '$f = "app/Models/User.php"; file_put_contents($f, str_replace("class User extends Authenticatable\n{", "class User extends Authenticatable\n{\n    use \Spatie\Permission\Traits\HasRoles;\n", file_get_contents($f)));'
 DOCKER
 
-DB=(-e DB_CONNECTION=sqlite -e DB_DATABASE=/shared/app.sqlite)
+# One cache too: Spatie keeps its list of roles and permissions there.
+DB=(-e DB_CONNECTION=sqlite -e DB_DATABASE=/shared/app.sqlite -e CACHE_STORE=database -e CACHE_PREFIX=shop_)
 laravel() { # php code
   docker run --rm -v "$WORK/permission:/shared" --entrypoint php "${DB[@]}" \
     daravel-interop-laravel-permission artisan tinker --execute="$1" 2>&1 | grep -v '^$' | tail -1

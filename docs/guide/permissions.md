@@ -255,6 +255,13 @@ cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
+Spatie keeps the list of roles and permissions in Laravel's cache for 24 hours,
+so Laravel may not know a permission that was created here, or that a role lost
+one. A change made through Daravel drops that list when both use one cache store
+(`database` or `redis`) with the same `CACHE_PREFIX`. Otherwise run
+`php artisan permission:cache-reset` after it. Which roles and permissions a
+model has is read from the database each time.
+
 Clearing the cache changes nothing in this: the shared version then gets a
 new value, and each server reads roles and permissions again. While the
 cache store cannot be reached, checks read the database about once a second

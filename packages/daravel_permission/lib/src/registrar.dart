@@ -243,6 +243,11 @@ final class PermissionRegistrar {
   bool _isFresh(DateTime expires, DateTime now) =>
       expires.isAfter(now) && !expires.isAfter(now.add(config.cacheTtl));
 
+  /// Where spatie/laravel-permission keeps its roles and permissions, for a
+  /// day (`permission.cache.key`). A Laravel application on the same store and
+  /// prefix reads them again after a change made here.
+  static const String _laravelKey = 'spatie.permission.cache';
+
   Future<int> _version() async {
     final known = _knownVersion;
     if (known != null && _isWithin(versionCheck, _checkedAt)) {
@@ -382,8 +387,10 @@ final class PermissionRegistrar {
     _checkedAt = _wallClock();
     var written = false;
     try {
-      await _write(_shared(), version, change);
+      final store = _shared();
+      await _write(store, version, change);
       written = true;
+      await store.forget(_laravelKey);
     } finally {
       await _publish(written ? version : null);
     }

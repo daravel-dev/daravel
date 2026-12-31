@@ -229,6 +229,28 @@ void main() {
     });
   }
 
+  test('a change drops the list that a Laravel application on the same cache '
+      'keeps for a day', () async {
+    final a = await server(cacheStore: 'database');
+    await seed(a);
+    await a.run(() async {
+      final kept = DB
+          .table('cache')
+          .where('key', '${Cache.store().prefix}spatie.permission.cache');
+      Future<void> laravelKeeps() => DB.table('cache').insert({
+        'key': '${Cache.store().prefix}spatie.permission.cache',
+        'value': 'a:0:{}',
+        'expiration': 2000000000,
+      });
+      await laravelKeeps();
+      await Permission.findOrCreate('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'a new permission');
+      await laravelKeeps();
+      await (await Role.findByName('other')).givePermissionTo('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'one given to a role');
+    });
+  });
+
   test('a COMMIT without an answer while the store is down too leaves no '
       'uncaught error, and is told once the store is back', () async {
     final shared = SwitchedStore();

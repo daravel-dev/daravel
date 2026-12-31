@@ -17,3 +17,4 @@
 - A job without data runs after `php artisan queue:retry`, which stores its empty `data` as `[]`: it ended in `failed_jobs` again as a payload that does not decode.
 - A notification that Laravel stored with an empty array (`[]` in `data`) is read as one without data; `user.notifications()` threw for every notification of that user.
 - The migrations `CreateCacheTable` and `CreateJobsTable` make only the tables that are missing. On the database of a Laravel 10 application or older, whose own migrations of `jobs`, `failed_jobs` and `cache` have other names, `dartisan migrate` stopped at a table that exists.
+- A change of roles or permissions made through `daravel_permission` drops the list that spatie/laravel-permission keeps in the cache for 24 hours, when the Laravel application uses the same cache store and `CACHE_PREFIX`. Until then Laravel did not know a permission created here, and went by the permissions a role had before.
