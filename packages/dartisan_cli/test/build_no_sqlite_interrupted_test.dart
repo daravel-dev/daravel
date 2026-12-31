@@ -7,6 +7,19 @@ import 'package:dartisan_cli/src/project_commands.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+/// Tells each line that a build prints.
+final class _Lines implements Stdout {
+  _Lines(this.onLine);
+
+  final void Function(String line) onLine;
+
+  @override
+  void writeln([Object? object = '']) => onLine('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `dartisan build --no-sqlite` writes into the project's pubspec.yaml while
 /// it compiles: what becomes of the file when something comes between.
 void main() {
@@ -188,6 +201,19 @@ void main(List<String> arguments) {
         await build([], Completer()).timeout(const Duration(seconds: 20)),
         3,
       );
+    });
+
+    test('one that gets no lock says so, and builds', () async {
+      // In place of the file, as nobody can open it.
+      Directory(p.join(root.path, '.dart_tool', 'dartisan_build.lock'))
+          .createSync(recursive: true);
+      final said = <String>[];
+      final code = await IOOverrides.runZoned(
+        () => build(['--no-sqlite', '--force'], Completer()),
+        stderr: () => _Lines(said.add),
+      );
+      expect(code, 3);
+      expect(said, [allOf(contains('dartisan_build.lock'), contains('lock'))]);
     });
 
     test('the next one has the lock again', () async {

@@ -2756,13 +2756,15 @@ final class BuildCommand extends Command<int> {
     String root, {
     required bool alone,
   }) async {
+    final path = p.join(
+      hooksPubspec(root).parent.path,
+      '.dart_tool',
+      'dartisan_build.lock',
+    );
     RandomAccessFile? file;
     try {
-      final directory = Directory(
-        p.join(hooksPubspec(root).parent.path, '.dart_tool'),
-      )..createSync();
-      file = await File(p.join(directory.path, 'dartisan_build.lock'))
-          .open(mode: FileMode.append);
+      Directory(p.dirname(path)).createSync();
+      file = await File(path).open(mode: FileMode.append);
       try {
         await file.lock(alone ? FileLock.exclusive : FileLock.shared);
       } on FileSystemException {
@@ -2775,8 +2777,12 @@ final class BuildCommand extends Command<int> {
         );
       }
       return file;
-    } on FileSystemException {
-      // A file system without locks: it builds as before.
+    } on FileSystemException catch (error) {
+      // A file system without locks, or the file of another user.
+      stderr.writeln(
+        'No lock on $path (${error.osError?.message ?? error.message}): run no '
+        'other `dartisan build` of this project until this one has ended.',
+      );
       await file?.close();
       return null;
     }
