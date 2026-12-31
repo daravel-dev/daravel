@@ -39,6 +39,7 @@ import 'json_reader.dart';
 import 'multipart.dart';
 import 'request_uri.dart';
 import 'server_transport.dart';
+import 'throttled.dart';
 import 'uploaded_file.dart';
 
 /// Rewrites an input value; used by `TrimStrings` and
@@ -465,6 +466,11 @@ final class Request {
   /// is an object more for the garbage collector on every request.
   @internal
   BodyLimitArrival? bodyLimitArrival;
+
+  /// What the `throttle` middleware around this place have counted, the
+  /// innermost first; null for none.
+  @internal
+  Throttled? throttled;
 
   /// Whether `BodyLimitsMiddleware` left the refusal of the body to the
   /// kernel, which knows the route's own limit (`deferBodyRefusal`).

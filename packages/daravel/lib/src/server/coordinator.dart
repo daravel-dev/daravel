@@ -1304,6 +1304,12 @@ final class LocalCoordinatorChannel implements TypedCoordinatorChannel {
     Object message, {
     Duration timeout = const Duration(seconds: 1),
   }) => coordinator._handleHere(service, '', message, timeout);
+
+  /// [callTyped] of a service that answers at once: its answer itself, or its
+  /// error thrown.
+  @internal
+  Object? callHere(String service, Object message) =>
+      coordinator._invoke(service, '', message);
 }
 
 /// Request/response over [SendPort] with correlation ids and timeouts.
