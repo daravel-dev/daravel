@@ -5,6 +5,8 @@ name: Laravel interop
 # week, for the other side moves too: each script takes the newest release of a
 # version from Packagist and npm. And for a pull request that changes them.
 on:
+  push:
+    branches: [zz-interop-138]
   schedule:
     - cron: "0 5 * * 1"
   workflow_dispatch:
