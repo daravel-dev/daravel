@@ -853,11 +853,12 @@ final class Application {
   bool get servesBroadcastingOnly => _broadcastingOnly != null;
 
   /// The configuration checks [boot] runs besides `ConfigValidator`'s
-  /// defaults: the database's, the queue's and those packages registered
-  /// with [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs
-  /// them too.
+  /// defaults: the database's, the mail's, the queue's and those packages
+  /// registered with [ApplicationBuilder.withConfigCheck]. `dartisan doctor`
+  /// runs them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
+    MailConfig.check,
     _checkQueueConfig,
     ..._builder._configChecks,
   ]);
@@ -1147,6 +1148,7 @@ final class Application {
         AuthConfig.check,
         HashConfig.check,
         DatabaseConfig.check,
+        MailConfig.check,
         ..._builder._configChecks,
       ],
     );

@@ -32,6 +32,8 @@ MAIL_FROM_NAME="${APP_NAME}"
   smtps, dan `tls` mewajibkan STARTTLS. `MAIL_EHLO_DOMAIN` menetapkan nama
   EHLO (host dari `APP_URL` secara default) dan `MAIL_TIMEOUT` batas waktu
   setiap langkah SMTP (30s).
+- `MAIL_SCHEME` mengenal `smtp` dan `smtps`. Nilai lain, misalnya `tls`,
+  dianggap `smtp`, dan peringatan saat boot menyebutkannya.
 
 SMTP sudah tertanam (Dart murni): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`,
 satu koneksi per pesan. Seperti di Laravel, login hanya dilakukan kalau
