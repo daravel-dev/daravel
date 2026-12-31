@@ -245,6 +245,31 @@ void main() {
           expect(await goes(1), isFalse, reason: 'it may be running');
         });
       }, skip: engine == RedisQueueEngine.list ? 'streams only' : false);
+
+      for (final command in [
+        if (engine == RedisQueueEngine.list) 'ltrim' else 'xdel',
+        'zremrangebyrank',
+      ]) {
+        test('a user who may not run $command clears nothing', () async {
+          await app.run(() async {
+            await Queue.push(const _Invoice(1));
+            await Queue.push(
+              const _Invoice(2),
+              delay: const Duration(minutes: 5),
+            );
+            final without = await urlWithout(command);
+            await expectLater(
+              clearOver(without),
+              throwsA(isA<RedisCommandException>()),
+            );
+            expect(await queue.size('default'), 2);
+            expect(await goes(1), isFalse);
+            expect((await queue.pop('default'))?.payload.data['number'], 1);
+            expect(await queue.clear('default'), 2);
+            expect(await goes(2), isTrue, reason: 'its payload was there');
+          });
+        });
+      }
     }, skip: skip);
   }
 }

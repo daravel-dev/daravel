@@ -781,6 +781,10 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   /// owner of a unique lock and that no worker has: not reserved, or for
   /// longer than [retryAfter] (`ARGV[5]`).
   ///
+  /// It reads all that it needs, then takes the ids out of the queue, and
+  /// deletes the jobs last: a command that the server refuses (an ACL) ends
+  /// it while they are whole.
+  ///
   /// What it could not find out counts against giving a lock back: a job that
   /// `XPENDING` does not answer for (an ACL without it, say), and one whose
   /// payload cannot be read. Such a lock lives until its time is up, a year
@@ -833,15 +837,18 @@ for _, job in ipairs(jobs) do
       end
     end
   end
-  redis.call('DEL', ARGV[1] .. id)
-  if entry then
-    redis.call('XDEL', KEYS[1], entry)
-  end
   gone[from] = gone[from] + 1
   answer[1] = answer[1] + 1
   if bytes >= $_clearBytes then
     break
   end
+end
+-- A server does not take back what a script did before a command that it
+-- refuses: this one takes nothing, and asks whether the next may.
+if ARGV[2] == 'stream' then
+  redis.call('XDEL', KEYS[1], '0-0')
+else
+  redis.call('LTRIM', KEYS[1], 0, -1)
 end
 for from = 2, 3 do
   if gone[from] > 0 then
@@ -850,6 +857,12 @@ for from = 2, 3 do
 end
 if gone[1] > 0 and ARGV[2] ~= 'stream' then
   redis.call('LTRIM', KEYS[1], gone[1], -1)
+end
+for i = 1, answer[1] do
+  if jobs[i][3] then
+    redis.call('XDEL', KEYS[1], jobs[i][3])
+  end
+  redis.call('DEL', ARGV[1] .. jobs[i][1])
 end
 if #jobs == take or answer[1] < #jobs then
   answer[2] = 1
