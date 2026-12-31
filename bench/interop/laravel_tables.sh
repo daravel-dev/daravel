@@ -100,8 +100,9 @@ for major in $VERSIONS; do
   artisan migrate:rollback --force >/dev/null
   check "Laravel's rollback leaves Daravel's batch" '"n":5' "$(rows "select count(*) as n from pages")"
   sql "insert into migrations (migration, batch) values ('2030_01_01_000000_create_theirs_table', 9)"
-  check "Daravel's rollback passes over one of Laravel's" 'Migration not found: [2030_01_01_000000_create_theirs_table]' \
-    "$(dartisan migrate:rollback --force)"
+  passed=$(dartisan migrate:rollback --force)
+  check "Daravel's rollback passes over one of Laravel's" 'Migration not found: [2030_01_01_000000_create_theirs_table]' "$passed"
+  check "without an error" "exit=0" "$passed"
   check "which stays recorded" '"batch":9' "$(rows "select batch from migrations where migration like '%theirs%'")"
   sql "delete from migrations where batch = 9"
   dartisan migrate:rollback --force >/dev/null
