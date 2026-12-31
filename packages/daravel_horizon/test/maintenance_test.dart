@@ -69,16 +69,30 @@ void main() {
     await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
     await app.run(() async {
       await Queue.push(const _Mark(), queue: 'held');
+      for (var i = 0; i < 40; i++) {
+        await Queue.push(const _Mark(), queue: 'scaled');
+      }
       await Queue.push(const _Mark(), queue: 'forced');
     });
     final master = HorizonMaster(
       downApp,
       const HorizonConfig(
         heartbeat: Duration(milliseconds: 500),
+        jobsPerProcess: 1,
         plans: [
           SupervisorPlan(
             name: SupervisorName('held'),
             queues: [QueueName('held')],
+            balance: BalanceStrategy.off,
+            sleep: Duration(milliseconds: 50),
+          ),
+          SupervisorPlan(
+            name: SupervisorName('scaled'),
+            queues: [QueueName('scaled')],
+            autoScalingStrategy: AutoScalingStrategy.size,
+            maxProcesses: 3,
+            balanceMaxShift: 3,
+            balanceCooldown: Duration(milliseconds: 200),
             sleep: Duration(milliseconds: 50),
           ),
           SupervisorPlan(
@@ -96,15 +110,22 @@ void main() {
       coordinator: coordinator.listen(),
       store: LocalCoordinatorChannel(coordinator),
       failedJobs: app.container.make<QueueManager>().processor.failedJobs,
+      isDownForMaintenance: app.container
+          .make<QueueManager>()
+          .isDownForMaintenance,
     );
     addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
     await master.start();
     await until(() => ran('forced'), 'the job of the forced supervisor');
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
     expect(ran('held'), isFalse, reason: 'the application is down');
+    int workers(String plan) =>
+        ((master.status()['supervisors']! as Map)[plan] as List).length;
+    expect(workers('scaled'), 1, reason: 'more would only wait');
 
     await app.maintenanceMode.deactivate();
     await until(() => ran('held'), 'the held job after `up`');
+    await until(() => ran('scaled'), 'a job of the third after `up`');
     await master.stop(timeout: const Duration(seconds: 20));
   }, timeout: const Timeout(Duration(minutes: 2)));
 

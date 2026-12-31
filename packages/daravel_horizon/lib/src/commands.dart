@@ -198,6 +198,7 @@ final class HorizonCommand extends DaravelCommand {
         horizonStore: horizonStoreOf(app.container),
         failedJobs: queues.processor.failedJobs,
         signals: queues.signalStore,
+        isDownForMaintenance: queues.isDownForMaintenance,
         name: _name(app),
         onEvent: horizonEvents(app),
         failsAfterTimeout: queues.processor.failsAfterTimeout,
