@@ -249,6 +249,7 @@ void main() {
       for (final command in [
         if (engine == RedisQueueEngine.list) 'ltrim' else 'xdel',
         'zremrangebyrank',
+        'hget',
       ]) {
         test('a user who may not run $command clears nothing', () async {
           await app.run(() async {
