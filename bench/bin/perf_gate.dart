@@ -977,6 +977,10 @@ const List<_Route> _routes = [
 /// The secret of the one token there is, in the format of Sanctum.
 const String _tokenSecret = 'perf-gate-token-0123456789abcdefghijklmn';
 
+/// How long the token stays used and the value cached. The clock stands still
+/// while requests are counted; also without that, no run is as long as this.
+const Duration _longerThanARun = Duration(days: 365);
+
 /// The application: Chirper's two models and middleware, in production
 /// mode, with fixed values for everything a request reads.
 ///
@@ -1021,8 +1025,14 @@ Application _createApp(
       CreatePersonalAccessTokensTable(),
     ])
     .withAuth(
-      (auth) =>
-          auth.token<User>('token', ModelUserProvider<User>(User.definition)),
+      (auth) => auth.register(
+        'token',
+        TokenGuard<User>(
+          name: 'token',
+          provider: ModelUserProvider<User>(User.definition),
+          lastUsedDebounce: _longerThanARun,
+        ),
+      ),
     )
     .withRateLimits(
       (limiter) => limiter.define(
@@ -1091,7 +1101,7 @@ Application _createApp(
               return Response.json(
                 await Cache.store('process').remember(
                   'session:$id',
-                  const Duration(minutes: 1),
+                  _longerThanARun,
                   () => {'id': id, 'name': user['name']},
                 ),
               );
