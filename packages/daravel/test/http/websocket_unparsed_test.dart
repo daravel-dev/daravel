@@ -249,23 +249,31 @@ void main() {
       client.socket.destroy();
     });
 
-    test('the handler cancels its subscription: the rest is read and '
-        'dropped, and a CLOSE in it ends the session with its code', () async {
-      final bytes = BytesBuilder(copy: false)
-        ..add(numbered(40))
-        ..add(RawWsClient.frame(0x8, const [0x0F, 0xA0]))
-        ..add(numbered(10, from: 40));
-      final client = await withUnparsed(
-        '/later-cancel?id=c&delay=500',
-        bytes.takeBytes(),
-      );
-      expect(await client.closeFrame(), 4000);
-      expect(count('unparsed'), 0, reason: 'read and dropped by then');
-      await sessionsEnd();
-      expect(seen['c'], ['0', 'done:4000']);
-      expect(count('unparsed'), 0);
-      client.socket.destroy();
-    });
+    for (final more in [0, 10]) {
+      test('the handler cancels its subscription: the rest is read and '
+          'dropped, and a CLOSE in it ends the session with its code, '
+          '$more messages after it', () async {
+        final bytes = BytesBuilder(copy: false)
+          ..add(numbered(40))
+          ..add(RawWsClient.frame(0x8, const [0x0F, 0xA0]))
+          ..add(numbered(more, from: 40));
+        final client = await withUnparsed(
+          '/later-cancel?id=c&delay=500',
+          bytes.takeBytes(),
+        );
+        // A client that sends on after its CLOSE, which it may not, may miss
+        // the answer: the server closes with that unread, and the system
+        // then resets the connection and drops what the client has not read.
+        if (more == 0) {
+          expect(await client.closeFrame(), 4000);
+          expect(count('unparsed'), 0, reason: 'read and dropped by then');
+        }
+        await sessionsEnd();
+        expect(seen['c'], ['0', 'done:4000']);
+        expect(count('unparsed'), 0);
+        client.socket.destroy();
+      });
+    }
 
     test('the handler closes the socket', () async {
       final client = await withUnparsed(
