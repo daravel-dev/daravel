@@ -182,11 +182,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
       return;
     }
     final given = query.given.remove(this) ?? const {};
+    final declared =
+        query.declared.remove(this) ?? toRelationships(query.request);
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
-    for (final MapEntry(key: name, value: relationship) in toRelationships(
-      query.request,
-    ).entries) {
+    for (final MapEntry(key: name, value: relationship) in declared.entries) {
       final nested =
           requested[name] ??
           (_includesLoaded && model.relationLoaded(name) ? .none : null);
@@ -381,23 +381,20 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         model.makeHidden([name]);
       }
     }
-    final nesting = [
-      for (final name in requested.names)
-        if (!requested[name]!.isEmpty) name,
-    ];
-    if (nesting.isEmpty) {
-      return;
-    }
     // Declared again: what was declared before the load may hold its absence.
     final loaded = [
       for (final (resource, model) in parents)
         (
-          resource.toRelationships(query.request),
+          query.declared[resource] = resource.toRelationships(query.request),
           model,
           query.given[resource] ??= {},
         ),
     ];
-    for (final name in nesting) {
+    for (final name in requested.names) {
+      final nested = requested[name]!;
+      if (nested.isEmpty) {
+        continue;
+      }
       final byDefinition = <Object, List<JsonApiResource<Object?>>>{};
       for (final (relationships, model, given) in loaded) {
         final relationship = relationships[name];
@@ -419,7 +416,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         }
       }
       for (final group in byDefinition.values) {
-        await _loadMissing(query, group, requested[name]!);
+        await _loadMissing(query, group, nested);
       }
     }
   }

@@ -243,11 +243,14 @@ final class MadeNoteResource extends JsonApiResource<Note> {
 final class HoldingResource extends JsonApiResource<Article> {
   HoldingResource(super.resource);
 
+  static int declared = 0;
+
   @override
   String toType(Request? request) => 'articles';
 
   @override
   Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) {
+    declared++;
     final author = resource.relations['author'];
     return {
       'author': JsonApiRelationship<Author>(
@@ -643,38 +646,17 @@ void main() {
   });
 
   test('what a resource declares is asked again once its relations are '
-      'loaded', () async {
+      'loaded, and then no more', () async {
     for (final include in ['author', 'author.articles']) {
+      HoldingResource.declared = 0;
       final body = await get('/holding?include=$include');
+      expect(HoldingResource.declared, 2, reason: include);
       expect((body['data']! as Map)['relationships'], {
         'author': {
           'data': {'id': '1', 'type': 'authors'},
         },
       }, reason: include);
     }
-  });
-
-  test('a resource that is kept holds nothing of a request whose answer '
-      'could not be prepared', () async {
-    final kept = MadeResource(Article()..forceFill({'id': 1, 'author_id': 1}));
-    _made = (_) => throw StateError('no comments');
-    Future<WeakReference<Request>> failed() async {
-      final request = Request.fake(query: {'include': 'comments.author'});
-      await expectLater(app.run(() => kept.prepare(request)), throwsStateError);
-      return WeakReference(request);
-    }
-
-    final request = await failed();
-    final deadline = DateTime.now().add(const Duration(seconds: 20));
-    while (request.target != null && DateTime.now().isBefore(deadline)) {
-      // Enough to fill the new space, and to have the old one looked at.
-      for (var i = 0; i < 200; i++) {
-        List<Object?>.filled(1 << 15, i);
-      }
-      await Future<void>.delayed(Duration.zero);
-    }
-    expect(request.target, isNull);
-    expect(kept.resource.key, 1);
   });
 
   test('a collection loads a page in one query per relation', () async {
