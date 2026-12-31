@@ -219,6 +219,45 @@ void main() {
       );
     });
 
+    test('one moment behind another that differs in one part', () {
+      final first = DateTime.utc(2024, 2, 3, 4, 5, 6, 7, 8);
+      final moments = [
+        first,
+        first,
+        for (final next in [
+          first.copyWith(year: 1924),
+          first.copyWith(month: 3),
+          first.copyWith(day: 4),
+          first.copyWith(hour: 5),
+          first.copyWith(minute: 6),
+          first.copyWith(second: 7),
+          first.copyWith(millisecond: 8),
+          first.copyWith(microsecond: 9),
+          first.copyWith(microsecond: 108),
+        ]) ...[next, first],
+      ];
+      final start = DateTime.utc(2000).microsecondsSinceEpoch;
+      final models = Dated.definition.hydrateAll(
+        ResultBuffer(
+          ColumnTable(['at'], Uint8List.fromList([CellKind.pgTimestamp])),
+          moments.length,
+          Uint8List.fromList([
+            for (final moment in moments)
+              ...int64(moment.microsecondsSinceEpoch - start),
+          ]),
+          Int32List.fromList([
+            for (var i = 0; i < moments.length; i++) ...[8 * i, 8 * i + 8],
+          ]),
+        ),
+      );
+      expect(
+        utf8.decode((Response.json(models).body as BytesBody).bytes),
+        jsonEncode([
+          for (final moment in moments) {'at': moment.toIso8601String()},
+        ]),
+      );
+    });
+
     test('PostgreSQL: random moments, and the first and last there are', () {
       final random = Random(38);
       const first = -730119 * day, last = 2921940 * day - 1;

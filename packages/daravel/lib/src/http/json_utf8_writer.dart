@@ -243,6 +243,20 @@ final class JsonUtf8Writer {
   late ByteData _words = ByteData.sublistView(_buffer);
   int _length = 0;
 
+  /// The date of a driver written last, as [ResultBuffer.momentAt] has it,
+  /// and its 24 bytes from the year on. The next one is often the same:
+  /// `updated_at` of a row that nobody changed after its `created_at`.
+  int _moment = -1;
+  int _yearMonth = 0;
+  int _dayTime = 0;
+  int _seconds = 0;
+
+  /// The same for a date that is text (see [_writeMoment]): the words it was
+  /// read in, of one that was found to be a date.
+  int _textYearMonth = 0x2D31302D30303032; // 2000-01-
+  int _textDayTime = 0x30303A3030203130; // 01 00:00
+  int _textTime = 0x30303A30303A3030; // 00:00:00
+
   static Object? _refuse(Object? value) =>
       throw JsonUnsupportedObjectError(value);
 
@@ -517,45 +531,47 @@ final class JsonUtf8Writer {
     if (dateOnly) {
       moment &= -1 << 37;
     }
-    final year = moment >> 46;
-    final century = year ~/ 100;
+    if (moment != _moment) {
+      _keepMoment(moment);
+    }
     final micros = moment & 0xFFFFF;
-    final hundredths = micros ~/ 100;
-    final first = hundredths ~/ 100;
     final at = _length;
     _words
       ..setUint8(at, 0x22) // "
-      ..setUint64(
-        at + 1,
-        0x2D00002D00000000 |
-            _digits(century) |
-            _digits(year - 100 * century) << 16 |
-            _digits((moment >> 42) & 0xF) << 40,
-        Endian.little,
-      ) // YYYY-MM-
-      ..setUint64(
-        at + 9,
-        0x00003A0000540000 |
-            _digits((moment >> 37) & 0x1F) |
-            _digits((moment >> 32) & 0x1F) << 24 |
-            _digits((moment >> 26) & 0x3F) << 48,
-        Endian.little,
-      ) // DDTHH:MM
-      ..setUint64(
-        at + 17,
-        0x2E00003A |
-            _digits((moment >> 20) & 0x3F) << 8 |
-            _digits(first) << 32 |
-            _digits(hundredths - 100 * first) << 48,
-        Endian.little,
-      ) // :SS.ffff
+      ..setUint64(at + 1, _yearMonth, Endian.little)
+      ..setUint64(at + 9, _dayTime, Endian.little)
+      ..setUint64(at + 17, _seconds, Endian.little)
       ..setUint32(
         at + 25,
-        0x225A0000 | _digits(micros - 100 * hundredths),
+        0x225A0000 | _digits(micros - 100 * (micros ~/ 100)),
         Endian.little,
       ); // ffZ"
     _length = at + 29;
     return true;
+  }
+
+  /// Works out the words of [moment].
+  void _keepMoment(int moment) {
+    final year = moment >> 46;
+    final century = year ~/ 100;
+    final hundredths = (moment & 0xFFFFF) ~/ 100;
+    final first = hundredths ~/ 100;
+    _yearMonth =
+        0x2D00002D00000000 |
+        _digits(century) |
+        _digits(year - 100 * century) << 16 |
+        _digits((moment >> 42) & 0xF) << 40; // YYYY-MM-
+    _dayTime =
+        0x00003A0000540000 |
+        _digits((moment >> 37) & 0x1F) |
+        _digits((moment >> 32) & 0x1F) << 24 |
+        _digits((moment >> 26) & 0x3F) << 48; // DDTHH:MM
+    _seconds =
+        0x2E00003A |
+        _digits((moment >> 20) & 0x3F) << 8 |
+        _digits(first) << 32 |
+        _digits(hundredths - 100 * first) << 48; // :SS.ffff
+    _moment = moment;
   }
 
   /// The two digits of [value], below 100, the first in the lower byte.
@@ -572,6 +588,36 @@ final class JsonUtf8Writer {
     final yearMonth = buffer.wordAt(start); // YYYY-MM-
     final dayTime = buffer.wordAt(start + 8); // DD HH:MM
     final time = buffer.wordAt(start + 11); // HH:MM:SS
+    if ((yearMonth != _textYearMonth ||
+            dayTime != _textDayTime ||
+            time != _textTime) &&
+        !_isMoment(yearMonth, dayTime, time)) {
+      return false;
+    }
+    final out = _words;
+    final at = _length;
+    out
+      ..setUint8(at, 0x22) // "
+      ..setUint64(at + 1, yearMonth, Endian.little)
+      ..setUint64(
+        at + 9,
+        dateOnly
+            ? 0x30303A3030540000 | dayTime & 0xFFFF
+            : dayTime & -0xFF0001 | 0x540000,
+        Endian.little,
+      ) // DDTHH:MM
+      ..setUint64(
+        at + 17,
+        0x303030302E000000 | (dateOnly ? 0x30303A : time >>> 40),
+        Endian.little,
+      ) // :SS.0000
+      ..setUint32(at + 25, 0x225A3030, Endian.little); // 00Z"
+    _length = at + 29;
+    return true;
+  }
+
+  /// Whether the three words of [_writeMoment] are a date, which is kept then.
+  bool _isMoment(int yearMonth, int dayTime, int time) {
     // XOR with the pattern leaves the number of a digit, and 0 for what
     // stands between them; adding what is missing to 0x80 for the least that
     // is too much (10 for most, 6 for the tens of minutes and seconds, 3 for
@@ -607,25 +653,9 @@ final class JsonUtf8Writer {
                 )) {
       return false;
     }
-    final out = _words;
-    final at = _length;
-    out
-      ..setUint8(at, 0x22) // "
-      ..setUint64(at + 1, yearMonth, Endian.little)
-      ..setUint64(
-        at + 9,
-        dateOnly
-            ? 0x30303A3030540000 | dayTime & 0xFFFF
-            : dayTime & -0xFF0001 | 0x540000,
-        Endian.little,
-      ) // DDTHH:MM
-      ..setUint64(
-        at + 17,
-        0x303030302E000000 | (dateOnly ? 0x30303A : time >>> 40),
-        Endian.little,
-      ) // :SS.0000
-      ..setUint32(at + 25, 0x225A3030, Endian.little); // 00Z"
-    _length = at + 29;
+    _textYearMonth = yearMonth;
+    _textDayTime = dayTime;
+    _textTime = time;
     return true;
   }
 
