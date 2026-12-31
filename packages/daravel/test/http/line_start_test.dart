@@ -23,6 +23,7 @@ void main() {
   late int atOnce;
   late int fromLine;
   var isFirst = true;
+  late bool isFirstAtOnce;
 
   setUp(() async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -33,6 +34,7 @@ void main() {
           api: (router) => router.get('/work', (request) {
             if (isFirst) {
               isFirst = false;
+              isFirstAtOnce = RequestFramingSocket.handing != null;
               // The others are here by then.
               sleep(const Duration(milliseconds: 20));
               ServeClock.heldAt = ServeClock.heldAt! + lateUs;
@@ -72,9 +74,10 @@ void main() {
     while (engine.lagTimerActive) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    ServeClock.heldAt = ServeClock.read();
+    ServeClock.heldAt = ServeClock.read() + 60 * _ms;
     await _askAll(engine.port!, 20);
     expect(atOnce + fromLine, 19);
+    expect(isFirstAtOnce, isTrue, reason: 'nothing was late, or did anything');
   }
 
   test('up to 50 ms they are begun as they come', () async {
