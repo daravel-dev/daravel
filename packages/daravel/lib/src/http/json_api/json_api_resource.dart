@@ -51,16 +51,6 @@ final class JsonApiRelationship<R extends Model> {
   };
 }
 
-/// The relationships of a resource, and what those gave below which something
-/// was loaded: a resolver may make its models anew each time it is asked.
-final class _Loaded {
-  _Loaded(this.query, this.relationships);
-
-  final JsonApiQuery query;
-  final Map<String, JsonApiRelationship<Model>> relationships;
-  final Map<String, Object?> related = {};
-}
-
 /// An entry of `included`, before duplicates go.
 final class _Include {
   _Include(this.resource, this.type, this.id, {required this.unique});
@@ -160,14 +150,6 @@ abstract class JsonApiResource<T> extends JsonResource<T>
 
   List<_Include>? _includes;
 
-  /// From the load to the [_compile] that follows it.
-  _Loaded? _loaded;
-
-  _Loaded _loadedFor(JsonApiQuery query) => switch (_loaded) {
-    final loaded? when identical(loaded.query, query) => loaded,
-    _ => _Loaded(query, toRelationships(query.request)),
-  };
-
   /// The query [_includes] is for: another one asks for other relations. It
   /// knows its request, which a resource that is kept must not keep with it.
   WeakReference<JsonApiQuery>? _compiledFor;
@@ -199,12 +181,12 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     if (model is! Model) {
       return;
     }
-    final loaded = _loadedFor(query);
-    _loaded = null;
+    final given = query.given.remove(this) ?? const {};
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
-    for (final MapEntry(key: name, value: relationship)
-        in loaded.relationships.entries) {
+    for (final MapEntry(key: name, value: relationship) in toRelationships(
+      query.request,
+    ).entries) {
       final nested =
           requested[name] ??
           (_includesLoaded && model.relationLoaded(name) ? .none : null);
@@ -230,8 +212,8 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         return {'id': id, 'type': type};
       }
 
-      final related = loaded.related.containsKey(name)
-          ? loaded.related[name]
+      final related = given.containsKey(name)
+          ? given[name]
           : relationship._relatedOf(model, name);
       if (related is List<JsonApiResource<Object?>>) {
         final unique =
@@ -371,52 +353,60 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     final parents = [
       for (final resource in resources)
         if (resource.resource case final Model model)
-          (
-            model,
-            // Compiled before the load below, it would miss what that brings.
-            (resource
-                  .._includes = null
-                  .._loaded = resource._loadedFor(query))
-                ._loaded!,
-          ),
+          // Compiled before the load below, it would miss what that brings.
+          (resource.._includes = null, model),
     ];
-    if (parents.isEmpty) {
+    if (parents.isEmpty || requested.isEmpty) {
       return;
     }
-    final definition = parents.first.$1.modelDefinition;
-    for (final name in requested.names) {
-      final having = [
-        for (final (model, loaded) in parents)
-          if (loaded.relationships[name] case final relationship?)
-            (model, loaded, relationship),
+    final definition = parents.first.$2.modelDefinition;
+    bool known(String name) => definition.relation(name) != null;
+    final declared = [
+      for (final (resource, model) in parents)
+        (resource.toRelationships(query.request), model),
+    ];
+    for (final name in requested.names.where(known)) {
+      final missing = [
+        for (final (relationships, model) in declared)
+          if (relationships.containsKey(name) && !model.relationLoaded(name))
+            model,
       ];
-      final known = definition.relation(name) != null;
-      if (known) {
-        final missing = [
-          for (final (model, _, _) in having)
-            if (!model.relationLoaded(name)) model,
-        ];
-        if (missing.isNotEmpty) {
-          await ModelCollection<Model>(missing).loadMissing([name]);
-        }
-        for (final model in missing) {
-          // Loaded for `relationships` and `included` only: attributes made
-          // from the model's JSON do not hold it.
-          model.makeHidden([name]);
-        }
-      }
-      final nested = requested[name]!;
-      if (nested.isEmpty) {
+      if (missing.isEmpty) {
         continue;
       }
+      await ModelCollection<Model>(missing).loadMissing([name]);
+      for (final model in missing) {
+        // Loaded for `relationships` and `included` only: attributes made
+        // from the model's JSON do not hold it.
+        model.makeHidden([name]);
+      }
+    }
+    final nesting = [
+      for (final name in requested.names)
+        if (!requested[name]!.isEmpty) name,
+    ];
+    if (nesting.isEmpty) {
+      return;
+    }
+    // Declared again: what was declared before the load may hold its absence.
+    final loaded = [
+      for (final (resource, model) in parents)
+        (
+          resource.toRelationships(query.request),
+          model,
+          query.given[resource] ??= {},
+        ),
+    ];
+    for (final name in nesting) {
       final byDefinition = <Object, List<JsonApiResource<Object?>>>{};
-      for (final (model, loaded, relationship) in having) {
-        if (!relationship.isCustom && !known) {
+      for (final (relationships, model, given) in loaded) {
+        final relationship = relationships[name];
+        if (relationship == null || !(relationship.isCustom || known(name))) {
           continue;
         }
-        final related = loaded.related[name] ??= relationship._relatedOf(
-          model,
+        final related = given.putIfAbsent(
           name,
+          () => relationship._relatedOf(model, name),
         );
         for (final child in switch (related) {
           final List<JsonApiResource<Object?>> many => many,
@@ -429,7 +419,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         }
       }
       for (final group in byDefinition.values) {
-        await _loadMissing(query, group, nested);
+        await _loadMissing(query, group, requested[name]!);
       }
     }
   }
