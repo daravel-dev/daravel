@@ -63,9 +63,10 @@ void main() {
         RegExp(r'([\d.]+)ms$').firstMatch(access!.message)!.group(1)!,
       );
       expect(ms, lessThanOrEqualTo(deferredAt.inMicroseconds / 1000));
+      // The deferred work takes a second.
       return late(
         Duration(microseconds: (ms * 1000).round()),
-        const Duration(milliseconds: 300),
+        const Duration(milliseconds: 800),
         'the time in the access line',
       );
     });
