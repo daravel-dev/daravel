@@ -75,6 +75,14 @@ Future<void> expectLinear(
 /// three turns the measure ends as soon as the growth is under [limit] and
 /// the large size under [within]; while it is not, it goes on for
 /// [patience].
+///
+/// A machine may be slower for each item of the large size, which does not
+/// fit into its caches: rules that match a long text were each 2.4 times as
+/// slow for a character on one of CI's, all of them, for a minute. Work
+/// [linear], known to be that, goes through its memory in the same way; once
+/// the growth is over [limit], it takes its turns too, and what it grows by
+/// beyond [factor] is the machine's and does not count. Quadratic work is as
+/// far over the limit there as anywhere.
 Future<Growth> measureGrowth(
   int size,
   Work Function(int n) prepare, {
@@ -82,10 +90,13 @@ Future<Growth> measureGrowth(
   num limit = growthLimit,
   Duration? within,
   Duration patience = const Duration(seconds: 10),
+  Work Function(int n)? linear,
   SpanTimer timer = _ownTime,
 }) async {
-  final small = prepare(size ~/ factor);
-  final large = prepare(size);
+  final work = _Pair(prepare(size ~/ factor), prepare(size));
+  final known = linear == null
+      ? null
+      : _Pair(linear(size ~/ factor), linear(size));
 
   Future<int> micros(Work work, int times) async {
     final elapsed = timer();
@@ -98,45 +109,84 @@ Future<Growth> measureGrowth(
     return max(elapsed(), 1);
   }
 
-  final total = Stopwatch()..start();
-  // Once each to warm the code up and to see how often the longer of the
-  // two fits into a millisecond.
-  final longer = max(await micros(small, factor), await micros(large, 1));
-  final times = 1 + 1000 ~/ longer;
+  /// Warms [pair] up, and sees how often the longer of the two fits into a
+  /// millisecond.
+  Future<void> begin(_Pair pair) async => pair.times =
+      1 +
+      1000 ~/
+          max(await micros(pair.small, factor), await micros(pair.large, 1));
 
-  final turns = <({int small, int large})>[];
-  double growth(({int small, int large}) turn) =>
-      factor * turn.large / turn.small;
-  ({int small, int large}) middle() {
-    turns.sort((a, b) => growth(a).compareTo(growth(b)));
-    return turns[turns.length ~/ 2];
+  Future<void> measure(_Pair pair) async {
+    final times = pair.times;
+    if (pair.turns.length.isOdd) {
+      final span = await micros(pair.large, times);
+      pair.turns.add((
+        small: await micros(pair.small, factor * times),
+        large: span,
+      ));
+    } else {
+      final span = await micros(pair.small, factor * times);
+      pair.turns.add((small: span, large: await micros(pair.large, times)));
+    }
   }
 
-  int fastest() => turns.map((turn) => turn.large).reduce(min);
+  double growthOf(_Pair pair) => factor * pair.middle.large / pair.middle.small;
+  double machine() => known == null || known.turns.isEmpty
+      ? 1
+      : max(1, growthOf(known) / factor);
+  double growth() => growthOf(work) / machine();
+  int fastest() =>
+      work.turns.map((turn) => turn.large).reduce(min) ~/ work.times;
   bool settled() =>
-      growth(middle()) < limit &&
-      (within == null || fastest() ~/ times < within.inMicroseconds);
+      growth() < limit && (within == null || fastest() < within.inMicroseconds);
+  String spansOf(_Pair pair) =>
+      '${factor * pair.times} times ${size ~/ factor}: '
+      '${pair.middle.small} µs, '
+      '${pair.times} times $size: ${pair.middle.large} µs';
+
+  final total = Stopwatch()..start();
+  await begin(work);
   for (var turn = 0; ; turn++) {
     if (turn >= 3) {
       if (settled() || total.elapsed > patience) {
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (known != null) {
+        if (known.turns.isEmpty) {
+          await begin(known);
+        }
+        await measure(known);
+      }
     }
-    if (turn.isOdd) {
-      final span = await micros(large, times);
-      turns.add((small: await micros(small, factor * times), large: span));
-    } else {
-      final span = await micros(small, factor * times);
-      turns.add((small: span, large: await micros(large, times)));
-    }
+    await measure(work);
   }
-  final counted = middle();
   return (
-    ratio: growth(counted),
-    large: fastest() ~/ times,
-    spans:
-        '${factor * times} times ${size ~/ factor}: ${counted.small} µs, '
-        '$times times $size: ${counted.large} µs',
+    ratio: growth(),
+    large: fastest(),
+    spans: known == null || known.turns.isEmpty
+        ? spansOf(work)
+        : '${spansOf(work)}, and of work known to be linear '
+              '${spansOf(known)}',
   );
+}
+
+/// Work of the small and of the large size.
+final class _Pair {
+  _Pair(this.small, this.large);
+
+  final Work small;
+  final Work large;
+
+  /// How often the large size runs in one span.
+  late int times;
+
+  /// The two spans of each turn.
+  final List<({int small, int large})> turns = [];
+
+  /// The turn in the middle of all, by its growth.
+  ({int small, int large}) get middle {
+    turns.sort((a, b) => (a.large * b.small).compareTo(b.large * a.small));
+    return turns[turns.length ~/ 2];
+  }
 }
