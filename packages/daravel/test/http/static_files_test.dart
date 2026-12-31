@@ -170,6 +170,24 @@ void main() {
       expect(await app.run(() => asset('neo.css')), startsWith('/neo.css?v='));
     });
 
+    test('at the root a route of one segment goes before a file, unless its '
+        'constraint leaves the name to it', () async {
+      for (final (pattern, isFile) in [(null, false), ('[^.]+', true)]) {
+        final app = await boot(
+          prefix: '/',
+          routes: (router) {
+            final route = router.get('/{slug}', (q) => 'the page');
+            if (pattern != null) {
+              route.where('slug', pattern);
+            }
+          },
+        );
+        final body = (await get(app, '/neo.css')).body;
+        expect(body, isFile ? isA<StreamBody>() : isNot(isA<StreamBody>()));
+        expect((await get(app, '/about')).status, 200);
+      }
+    });
+
     test('beside the catch-all of a single page application, a file is the '
         'file, and any other path the page', () async {
       final app = await boot(
