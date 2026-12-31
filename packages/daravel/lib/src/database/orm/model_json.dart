@@ -502,15 +502,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       }
     }
   } else {
-    attributes.forEach((name, raw) {
-      final column = plan.column(name);
-      if (shows == null ? column.shown : shows(name)) {
-        out.writeKey(column.key);
-        if (live || !_writeRaw(column.kind, raw, out)) {
-          live = _writeAny(model, name, column, raw, out, plans) || live;
-        }
-      }
-    });
+    live = _writeAttributes(model, attributes, plan, shows, out, plans);
   }
   if (live) {
     // An accessor may have added one.
@@ -541,13 +533,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       _writeRelation(relations.first, out, plans);
     }
   } else if (relations.isNotEmpty) {
-    relations.forEach((name, value) {
-      final relation = plan.relation(name);
-      if (shows == null ? relation.shown : shows(name)) {
-        out.writeKey(relation.key);
-        _writeRelation(value, out, plans);
-      }
-    });
+    _writeRelations(relations, plan, shows, out, plans);
   }
   if (model.pivot case final pivot?
       when shows == null ? plan.shows('pivot') : shows('pivot')) {
@@ -559,6 +545,48 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   assert(++JsonModelTally.instance.direct > 0, 'counts');
   return true;
 }
+
+/// Writes the [attributes] of a model that holds an ordinary map. True when
+/// code of the application may have run.
+///
+/// Apart from [_writeModel], as is [_writeRelations]: what a closure shares
+/// with the function around it stands in an object on the heap, which each
+/// model would make and read, also one that has no use for the closure.
+bool _writeAttributes(
+  Model model,
+  Map<String, Object?> attributes,
+  _JsonPlan plan,
+  bool Function(String name)? shows,
+  JsonUtf8Writer out,
+  _JsonPlans plans,
+) {
+  var live = false;
+  attributes.forEach((name, raw) {
+    final column = plan.column(name);
+    if (shows == null ? column.shown : shows(name)) {
+      out.writeKey(column.key);
+      if (live || !_writeRaw(column.kind, raw, out)) {
+        live = _writeAny(model, name, column, raw, out, plans) || live;
+      }
+    }
+  });
+  return live;
+}
+
+/// Writes [relations] in their order.
+void _writeRelations(
+  Map<String, Object?> relations,
+  _JsonPlan plan,
+  bool Function(String name)? shows,
+  JsonUtf8Writer out,
+  _JsonPlans plans,
+) => relations.forEach((name, value) {
+  final relation = plan.relation(name);
+  if (shows == null ? relation.shown : shows(name)) {
+    out.writeKey(relation.key);
+    _writeRelation(value, out, plans);
+  }
+});
 
 /// Writes the attribute [name], whose value [raw] is none [_writeRaw]
 /// writes, as `toJson` has it. True when code of the application may have
@@ -613,7 +641,8 @@ bool _namesMeet(
   return names.length != count || names.any(attributes.containsKey);
 }
 
-/// [_namesMeet] for at most one relation: without the iterator `keys.first` takes.
+/// [_namesMeet] for at most one relation: without the iterator `keys.first`
+/// takes.
 bool _isMet(
   Map<String, Object?> relations,
   _JsonPlan plan,
