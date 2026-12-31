@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import '../support/growth.dart';
 
 /// At its limit a [MemoryStore] drops no value that is still good while it
 /// holds one that has expired. It looked for expired ones once per
@@ -61,36 +64,23 @@ void main() {
     expect(await store.get('live'), 1);
   });
 
-  test('a put into a full store costs about what one into any other '
-      'does', () async {
-    // It walked over the places of all entries dropped since the map was last
-    // laid out anew: 13 times the price in the middle round, and rising.
-    const limit = 10000;
-    const puts = 2000;
-    Future<int> time(MemoryStore store, int round) async {
-      final watch = Stopwatch()..start();
-      for (var i = 0; i < puts; i++) {
-        await store.put('r$round-$i', i);
+  test('a put into a full store does not walk past those dropped '
+      'before', () async {
+    // It did, up to as many as the store holds: twice the entries, four times
+    // the work of as many puts.
+    await expectLinear(64000, (n) {
+      final store = MemoryStore(maxEntries: n);
+      var next = 0;
+      for (; next < n; next++) {
+        unawaited(store.put('key-$next', next));
       }
-      return watch.elapsedMicroseconds;
-    }
-
-    final full = MemoryStore(maxEntries: limit);
-    final roomy = MemoryStore(maxEntries: limit * 100);
-    for (var i = 0; i < limit; i++) {
-      await full.put('key-$i', i);
-      await roomy.put('key-$i', i);
-    }
-    final ratios = <double>[];
-    for (var round = 0; round < 25; round++) {
-      final one = await time(roomy, round);
-      ratios.add(await time(full, round) / max(1, one));
-    }
-    expect(full.size, limit);
-    // The middle one: neither a pause of the machine nor a round just after
-    // the map was laid out anew decides.
-    ratios.sort();
-    expect(ratios[ratios.length ~/ 2], lessThan(5));
+      return () async {
+        for (final end = next + n; next < end; next++) {
+          await store.put('key-$next', next);
+        }
+        return store.size;
+      };
+    });
   });
 
   test('whatever happens to it, a live value goes only when no expired one is '
