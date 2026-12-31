@@ -60,7 +60,7 @@ final class LoopLine<T> {
   static const int most = 256;
 
   /// How long a turn should last at most.
-  static const int turnUs = 5000;
+  static const int turnUs = 10000;
 
   /// For how long the last turn says what the next ones may begin.
   static const int _knownUs = 1000000;
