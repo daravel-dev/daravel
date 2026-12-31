@@ -1583,6 +1583,24 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
+`migrate:rollback` takes back the last batch, with `--step=N` the last N
+migrations, and `migrate:reset` all of them. A table goes with its rows then,
+also `users`, `personal_access_tokens` and `features`. Two things stay:
+
+- **A recorded migration that is not in `withMigrations()`**, such as one of a
+  Laravel application on the same database. The command names it on stderr
+  (`Migration not found`) and goes on with the next.
+- **A table that may be Laravel's**: `cache`, `cache_locks`, `jobs`,
+  `job_batches`, `failed_jobs`, `notifications`, `sessions`, `activity_log` and
+  `media`. It goes only when it is empty and `migrations` holds no other
+  migration that makes it by its name, such as Laravel's
+  `..._create_jobs_table`: Laravel would not make it again. Otherwise the output
+  has the statement that drops it. `sessions` stays in a project of `dartisan
+  new` too, whose `create_users_table` has the name of the one that makes it in
+  Laravel. The next `migrate` keeps such a table.
+
+`migrate:fresh` drops every table.
+
 On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
 and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, and no
 transaction is open after it. A migration that fails later keeps the table and

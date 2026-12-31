@@ -95,9 +95,12 @@ on an empty database Laravel's own migration has made them already, and
 migrations of Laravel's, as `php artisan` does with Daravel's, and those stay
 recorded. When a table goes that one of them has added a column to, that column
 does not come back with the table: `php artisan migrate` takes its migration for
-done. So roll back Laravel's migrations first. A migration that both know by the
-same name (`0001_01_01_000002_create_jobs_table`) is one migration for both: a
-rollback here takes its tables away too, unless they hold rows.
+done. So roll back Laravel's migrations first.
+
+A migration that both know by the same name is one migration for both, and a
+rollback here takes its tables away too. **`users`, `personal_access_tokens` and
+`features` go with all their rows**; the tables of the cache, the queue and the
+others that [may be Laravel's](database.md#migrations) stay while they have any.
 
 ## Deliberate differences
 
