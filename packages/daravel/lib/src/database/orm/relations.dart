@@ -398,7 +398,6 @@ class HasMany<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: foreignKey,
-        key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       );
       final models = scoped.modelsOf(await sent.getRows());
@@ -681,7 +680,6 @@ final class BelongsTo<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: ownerKey,
-        key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       );
       final models = scoped.modelsOf(await sent.getRows());
@@ -840,7 +838,6 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: 'pivot_$foreignPivotKey',
-        key: '${related.table}.${related.primaryKey}',
         // As Laravel's shouldSelect: the pivot columns whatever was selected.
         keep: (b) {
           Relation.qualifySelect(b, related.table);
@@ -1317,7 +1314,6 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: throughKeyAlias,
-        key: '${related.table}.${related.primaryKey}',
         keep: (b) {
           Relation.qualifySelect(b, related.table);
           Relation._keepAliases(b, related.table, [
@@ -1633,7 +1629,6 @@ final class MorphTo extends Relation<Model> {
         refuseFuture(constraint?.call(query) as Object?);
         final (scoped, sent) = query.readPerParent(
           partition: key,
-          key: '${query.tableName}.${definition.primaryKey}',
           keep: (b) => Relation.keepColumns(b, query.tableName, [key]),
         );
         final models = scoped.modelsOf(await sent.getRows());

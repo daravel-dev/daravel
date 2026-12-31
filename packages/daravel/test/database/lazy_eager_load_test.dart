@@ -74,6 +74,41 @@ final class Signer extends Model {
   ModelDefinition<Signer> get modelDefinition => definition;
 }
 
+/// Deleted softly, and hidden by a scope from the third on.
+final class Seller extends Model {
+  static final ModelDefinition<Seller> definition = ModelDefinition<Seller>(
+    table: 'authors',
+    factory: Seller.new,
+    guarded: [],
+    timestamps: false,
+    softDeletes: true,
+    relations: {
+      'books': () =>
+          HasMany<Book>(() => Book.definition, foreignKey: 'author_id'),
+    },
+    globalScopes: [(query) => query.where('id', '<', 3)],
+  );
+
+  @override
+  ModelDefinition<Seller> get modelDefinition => definition;
+}
+
+final class SoldBook extends Model {
+  static final ModelDefinition<SoldBook> definition = ModelDefinition<SoldBook>(
+    table: 'books',
+    factory: SoldBook.new,
+    guarded: [],
+    timestamps: false,
+    relations: {
+      'seller': () =>
+          BelongsTo<Seller>(() => Seller.definition, foreignKey: 'author_id'),
+    },
+  );
+
+  @override
+  ModelDefinition<SoldBook> get modelDefinition => definition;
+}
+
 void main() {
   late DatabaseManager db;
   late List<String> queries;
@@ -182,4 +217,47 @@ void main() {
       }
     },
   );
+
+  test('the query of a load has each scope once, and the one a constraint '
+      'was given has none of them in it', () async {
+    await db.statement('ALTER TABLE authors ADD deleted_at TEXT');
+    await db.table('authors').where('id', 2).update({'deleted_at': '2026'});
+    final books = await SoldBook.definition
+        .query(db: db)
+        .whereIn('id', [1, 3, 5])
+        .orderBy('id')
+        .get();
+
+    queries.clear();
+    await SoldBook.definition.eagerLoad(books, 'seller', db: db);
+    final own = queries.single;
+    expect('deleted_at'.allMatches(own), hasLength(1), reason: own);
+    expect('<'.allMatches(own), hasLength(1), reason: own);
+    List<Object?> sellers() => [
+      for (final book in books) (book.relations['seller'] as Seller?)?.key,
+    ];
+    expect(sellers(), [1, null, null]);
+
+    for (final behind in [
+      <String>[],
+      ['seller.books'],
+    ]) {
+      late ModelQuery<Model> given;
+      queries.clear();
+      await SoldBook.definition.eagerLoad(books, {
+        'seller': (ModelQuery<Model> query) {
+          given = query;
+        },
+        for (final name in behind) name: null,
+      }, db: db);
+      expect(queries.first, own);
+      expect(queries, hasLength(1 + behind.length));
+      expect(sellers(), [1, null, null]);
+      expect(
+        given.builder.toSql(),
+        'SELECT * FROM "authors" WHERE "id" IN (?, ?, ?)',
+      );
+      expect((await given.get()).map((seller) => seller.key), [1]);
+    }
+  });
 }

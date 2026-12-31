@@ -93,6 +93,10 @@ final class ModelQuery<T extends Model> implements Subquery {
   // The loads without a constraint that this query is part of.
   _PlainLoad? _within;
 
+  /// Whether only an eager load without a constraint knows this query, which
+  /// asks it once: [readPerParent] needs no copy then.
+  bool _isOfLoad = false;
+
   // What each model this query makes is given ([giveNew]).
   Map<String, Object?> _given = const {};
   final Set<String> _withoutNamedScopes = <String>{};
@@ -1267,33 +1271,35 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// (in Laravel they are added where they are called), and, as in Laravel,
   /// neither is dropped by `withTrashed()` or `withoutGlobalScopes()`, which
   /// drop only the default `deleted_at IS NULL`.
-  ModelQuery<T> _applyScopes() {
-    final scoped = ModelQuery<T>._copyOf(this);
-    if (!scoped._withoutGlobalScopes) {
+  ModelQuery<T> _applyScopes() => ModelQuery<T>._copyOf(this)._scopedItself();
+
+  /// [_applyScopes] without the copy, for a query that is not used again.
+  ModelQuery<T> _scopedItself() {
+    final only = _only;
+    if (!_withoutGlobalScopes) {
       for (final scope in definition.globalScopes) {
-        scoped._callScope(() => scope(scoped));
+        _callScope(() => scope(this));
       }
       for (final MapEntry(:key, :value)
           in definition.namedGlobalScopes.entries) {
-        if (!scoped._withoutNamedScopes.contains(key)) {
-          scoped._callScope(() => value(scoped));
+        if (!_withoutNamedScopes.contains(key)) {
+          _callScope(() => value(this));
         }
       }
     }
     if (definition.softDeletes) {
-      final column = scoped._qualify(definition.deletedAt);
-      if (scoped._onlyTrashed) {
-        scoped._callScope(() => scoped.builder.whereNotNull(column));
+      final column = _qualify(definition.deletedAt);
+      if (_onlyTrashed) {
+        _callScope(() => builder.whereNotNull(column));
       }
-      if (scoped._withoutTrashed ||
-          (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
-        scoped._callScope(() => scoped.builder.whereNull(column));
+      if (_withoutTrashed || (!_withTrashed && !_withoutGlobalScopes)) {
+        _callScope(() => builder.whereNull(column));
       }
     }
-    if (_only case final only?) {
-      scoped._callScope(() => scoped.builder.where(only()));
+    if (only != null) {
+      _callScope(() => builder.where(only()));
     }
-    return scoped;
+    return this;
   }
 
   /// The builder of this query with the columns eager loads need and the
@@ -1528,7 +1534,9 @@ final class ModelQuery<T extends Model> implements Subquery {
       nested.isEmpty && within == null
           ? own
           : (ModelQuery<Model> query) {
-              query._within = within;
+              query
+                .._within = within
+                .._isOfLoad = asked == null;
               refuseFuture(own?.call(query) as Object?);
               if (nested.isEmpty) {
                 return;
@@ -1614,16 +1622,16 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// scopes are applied, which may have replaced the selection. A limit or
   /// offset the query has then holds for each value of the column named
   /// [partition] in the rows (holding the parent's key) instead of the
-  /// whole batch, as in Laravel 11; ties in the query's order go by [key],
-  /// the related key, qualified, in the direction of its last order. A
-  /// union or a row lock with a limit is refused before the query runs.
+  /// whole batch, as in Laravel 11; ties in the query's order go by the
+  /// related key, in the direction of its last order. A union or a row lock
+  /// with a limit is refused before the query runs. The scopes go on a copy,
+  /// for a constraint may keep the query it was given.
   @internal
   (ModelQuery<T>, QueryBuilder) readPerParent({
     required String partition,
-    required String key,
     required void Function(QueryBuilder query) keep,
   }) {
-    final scoped = _applyScopes();
+    final scoped = _isOfLoad ? _scopedItself() : _applyScopes();
     keep(scoped.builder);
     final query = scoped._compiled();
     final ast = query.ast;
@@ -1643,7 +1651,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       ast.groupLimit = GroupLimit(
         partition: partition,
         table: tableName,
-        key: key,
+        key: _qualifiedKey,
         limit: ast.limit,
         offset: ast.offset,
       );
