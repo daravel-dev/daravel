@@ -33,7 +33,7 @@ MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
 belum ada.
 
 ## Model
-<!-- sha256:76c4cb5e7150 -->
+<!-- sha256:433b0e0a0e9a -->
 
 ```dart
 final class User extends Model with AuthenticatableModel, HasRoles {
@@ -104,6 +104,13 @@ Spatie melempar exception. `givePermissionTo` juga menerima id
 (`givePermissionTo(3)`). `Role.create` menolak duplikat
 (`RoleAlreadyExists`), dan role dari guard lain tidak bisa diberikan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
+
+Model yang sudah Anda hapus tidak mendapat apa-apa: `assignRole`,
+`givePermissionTo`, `syncRoles`, dan `syncPermissions` melempar
+`ModelNotFoundException`, yaitu `404` di sebuah request. Kedua sync memeriksa
+barisnya di database. Dua lainnya tidak: model yang dibaca sebelum barisnya
+dihapus oleh yang lain tetap mendapat role itu, jadi baca lagi model itu lebih
+dulu bila hal ini bisa terjadi.
 
 ### Key berupa teks
 <!-- sha256:1c96baa12a6a -->
