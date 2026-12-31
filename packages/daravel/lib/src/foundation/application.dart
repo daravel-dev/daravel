@@ -3439,8 +3439,8 @@ final class Application {
         ..holder = (() => runningServer(probe.basePath, options.port))
         ..servers = () => runningServers(probe.basePath);
       if (isHeld) {
-        // Who looks whether one has it has it for a moment, too.
-        supervisor.takeReport = () => open(const Duration(milliseconds: 200));
+        // Not waited for: it is asked for again.
+        supervisor.takeReport = () => open(Duration.zero);
       }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();

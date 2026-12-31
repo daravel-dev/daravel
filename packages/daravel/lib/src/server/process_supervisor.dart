@@ -208,6 +208,9 @@ final class ProcessSupervisor {
   @internal
   Future<SwapReport?> Function()? takeReport;
 
+  /// The next try of [_takeLater], which [stop] ends.
+  Timer? _asking;
+
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
 
@@ -509,7 +512,7 @@ final class ProcessSupervisor {
           report = await take();
           if (report == null) {
             _refuseBeside(await _holder());
-            unawaited(_takeLater(take));
+            _takeLater(take);
           }
         }
         return;
@@ -542,14 +545,12 @@ final class ProcessSupervisor {
   /// has let go of its ports, but may be at its last requests for as long as
   /// its shutdown takes, and this one serves meanwhile. Another start may come
   /// first then, and has it until it fails for the ports of this one.
-  Future<void> _takeLater(Future<SwapReport?> Function() take) async {
-    try {
-      var tells = true;
-      while (true) {
-        await Future<void>.delayed(const Duration(seconds: 1));
-        if (_stopping) {
-          return;
-        }
+  void _takeLater(Future<SwapReport?> Function() take, {bool told = true}) {
+    if (_stopping) {
+      return;
+    }
+    _asking = Timer(const Duration(seconds: 1), () async {
+      try {
         if (await take() case final taken?) {
           if (_stopping) {
             return await taken.close();
@@ -564,19 +565,19 @@ final class ProcessSupervisor {
           return;
         }
         // None at one look may have been the end of one, before the next.
-        final told = tells;
-        tells = await _holder() != null;
+        final tells = await _holder() != null;
         if (!told && !tells) {
           throw StateError('a server that tells nothing of itself has it');
         }
+        _takeLater(take, told: tells);
+      } on Object catch (error) {
+        // It serves without it.
+        logger.warning(
+          '`serve:swap` cannot ask this server for a swap, for it has no '
+          'report: $error',
+        );
       }
-    } on Object catch (error) {
-      // It serves without it.
-      logger.warning(
-        '`serve:swap` cannot ask this server for a swap, for it has no report: '
-        '$error',
-      );
-    }
+    });
   }
 
   void _tellServing() => report?.serving(
@@ -1142,6 +1143,7 @@ final class ProcessSupervisor {
     report?.stopping();
     _memory.stop();
     // A timer left would keep the program running after [done].
+    _asking?.cancel();
     for (final timer in _restarts) {
       timer.cancel();
     }

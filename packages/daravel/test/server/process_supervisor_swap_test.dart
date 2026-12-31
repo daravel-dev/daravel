@@ -780,12 +780,21 @@ void main() {
         expect(await told(), [false, port, port + 1]);
       });
 
-      test('no more when it is stopped meanwhile', () async {
-        // An error, when it is stopped before its children listen.
-        final ended = manager.run().then((_) {}, onError: (Object _) {});
-        await pumpUntil(() => children.length == 2);
+      test('no more when it is stopped, which leaves no timer', () async {
+        final timers = <Timer>[];
+        await runZoned(
+          manager.start,
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, run) {
+              final timer = parent.createTimer(zone, duration, run);
+              timers.add(timer);
+              return timer;
+            },
+          ),
+        );
+        expect(timers.where((timer) => timer.isActive), isNotEmpty);
         await manager.stop();
-        await ended.timeout(const Duration(seconds: 5));
+        expect(timers.where((timer) => timer.isActive), isEmpty);
         expect(manager.report, isNull);
       });
 
