@@ -1433,6 +1433,7 @@ abstract base class Model extends _ModelHooks {
             !identical(Zone.current[_untouched], this)) {
           setAttr(modelDefinition.updatedAt, _now());
         }
+        final before = _row;
         final (changes, row) = _changesAndRow();
         final written = _forDriver(changes);
         var key = keyForSaveQuery;
