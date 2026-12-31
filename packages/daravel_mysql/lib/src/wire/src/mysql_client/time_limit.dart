@@ -4,6 +4,8 @@
 
 import 'dart:async';
 
+import 'package:daravel/database_driver.dart' show pgNow;
+
 /// The time limit of the command that runs on a connection, and the one timer
 /// all of them share.
 ///
@@ -24,14 +26,12 @@ final class TimeLimit {
   final Duration Function() decrypting;
   final Duration Function()? settling;
 
-  static final Stopwatch _clock = Stopwatch()..start();
-
   /// A timer that fires so many microseconds late found the isolate busy.
   static const int _late = 5000;
 
   Timer? _timer;
 
-  /// When [_timer] fires, on [_clock].
+  /// When [_timer] fires, by [pgNow].
   int _wakeAt = 0;
 
   /// When the time of the running command is up; its action is [_passed].
@@ -56,7 +56,7 @@ final class TimeLimit {
     void Function() passed, [
     Duration Function()? more,
   ]) {
-    final now = _clock.elapsedMicroseconds;
+    final now = pgNow();
     _deadline = now + limit.inMicroseconds;
     _passed = passed;
     _more = more;
@@ -101,7 +101,7 @@ final class TimeLimit {
       // Nothing runs: the next command sets it again.
       return;
     }
-    final now = _clock.elapsedMicroseconds;
+    final now = pgNow();
     if (_deadline > now) {
       _wake(now);
       return;

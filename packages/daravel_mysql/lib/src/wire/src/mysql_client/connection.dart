@@ -17,7 +17,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' show ClientSockets, SqlDialect;
 import 'package:daravel/database_driver.dart'
-    show BodyEnds, TransactionEffect, TransactionLevel;
+    show BodyEnds, TransactionEffect, TransactionLevel, pgNow;
 
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
@@ -4533,8 +4533,7 @@ final class ReadBatch implements _Reply {
   ReadBatch._(this._connection);
 
   /// The clock of [BatchedRead.begun], in microseconds.
-  static int get now => _clock.elapsedMicroseconds;
-  static final Stopwatch _clock = Stopwatch()..start();
+  static int get now => pgNow();
 
   final MySQLConnection _connection;
   final List<BatchedRead> _reads = [];

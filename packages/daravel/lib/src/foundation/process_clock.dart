@@ -1,19 +1,37 @@
 import 'dart:developer' show Timeline;
+import 'dart:ffi';
 
 /// A clock that only goes forward, which every isolate of the process reads
 /// alike: a moment that one isolate took from it can be compared in another
 /// one. A change of the system's time does not move it.
 ///
 /// For deadlines that cross isolates (a lease of a rate limit, a call to
-/// the coordinator). It counts from no particular date, so it is never
-/// shown, stored or sent to another process. Domain time stays `Clock`; a
-/// span measured within one isolate is a [Stopwatch].
+/// the coordinator), and for what every query asks, since a [Stopwatch] costs
+/// four times as much. It counts from no particular date, so it is never
+/// shown, stored or sent to another process. Domain time stays `Clock`; any
+/// other span within one isolate is a [Stopwatch].
 ///
 /// Not exported.
 abstract final class ProcessClock {
   /// Microseconds now: the operating system's monotonic clock, which
   /// [Timeline.now] reads whether or not a timeline is recorded.
-  static int get now => Timeline.now;
+  static int get now => _micros();
+
+  // Without leaving the program's own code, where the program that runs this
+  // gives the function out: the one behind [Timeline.now].
+  static final int Function() _micros = _ofVm() ?? () => Timeline.now;
+
+  static int Function()? _ofVm() {
+    try {
+      return DynamicLibrary.process()
+          .lookupFunction<Int64 Function(), int Function()>(
+            'Dart_TimelineGetMicros',
+            isLeaf: true,
+          );
+    } on ArgumentError {
+      return null;
+    }
+  }
 
   static final int _epoch = DateTime.now().microsecondsSinceEpoch - now;
 
