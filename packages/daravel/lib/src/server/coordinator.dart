@@ -1702,16 +1702,17 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
 
   /// Ends the calls whose time is over. An isolate that stood still may have
   /// their answers in its queue, behind the timer: they get one more turn of
-  /// the event loop, which takes in what has come, before the sweep that has
-  /// [looked].
-  void _sweep({bool looked = false}) {
+  /// the event loop, which takes in what has come, before the second sweep
+  /// ends those that were over at [looked], the time of the first. A call
+  /// whose time has ended since gets such a turn of its own.
+  void _sweep([int? looked]) {
     final now = ProcessClock.now;
     var over = false;
     _pending.removeWhere((_, call) {
       if (now < call.deadline) {
         return false;
       }
-      if (!looked) {
+      if (looked == null || looked < call.deadline) {
         over = true;
         return false;
       }
@@ -1732,7 +1733,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         if (now < waiting.deadline) {
           return false;
         }
-        if (!looked) {
+        if (looked == null || looked < waiting.deadline) {
           over = true;
           return false;
         }
@@ -1744,8 +1745,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       });
     }
     if (over) {
-      Timer.run(() => _sweep(looked: true)); // In the root zone, as this one.
-      return;
+      Timer.run(() => _sweep(now)); // In the root zone, as this one.
     }
     // Not a refill on a timer (ACK 206), which would fire exactly when the
     // coordinator is slow.
