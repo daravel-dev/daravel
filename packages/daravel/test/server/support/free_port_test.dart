@@ -13,4 +13,17 @@ void main() {
       }
     }
   });
+
+  test('where none is free that is an error, and not a search without '
+      'end', () async {
+    final port = await freePort();
+    await expectLater(
+      freePort(1, (from: port, to: port + 1)),
+      throwsA(
+        isA<StateError>()
+            .having((e) => e.message, 'message', contains('from $port to'))
+            .having((e) => e.message, 'message', contains('SocketException')),
+      ),
+    );
+  });
 }

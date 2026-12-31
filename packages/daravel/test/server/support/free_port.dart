@@ -19,13 +19,18 @@ import 'package:test/test.dart';
 /// outgoing connections; with the test files running in parallel, one of
 /// them took such a port after it was closed here and before the
 /// workers bound it ("Address already in use", errno 98).
+///
+/// Each port of [range] is tried once: where none will do, as one reserved by
+/// the system, that is the error, with what the system said last.
 Future<int> freePort([
   int count = 1,
   ({int from, int to}) range = (from: 20000, to: 32000),
 ]) async {
-  final random = Random();
-  while (true) {
-    final port = range.from + random.nextInt(range.to - range.from - count + 1);
+  final candidates = [
+    for (var port = range.from; port <= range.to - count; port++) port,
+  ]..shuffle(Random());
+  SocketException? last;
+  for (final port in candidates) {
     final sockets = <ServerSocket>[];
     final held = <RawDatagramSocket>[];
     var isFree = false;
@@ -41,8 +46,9 @@ Future<int> freePort([
         sockets.add(await ServerSocket.bind(InternetAddress.loopbackIPv4, i));
       }
       isFree = true;
-    } on SocketException {
+    } on SocketException catch (error) {
       // Taken: try another.
+      last = error;
     } finally {
       for (final socket in sockets) {
         await socket.close();
@@ -62,4 +68,8 @@ Future<int> freePort([
       return port;
     }
   }
+  throw StateError(
+    'No $count free ports in a row from ${range.from} to ${range.to}, for TCP '
+    'and UDP: $last',
+  );
 }
