@@ -11,8 +11,11 @@ void main() {
   setUp(() => patience = LoopPatience(limit));
 
   /// Whether one that came at [came] is refused when its turn is at [now].
-  bool refuses({required int came, required int now}) =>
-      patience.refuses(now - came, now);
+  bool refuses({required int came, required int now}) {
+    final isRefused = patience.refuses(now - came, now);
+    patience.hadTurn(now - came, now);
+    return isRefused;
+  }
 
   test('a burst that is over within three times the limit is served '
       'whole', () {
@@ -48,25 +51,42 @@ void main() {
     expect(refuses(came: 501, now: 801), isTrue);
   });
 
-  test('who is asked about before their turn does not end the line', () {
-    // Twice as many come as have their turn; each is asked about as it comes.
-    for (var now = 10; now <= 300; now += 10) {
-      expect(patience.refuses(0, now, isTurn: false), isFalse);
-      expect(refuses(came: (now - 10) ~/ 2, now: now), isFalse);
-      expect(patience.refuses(0, now, isTurn: false), isFalse);
+  test('a line in which nobody waits for long is no storm, however long it '
+      'goes on', () {
+    // Each came before the last one had its turn, as on a busy worker.
+    for (var now = 1000; now < 100000; now += 2) {
+      expect(refuses(came: now - 9, now: now), isFalse);
     }
-    expect(refuses(came: 201, now: 302), isTrue);
-    expect(refuses(came: 202, now: 302), isFalse);
+    // Then something holds up the loop, once.
+    for (var now = 100190; now < 100290; now += 10) {
+      expect(refuses(came: 99990, now: now), isFalse, reason: 'at $now');
+    }
+    expect(refuses(came: 99990, now: 100290), isTrue);
   });
 
-  test('who is refused before their turn has had it with that', () {
-    // Nobody had a turn for 400.
-    expect(patience.refuses(400, 1000, isTurn: false), isTrue);
-    expect(patience.refuses(101, 1001, isTurn: false), isTrue);
-    expect(patience.refuses(100, 1001, isTurn: false), isFalse);
-    expect(refuses(came: 899, now: 1002), isTrue);
-    expect(refuses(came: 1002, now: 1002), isFalse);
-    expect(refuses(came: 1003, now: 1302), isFalse);
+  test('one that has waited for longer than a burst may take is refused, if '
+      'nobody had a turn meanwhile', () {
+    expect(refuses(came: 1000, now: 1301), isTrue);
+    expect(refuses(came: 1200, now: 1301), isTrue);
+    expect(refuses(came: 1201, now: 1301), isFalse);
+  });
+
+  test('a question before the turn changes nothing', () {
+    void ask(int now) {
+      for (final waited in [0, 50, 101, 400]) {
+        patience.refuses(waited, now);
+      }
+    }
+
+    // Twice as many come as have their turn; each is asked about as it comes.
+    for (var now = 10; now <= 300; now += 10) {
+      ask(now);
+      expect(refuses(came: (now - 10) ~/ 2, now: now), isFalse);
+      ask(now);
+    }
+    expect(patience.refuses(101, 302), isTrue);
+    expect(refuses(came: 201, now: 302), isTrue);
+    expect(refuses(came: 202, now: 302), isFalse);
   });
 
   test('those that do not wait are never refused', () {

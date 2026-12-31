@@ -62,10 +62,13 @@ void main() {
           for (final one in storm.requests)
             if (one.status == 503) one.due + one.waited,
         ], everyElement(greaterThan(_known)));
-        // The line begins once more than a handful come in one turn.
+        // The line begins once more than a handful come in one turn, with the
+        // last one that hardly waits: the wait grows by the time in which one
+        // is served, for each of the [factor] that come in it but one.
+        final since = 16 * each + _limit ~/ LoopPatience.calm ~/ (factor - 1);
         expect([
           for (final one in storm.requests)
-            if (one.status == 200 && one.begun! > _known + 16 * each)
+            if (one.status == 200 && one.begun! > _known + since)
               one.begun! - one.came!,
         ], everyElement(lessThanOrEqualTo(_limit)));
         for (final status in [200, 503]) {

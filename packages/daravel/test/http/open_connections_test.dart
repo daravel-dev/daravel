@@ -75,7 +75,7 @@ void main() {
       final socket = RequestFramingSocket(
         inner,
         connections: open,
-        refusal: (_, _) => latin1.encode('HTTP/1.1 503 \r\n\r\n'),
+        refusal: (_) => latin1.encode('HTTP/1.1 503 \r\n\r\n'),
         closes: () => true,
       )..listen(null);
       open.begin();

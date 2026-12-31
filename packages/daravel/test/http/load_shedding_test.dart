@@ -570,8 +570,7 @@ void main() {
       final warning = log.records.firstWhere(
         (r) => r.message.contains('Load shedding'),
       );
-      expect(warning.message, contains('event loop'));
-      expect(warning.message, contains('ms behind'));
+      expect(warning.message, matches(r'waited \d+ms for the event loop'));
 
       // Recovery: once the loop has caught up, requests are served again.
       await expectServedOnceCaughtUp();
@@ -639,10 +638,11 @@ void main() {
         final warning = log.records.lastWhere(
           (r) => r.message.contains('Load shedding'),
         );
-        final behind = RegExp(r'(\d+)ms behind').firstMatch(warning.message);
-        expect(behind, isNotNull, reason: warning.message);
+        final waited = RegExp(r'waited (\d+)ms for the event loop')
+            .firstMatch(warning.message);
+        expect(waited, isNotNull, reason: warning.message);
         expect(
-          int.parse(behind!.group(1)!),
+          int.parse(waited!.group(1)!),
           lessThan(400),
           reason: 'the idle gap was read as lag: ${warning.message}',
         );

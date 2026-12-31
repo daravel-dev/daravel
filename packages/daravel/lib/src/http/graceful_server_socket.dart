@@ -98,8 +98,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration _pace = Duration(milliseconds: 1);
 
   /// How many connections wait at most to be handed on: with more, it is no
-  /// burst, and all are, for the server to refuse what it cannot do. Unless it
-  /// [knowsWaits].
+  /// burst, and all are, for the server to refuse what it cannot do.
   static const int mostWaiting = 512;
 
   /// How many connections the last call of [stopAccepting] takes in at most.
@@ -249,8 +248,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// that was longer. As many as one listener is told of in a turn, and a long
   /// one: others wait in the kernel.
   void _look() {
-    _cameMany = _accepted - _acceptedBefore >= _ofOne;
-    if (_cameMany && _turnTime.elapsed >= _longTurn) {
+    final came = _accepted - _acceptedBefore;
+    if (came >= _ofOne && _turnTime.elapsed >= _longTurn) {
       _listenMore();
     } else if (_listensLess &&
         !_isHurried &&
@@ -270,22 +269,6 @@ final class GracefulServerSocket extends StreamView<Socket>
       ..start();
     _portion = Timer(_pace, _nextPortion);
   }
-
-  /// Whether a connection that is being accepted may have waited for that, or
-  /// is to wait here: as many came in this [portion] or in the last one as a
-  /// listener is told of in one turn, or nobody has looked, for it
-  /// [isHurried].
-  bool get othersWait =>
-      _cameMany ||
-      _isHurried ||
-      _waiting.isNotEmpty ||
-      _portion != null && _accepted - _acceptedBefore >= _ofOne;
-  bool _cameMany = false;
-
-  /// Whether the system says for how long a request has waited
-  /// ([RequestFramingSocket.waitedUs]): it is refused for that when its turn
-  /// comes, and need not be handed on before.
-  bool knowsWaits = false;
 
   int _acceptedBefore = 0;
   final Stopwatch _turnTime = Stopwatch();
@@ -402,7 +385,7 @@ final class GracefulServerSocket extends StreamView<Socket>
       return;
     }
     _waiting.add(connection);
-    if (_waiting.length > mostWaiting && !knowsWaits) {
+    if (_waiting.length > mostWaiting) {
       _handOnAll();
     }
   }

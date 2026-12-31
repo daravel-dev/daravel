@@ -32,6 +32,7 @@ void main() {
 
   Future<void> serve({
     Duration maxQueueDelay = const Duration(seconds: 5),
+    Duration drainGrace = const Duration(milliseconds: 100),
     Duration shutdownTimeout = const Duration(seconds: 30),
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -40,13 +41,17 @@ void main() {
         .withRouting(
           apiPrefix: '',
           health: '/up',
-          api: (router) => router.any('/work/{ms}', (request) {
-            begun++;
-            onBegun();
-            final clock = Stopwatch()..start();
-            while (clock.elapsedMilliseconds < request.param<int>('ms')) {}
-            return 'done';
-          }),
+          api: (router) {
+            router
+              ..any('/work/{ms}', (request) {
+                begun++;
+                onBegun();
+                final clock = Stopwatch()..start();
+                while (clock.elapsedMilliseconds < request.param<int>('ms')) {}
+                return 'done';
+              })
+              ..ws('/ws', (socket, request) {});
+          },
         )
         .create();
     await app.boot();
@@ -58,6 +63,7 @@ void main() {
         port: 0,
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
+        drainGrace: drainGrace,
         shutdownTimeout: shutdownTimeout,
       ),
       kernel: app.kernel,
@@ -78,10 +84,51 @@ void main() {
   test('a health check waits for a few of a burst that came before it, not '
       'for all of them', () async {
     await serve();
-    final answers = await _burst(engine.port!, 100, '/work/5', then: '/up');
+    final answers = await _burst(engine.port!, 100, '/work/5', then: ['/up']);
     expect(answers, hasLength(101));
     expect({for (final answer in answers) answer.status}, {200});
     expect(answers.indexWhere((answer) => answer.path == '/up'), lessThan(40));
+  });
+
+  test('health checks that come meanwhile do not make a burst of a '
+      'storm', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 100));
+    // Two seconds of work, and a check every 20 ms.
+    final answers = await _burst(
+      engine.port!,
+      200,
+      '/work/10',
+      then: List.filled(100, '/up'),
+      every: const Duration(milliseconds: 20),
+    );
+    expect(
+      {
+        for (final answer in answers)
+          if (answer.path == '/up') answer.status,
+      },
+      {200},
+    );
+    final served = answers.where(
+      (answer) => answer.path != '/up' && answer.status == 200,
+    );
+    // Three times the limit, unless the machine is slower.
+    expect(served.length, inInclusiveRange(1, 60));
+    expect(answers, hasLength(300));
+    expect(engine.shedRequests, 200 - served.length);
+  });
+
+  test('the access log counts the wait in line', () async {
+    await serve();
+    // Half a second of work.
+    await _burst(engine.port!, 100, '/work/5');
+    final took = [
+      for (final record in log.records)
+        if (RegExp(r'GET /work/5 200 ([\d.]+)ms').firstMatch(record.message)
+            case final line?)
+          double.parse(line[1]!),
+    ];
+    expect(took, hasLength(100));
+    expect(took.last, greaterThan(300));
   });
 
   test('a timer waits for a few of them', () async {
@@ -137,6 +184,31 @@ void main() {
     }
   });
 
+  test('a WebSocket handshake that comes in a stop does not wait behind those '
+      'in line', () async {
+    await serve(drainGrace: const Duration(seconds: 1));
+    late final Future<void> stopped;
+    onBegun = () {
+      if (begun == 3) {
+        stopped = engine.stop();
+      }
+    };
+    // Two seconds of work.
+    final answers = await _burst(
+      engine.port!,
+      200,
+      '/work/10',
+      then: ['/ws'],
+      every: const Duration(milliseconds: 200),
+    );
+    await stopped;
+    expect(answers, hasLength(201));
+    final at = answers.indexWhere((answer) => answer.path == '/ws');
+    expect(answers.removeAt(at).status, 101);
+    expect(at, lessThan(100));
+    expect({for (final answer in answers) answer.status}, {200});
+  });
+
   test('a stop refuses those in line for whom there is no time, and leaves '
       'nobody without an answer', () async {
     await serve(shutdownTimeout: const Duration(seconds: 3));
@@ -154,20 +226,26 @@ void main() {
   });
 }
 
+const String _handshake =
+    'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n';
+
 /// An answer, in the order they came: 0 for a connection that ended without
 /// one.
 typedef _Answer = ({String path, int status});
 
 /// Asks [count] times for [path] in one go, on a connection of its own each
-/// that the server has accepted before, and once for [then] when all of those
-/// are sent. From another isolate, for this one is busy.
+/// that the server has accepted before, and for each of [then] when all of
+/// those are sent, one [every] so often. From another isolate, for this one is
+/// busy.
 Future<List<_Answer>> _burst(
   int port,
   int count,
   String path, {
-  String? then,
+  List<String> then = const [],
+  Duration every = Duration.zero,
 }) => Isolate.run(() async {
-  final paths = [for (var n = 0; n < count; n++) path, ?then];
+  final paths = [for (var n = 0; n < count; n++) path, ...then];
   final sockets = await Future.wait([
     for (final _ in paths) Socket.connect('127.0.0.1', port),
   ]);
@@ -184,7 +262,13 @@ Future<List<_Answer>> _burst(
           .then((status) => answers.add((path: paths[n], status: status)))
           .whenComplete(socket.destroy),
     );
-    socket.write('GET ${paths[n]} HTTP/1.1\r\nHost: a\r\n\r\n');
+    if (n >= count) {
+      await Future<void>.delayed(every);
+    }
+    socket.write(
+      'GET ${paths[n]} HTTP/1.1\r\nHost: a\r\n'
+      '${paths[n] == '/ws' ? _handshake : ''}\r\n',
+    );
   }
   await Future.wait(all);
   return answers;

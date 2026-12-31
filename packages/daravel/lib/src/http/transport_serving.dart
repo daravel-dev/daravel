@@ -104,7 +104,9 @@ extension _TransportServing on ServerEngine {
         if (!_closed.isCompleted) {
           _closed.complete();
         }
-        final left = options.shutdownTimeout - drainWatch.elapsed;
+        final elapsed = drainWatch.elapsed;
+        final left = options.shutdownTimeout - elapsed;
+        _lateAt = elapsed + left ~/ 2;
         final forced = _grace = Completer<void>();
         try {
           await Future.any<void>([
@@ -191,26 +193,39 @@ extension _TransportServing on ServerEngine {
   bool _begin(_Held held, int now) {
     final inFlight = _inFlight;
     final waitedUs = now - held.since;
-    switch (held) {
-      case _HeldRequest(:final request, :final connection, :final number):
-        _letIn(request, connection, number, now, waitedUs: waitedUs);
-        _lookIdle();
-      case _HeldExchange(:final exchange):
-        try {
-          _admit(
-            exchange,
-            held.headers,
-            held.path,
-            held.target,
+    _patience?.hadTurn(waitedUs, now);
+    try {
+      switch (held) {
+        case _HeldRequest(:final request, :final connection, :final number):
+          _letIn(
+            request,
+            connection,
+            number,
             exempt: false,
+            arrived: held.since,
             now: now,
             waitedUs: waitedUs,
           );
-        } catch (_) {
-          // As for one that fails as a transport hands it over.
-          _abort(exchange);
-          rethrow;
-        }
+        case _HeldExchange(:final exchange):
+          try {
+            _admit(
+              exchange,
+              held.headers,
+              held.path,
+              held.target,
+              exempt: false,
+              arrived: held.since,
+              now: now,
+              waitedUs: waitedUs,
+            );
+          } catch (_) {
+            // As for one that fails as a transport hands it over.
+            _abort(exchange);
+            rethrow;
+          }
+      }
+    } finally {
+      _lookIdle(); // It may have been the last, and refused.
     }
     return _inFlight > inFlight;
   }
@@ -261,39 +276,60 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (!exempt &&
-        _line.holds(_inFlight - _streaming, arrived) &&
-        !_isOver &&
-        !_isBehindAt(arrived) &&
-        !_isLateHandshake(exchange, headers)) {
-      _line.add(_HeldExchange(exchange, headers, path, targetText, arrived));
-      return;
+    // It lay behind whatever the event loop is late for.
+    final waitedUs = _currentLagUs(arrived);
+    if (!exempt) {
+      if (_line.holds(_inFlight, arrived) &&
+          !_isOver &&
+          !_isBehindAt(arrived, waitedUs) &&
+          !_isLateUpgrade(exchange, headers)) {
+        _line.add(
+          _HeldExchange(
+            exchange,
+            headers,
+            path,
+            targetText,
+            arrived - waitedUs,
+          ),
+        );
+        return;
+      }
+      _hadTurnAt(arrived, waitedUs);
     }
-    _admit(exchange, headers, path, targetText, exempt: exempt, now: arrived);
+    _admit(
+      exchange,
+      headers,
+      path,
+      targetText,
+      exempt: exempt,
+      arrived: arrived,
+      now: arrived,
+      waitedUs: waitedUs,
+    );
   }
 
-  /// Whether [exchange] is a WebSocket handshake while the server stops: see
-  /// [_mustShed].
-  bool _isLateHandshake(ServerTransportExchange exchange, Headers headers) =>
+  /// [ServerEngine._isLateHandshake] of an [exchange].
+  bool _isLateUpgrade(ServerTransportExchange exchange, Headers headers) =>
       _stopping &&
       isWebSocketHandshake(exchange.method, exchange.protocolVersion, headers);
 
-  /// Answers [exchange], or refuses it: it is [now], and it has waited in
-  /// [_line] for [waitedUs], if at all.
+  /// Answers [exchange], or refuses it: it came at [arrived], it is [now], and
+  /// it has waited for its turn for [waitedUs].
   void _admit(
     ServerTransportExchange exchange,
     Headers headers,
     String path,
     String targetText, {
     required bool exempt,
+    required int arrived,
     required int now,
-    int? waitedUs,
+    required int waitedUs,
   }) {
     if (_isOver ||
         !exempt &&
-            _overloadedAt(now, waitedUs: waitedUs) &&
-            !(_isLateHandshake(exchange, headers) && _takesLateHandshake())) {
-      _countShed(exchange.method, path, waitedUs: waitedUs);
+            _overloadedAt(now, waitedUs) &&
+            !(_isLateUpgrade(exchange, headers) && _takesLateHandshake())) {
+      _countShed(exchange.method, path, loopUs: waitedUs);
       _answerEarly(
         exchange,
         HttpStatus.serviceUnavailable,
@@ -344,7 +380,7 @@ extension _TransportServing on ServerEngine {
     // The handler's turn is in the zone of its request, not in one of its
     // own.
     final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
-    final serving = _Serving(this, exchange, request, now, gate, slot);
+    final serving = _Serving(this, exchange, request, arrived, gate, slot);
     app.container.startScopedWith(
       slot == null ? null : {ConnectionWaitsSlot.key: slot},
       'request',
@@ -667,7 +703,7 @@ final class _Serving {
       scope.put<Request>(request);
       FutureOr<Response> answer;
       try {
-        final wait = gate?.enter(nowUs: arrived);
+        final wait = gate?.enter();
         answer = wait == null ? _handle() : wait.then(_afterWait);
         if (answer is Response) {
           engine._warnUntrustedForwarding(request);
@@ -749,7 +785,7 @@ final class _Serving {
     }
     _holdsHandler = isLetIn;
     _end = .refused;
-    return engine._notLetIn(request);
+    return engine._notLetIn(request, arrived);
   }
 
   Response _unhandled(Object error, StackTrace stackTrace) {

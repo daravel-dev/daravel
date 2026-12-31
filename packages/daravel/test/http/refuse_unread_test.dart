@@ -239,7 +239,7 @@ void main() {
         // ignore: close_sinks
         final socket = RequestFramingSocket(
           connection,
-          refusal: (_, _) {
+          refusal: (_) {
             refused++;
             return answer;
           },
@@ -277,8 +277,8 @@ void main() {
       // ignore: close_sinks
       final socket = RequestFramingSocket(
         connection,
-        refusal: (_, _) => answer,
-        refuses: (_) => isRefusing,
+        refusal: (_) => answer,
+        refuses: () => isRefusing,
         idleTimeout: const Duration(minutes: 1),
       );
       socket.listen((_) {
@@ -312,7 +312,7 @@ void main() {
       // ignore: close_sinks
       final socket = RequestFramingSocket(
         connection,
-        refusal: (_, _) => utf8.encode('no'),
+        refusal: (_) => utf8.encode('no'),
         closes: () => isStopping,
       );
       socket.listen((_) {
@@ -352,11 +352,11 @@ void main() {
       0,
       wrap: (connection) => RequestFramingSocket(
         connection,
-        refusal: (_, _) {
+        refusal: (_) {
           refused++;
           return answer;
         },
-        refuses: (_) => isRefusing,
+        refuses: () => isRefusing,
         idleTimeout: const Duration(minutes: 1),
       ),
     );

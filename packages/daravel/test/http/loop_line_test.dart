@@ -14,21 +14,27 @@ void main() {
   setUp(() => worker = _Worker());
 
   group('who comes', () {
-    test('is begun at once while fewer than eight are at work', () {
+    test('is begun at once while fewer than eight have been in this '
+        'turn', () {
       worker.come(20);
       expect(worker.begun, _range(0, 8));
     });
 
-    test('waits behind those that are in line', () async {
+    test('waits for none of those that were begun in another', () {
       worker
-        ..waiting = 8
-        ..come(1)
-        ..waiting = 0
-        ..come(1);
-      expect(worker.begun, isEmpty);
-      expect(await worker.turn(), [0, 1]);
+        ..waiting = 100
+        ..come(20);
+      expect(worker.begun, _range(0, 8));
+    });
+
+    test('waits behind those that are in line', () async {
+      worker.come(9);
+      await worker.microtasks();
       worker.come(1);
-      expect(worker.begun, [0, 1, 2]);
+      expect(worker.begun, _range(0, 8));
+      expect(await worker.turn(), [8, 9]);
+      worker.come(1);
+      expect(worker.begun, _range(0, 11));
     });
 
     test('waits for the next turn when this one has lasted for 5 ms', () async {
@@ -57,11 +63,12 @@ void main() {
       expect(worker.begun, _range(0, 248));
     });
 
-    test('begins no more than eight when those at work were begun in another, '
-        'whatever they do', () async {
+    test('begins eight when nobody was in the last, whatever took it so '
+        'long', () async {
       worker
         ..waiting = 8
-        ..come(100);
+        ..wait(100)
+        ..now += 100 * _ms;
       expect(await worker.turn(), hasLength(8));
       expect(await worker.turn(), hasLength(16));
     });
@@ -123,7 +130,7 @@ void main() {
       worker
         ..waiting = 8
         ..refuses = ((item) => item < 50)
-        ..come(200);
+        ..wait(200);
       expect(await worker.turn(), _range(0, 58));
     });
 
@@ -132,7 +139,7 @@ void main() {
         ..waiting = 8
         ..refusal = 1100
         ..refuses = ((item) => item < 10)
-        ..come(200);
+        ..wait(200);
       expect(await worker.turn(), _range(0, 5));
       expect(await worker.turn(), _range(5, 10));
       expect(await worker.turn(), _range(10, 18));
@@ -140,17 +147,32 @@ void main() {
   });
 
   group('when nobody is in line any more', () {
-    test(
-      'no more than eight may be at work, however quick they were',
-      () async {
-        worker.come(200);
-        await worker.drain();
-        worker.come(20);
-        expect(worker.begun, _range(0, 208));
-      },
-    );
+    test('as many are begun at once as fitted into a turn, for a second '
+        'more', () async {
+      worker.come(200);
+      await worker.drain();
+      worker.now += 1000 * _ms;
+      worker.come(100);
+      expect(worker.begun, _range(0, 264));
+      await worker.drain();
+      worker.now += 1000 * _ms + 1;
+      worker.come(100);
+      expect(worker.begun, _range(0, 308));
+    });
 
-    test('fewer may be, if those were slow', () async {
+    test('those that wait in the next line have the same', () async {
+      worker.come(200);
+      await worker.drain();
+      worker.wait(100);
+      expect(await worker.turn(), hasLength(64));
+      await worker.drain();
+      worker
+        ..now += 1000 * _ms + 1
+        ..wait(100);
+      expect(await worker.turn(), hasLength(8));
+    });
+
+    test('they are fewer, if those were slow', () async {
       worker
         ..later = 2 * _ms
         ..come(20);
@@ -172,57 +194,141 @@ void main() {
       expect(await worker.turn(), hasLength(8));
       await worker.drain();
       worker.come(20);
-      expect(worker.begun, _range(0, 48));
+      expect(worker.begun, _range(0, 56));
     });
 
     test('a turn has begun with the first of the next that come', () async {
       worker.come(20);
       await worker.drain();
       worker
-        ..now += 1000 * _ms
+        ..now += 900 * _ms
         ..come(100);
-      expect(await worker.turn(), hasLength(16));
+      expect(worker.begun, _range(0, 36));
+      expect(await worker.turn(), hasLength(32));
     });
   });
 
-  group('while the server is full', () {
+  group('a turn that leaves nobody in line', () {
+    test('says how many the next may begin, if they were eight', () async {
+      worker
+        ..later = 2 * _ms
+        ..come(8);
+      await worker.turn();
+      worker.come(8);
+      expect(worker.begun, _range(0, 10));
+    });
+
+    test('says nothing if they were seven', () async {
+      worker
+        ..later = 2 * _ms
+        ..come(7);
+      await worker.turn();
+      worker.come(9);
+      expect(worker.begun, _range(0, 15));
+    });
+
+    test('nor if they were done as they were begun', () async {
+      worker
+        ..first = 500
+        ..isDone = true
+        ..come(8);
+      await worker.turn();
+      worker
+        ..first = 0
+        ..isDone = false
+        ..come(10);
+      expect(worker.begun, _range(0, 16));
+    });
+
+    test('says so as well where it was the last of a line', () async {
+      worker.come(8 + 16 + 32 + 64);
+      for (var n = 0; n < 3; n++) {
+        await worker.turn();
+      }
+      expect(worker.begun, _range(0, 120));
+      worker.now += 80 * _ms;
+      await worker.turn();
+      worker.come(8);
+      expect(worker.begun, _range(0, 124));
+    });
+
+    test('and that all of a batch fit', () async {
+      worker.come(64);
+      await worker.drain();
+      for (var batch = 1; batch < 5; batch++) {
+        worker
+          ..later = 70
+          ..come(64);
+        expect(worker.begun, _range(0, (batch + 1) * 64));
+        await worker.turn();
+      }
+    });
+  });
+
+  group('a server that is full', () {
     setUp(
       () => worker
-        ..waiting = 8
+        ..waiting = 5
         ..limit = 8
         ..refuses = ((_) => worker.isFull),
     );
 
-    test('nobody is begun; if it still is in the next turn, all are given up '
-        'to be refused', () async {
-      worker.come(100);
-      expect(worker.begun, isEmpty);
-      expect(await worker.turn(), hasLength(100));
+    test('refuses who comes, at once', () async {
       worker
-        ..waiting = 0
-        ..come(1);
-      expect(worker.begun, hasLength(101));
+        ..waiting = 8
+        ..come(100);
+      expect(worker.begun, _range(0, 100));
+      expect(worker.line.isNotEmpty, isFalse);
+      worker.come(1);
+      expect(worker.begun, _range(0, 101), reason: 'in the same turn');
+      await worker.microtasks();
+      worker
+        ..waiting = 7
+        ..come(2);
+      expect(worker.begun, _range(0, 102));
     });
 
-    test('those that came before it was wait for one more turn', () async {
-      worker
-        ..waiting = 5
-        ..come(10);
+    test('has one more turn for those that came with the ones it is full '
+        'of', () async {
+      worker.come(10);
       expect(worker.begun, _range(0, 3));
       worker.waiting = 6;
       expect(await worker.turn(), [3, 4]);
       expect(await worker.turn(), [5, 6]);
     });
 
-    test('refusals take no more than 5 ms of a turn either', () async {
+    test('and if it still is by then, gives them all up to be '
+        'refused', () async {
+      worker.come(100);
+      worker.waiting = 8;
+      expect(await worker.turn(), _range(3, 100));
+      worker
+        ..waiting = 0
+        ..come(1);
+      expect(worker.begun, _range(0, 101));
+    });
+
+    test('refuses who comes later before them', () async {
+      worker.come(10);
+      await worker.microtasks();
+      worker
+        ..waiting = 8
+        ..come(2);
+      expect(worker.begun, [0, 1, 2, 10, 11]);
+      worker.waiting = 6;
+      expect(await worker.turn(), [3, 4]);
+    });
+
+    test('takes no more than 5 ms of a turn for refusals either', () async {
       worker
         ..refusal = 600
         ..come(100);
+      worker.waiting = 8;
       expect(await worker.turn(), hasLength(9));
       expect(await worker.turn(), hasLength(9));
       // Those that are still in line have their turn if there is room by then.
       worker.waiting = 7;
-      expect(await worker.turn(), [18]);
+      expect(await worker.turn(), [21]);
     });
   });
 
@@ -230,9 +336,8 @@ void main() {
     final errors = <Object>[];
     await runZonedGuarded(() async {
       worker
-        ..waiting = 8
         ..fails = 1
-        ..come(4);
+        ..wait(4);
       expect(await worker.turn(), [0, 1]);
       expect(await worker.turn(), [2, 3]);
     }, (error, _) => errors.add(error));
@@ -250,7 +355,6 @@ void main() {
       isFull: () => false,
       zone: () => zone,
     );
-    expect(line.holds(8, 0), isTrue);
     line.add(1);
     await pumpEventQueue(times: 2);
     expect(seen, [true]);
@@ -306,6 +410,13 @@ final class _Worker {
     }
   }
 
+  /// [count] come while the event loop is behind.
+  void wait(int count) {
+    for (var n = 0; n < count; n++) {
+      line.add(_come++);
+    }
+  }
+
   bool _begin(int item, int nowUs) {
     expect(nowUs, now);
     begun.add(item);
@@ -326,6 +437,13 @@ final class _Worker {
       _working--;
     });
     return true;
+  }
+
+  /// What follows from this turn of the event loop, and not the next one.
+  Future<void> microtasks() async {
+    for (var n = 0; n < 200; n++) {
+      await null;
+    }
   }
 
   /// Those begun or refused in the next turn of the event loop.

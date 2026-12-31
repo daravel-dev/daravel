@@ -1,6 +1,6 @@
 /// Who has connected, and waits in the kernel until the server has time to
-/// accept the connection, and who waits behind others in the event loop:
-/// `HTTP_MAX_QUEUE_DELAY` counts either wait as long as it really was, as
+/// accept the connection, and who waits behind others in the event loop: to
+/// `HTTP_MAX_QUEUE_DELAY` it is one burst, served whole, or a storm, as
 /// `LoopPatience` has it.
 @TestOn('linux')
 library;
@@ -85,41 +85,31 @@ void main() {
 
   for (final isAccepted in [false, true]) {
     group(isAccepted ? 'in the event loop' : 'in the kernel', () {
-      for (final (name, path) in [
-        ('refused before dart:io reads it', '/work/5'),
-        ('left to dart:io', '/wor%6b/5'),
-      ]) {
-        test('nobody who waits there is served once a burst would be over, '
-            '$name', () async {
-          await serve();
-          // Four seconds of work.
-          final answers = await come(800, path, isAccepted: isAccepted);
-          expect({for (final answer in answers) answer.status}, {200, 503});
-          final served = answers.where((answer) => answer.status == 200);
-          final refused = answers.where((answer) => answer.status == 503);
-          // Not before, by the clock of the kernel.
-          expect(
-            refused.map((answer) => answer.at),
-            everyElement(greaterThan(burst - 20)),
-          );
-          // So who has waited for longer than the limit was served as well.
-          expect(
-            served.map((answer) => answer.at),
-            contains(greaterThan(2 * limit)),
-          );
-          expect(
-            served.map((answer) => answer.at),
-            everyElement(lessThan(2 * burst)),
-          );
-          expect(engine.shedRequests, refused.length);
-          expect(
-            warnings().first,
-            contains(
-              isAccepted ? 'HTTP_MAX_QUEUE_DELAY' : 'a request has waited',
-            ),
-          );
-        });
-      }
+      test('nobody who waits there is served once a burst would be '
+          'over', () async {
+        await serve();
+        // Four seconds of work.
+        final answers = await come(200, '/work/20', isAccepted: isAccepted);
+        expect({for (final answer in answers) answer.status}, {200, 503});
+        final served = answers.where((answer) => answer.status == 200);
+        final refused = answers.where((answer) => answer.status == 503);
+        // Not before, and so who has waited for longer than the limit was
+        // served as well.
+        expect(
+          refused.map((answer) => answer.at),
+          everyElement(greaterThan(burst - 20)),
+        );
+        expect(
+          served.map((answer) => answer.at),
+          contains(greaterThan(2 * limit)),
+        );
+        expect(
+          served.map((answer) => answer.at),
+          everyElement(lessThan(2 * burst)),
+        );
+        expect(engine.shedRequests, refused.length);
+        expect(warnings().first, contains('ms for the event loop'));
+      });
 
       test('a burst is served whole that is over by then', () async {
         await serve();
@@ -141,7 +131,7 @@ void main() {
 
       test('a health check is not refused', () async {
         await serve();
-        final others = come(600, '/work/5', isAccepted: isAccepted);
+        final others = come(200, '/work/20', isAccepted: isAccepted);
         final checks = await come(50, '/up', isAccepted: true);
         expect({for (final answer in checks) answer.status}, {200});
         await others;

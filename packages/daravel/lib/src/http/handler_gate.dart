@@ -185,18 +185,15 @@ final class HandlerGate {
   /// the caller's turn, which completes with `true` when a handler is its
   /// own, and the caller calls [leave] once, after either; or with `false`
   /// when it was sent away ([sendAway]).
-  ///
-  /// [nowUs] is what the clock told within this turn of the event loop, if
-  /// the caller asked it.
-  Future<bool>? enter({int? nowUs}) {
+  Future<bool>? enter() {
     if (_hasTurn) {
       _running++;
       if (!_hasTurn) {
-        door?.restart(nowUs ?? _clock());
+        door?.restart(_clock());
       }
       return null;
     }
-    final waiting = _InLine(nowUs ?? _clock());
+    final waiting = _InLine(_clock());
     _line.add(waiting);
     _tell(1);
     return waiting.turn.future;
