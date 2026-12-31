@@ -21,6 +21,7 @@ import '../request_path.dart';
 import '../version.dart';
 import 'core.dart';
 import 'json_cells.dart';
+import 'recent_targets.dart';
 import 'socket.dart';
 import 'stream_socket.dart';
 
@@ -501,7 +502,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         ? 'GET'
         : String.fromCharCodes(b, p, p + methodLength);
     p += methodLength;
-    final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
+    final target = _targets.read(b, p, targetLength);
     p += targetLength;
     final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
     p += headers.unreadLength;
@@ -528,6 +529,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
           : null,
     );
   }
+
+  static final RecentTargets _targets = RecentTargets(coreTarget);
 
   // The peer of the last request, as two halves of its 16 bytes and its family.
   static int _lastHigh = 0;
