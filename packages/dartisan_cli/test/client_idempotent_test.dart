@@ -70,6 +70,10 @@ final class _BadNetwork {
       return;
     }
     final server = await Socket.connect('127.0.0.1', _target);
+    // A write to a side that has gone (a try that timed out, the program at its
+    // end) fails there, and only there.
+    client.done.ignore();
+    server.done.ignore();
     unawaited(
       client
           .listen(server.add, onError: (_) {})
