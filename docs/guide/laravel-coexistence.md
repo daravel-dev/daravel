@@ -166,6 +166,11 @@ a Laravel worker still processes them. Laravel workers cannot do the same for
 Daravel jobs, so give Daravel its own queue names, for example
 `Queue.dispatch(job).onQueue('daravel')` with `dartisan queue:work
 --queue=daravel`, and keep Laravel's `queue:work` on its own queues.
+Both can also use one `failed_jobs` table: `queue:retry` on either side puts a
+job of the other back on its queue as the other wrote it. Daravel does so only
+for a job whose connection is a `jobs` table here; retry one of Laravel's on
+Redis or SQS with `php artisan queue:retry`.
+
 The [parity table](parity.md) lists every mapped API and what is missing.
 **Model events.** An observer or listener runs in the application that writes.
 What one application does on `created` or `deleted` does not happen for a row

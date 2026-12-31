@@ -182,6 +182,11 @@ tidak bisa melakukan hal yang sama untuk job Daravel, jadi beri Daravel nama
 queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
+Keduanya juga bisa memakai satu tabel `failed_jobs`: `queue:retry` di sisi mana
+pun mengembalikan job milik sisi lain ke queue-nya seperti yang ditulis sisi itu.
+Daravel melakukannya hanya untuk job yang koneksinya adalah tabel `jobs` di sini;
+job Laravel di Redis atau SQS diulang dengan `php artisan queue:retry`.
+
 [Tabel paritas](../parity.md) mencantumkan setiap API yang dipetakan dan apa
 yang belum ada.
 
