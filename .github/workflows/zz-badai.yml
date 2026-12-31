@@ -1,0 +1,66 @@
+# Temporary: how long a turn of the event loop should be, with and without a request held as it was read, on machines that do nothing else.
+name: Storms and throughput (temporary)
+on:
+  push:
+    branches: [zz-badai-138t]
+permissions:
+  contents: read
+env:
+  STATES: B=5d6022642a7f64756c8cbcc2f4f9d6483091f57e N=1c90f9cbd563255c32e86f4b6ec6d484a89f51ac V=7e36a72f217a02ec769b38adb097a5b469027411 Q=5f4da34b786f1cc346e633f820bcebbb20f9c468 T=3666f93c0367b946059ac43688f22353ef3d1ef4 R=710fe1e8d522d306204c0f0b80aa6241b4616e1f
+  STORMS: N=1c90f9cbd563255c32e86f4b6ec6d484a89f51ac V=7e36a72f217a02ec769b38adb097a5b469027411 Q=5f4da34b786f1cc346e633f820bcebbb20f9c468
+  HARNESS: 1c0865446505800abd715e1e08a213684b87dc93
+jobs:
+  steady:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04-arm, ubuntu-24.04]
+        db: [sqlite, pgsql]
+        connections: [512, 4000, 10000]
+        exclude:
+          - db: pgsql
+            connections: 10000
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bench
+          POSTGRES_PASSWORD: bench
+          POSTGRES_DB: bench
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bench"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: bash bench/zz_badai/ci11.sh native ${{ matrix.db }} 3 "$HARNESS" 11 ${{ matrix.connections }} "$STATES"
+  storm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [io, native]
+        way: [direct, proxy]
+        fresh: [0, 1]
+        exclude:
+          - way: proxy
+            fresh: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: ZZ_FRESH=${{ matrix.fresh }} bash bench/zz_badai/ci12.sh ${{ matrix.engine }} ${{ matrix.way }} 1000 3 "0:600:0 0:3000:0 3:1000:0 2:0:0 5:0:0 10:0:0" "$STORMS"
