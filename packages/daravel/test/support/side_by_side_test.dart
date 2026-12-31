@@ -74,6 +74,12 @@ void main() {
       });
       test('skipped', () => fail('it ran'), skip: 'not here');
       test('elsewhere', () => fail('it ran'), testOn: elsewhere);
+      cases.group('a group that is not here', skip: 'not here', () {
+        test('of it', () => fail('it ran'));
+        cases.group('and one in it', () {
+          test('of that', () => fail('it ran'));
+        });
+      });
       test('passes', () async {
         printOnFailure('said by the last');
         await Future<void>.delayed(const Duration(milliseconds: 40));

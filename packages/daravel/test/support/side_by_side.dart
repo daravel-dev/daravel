@@ -158,7 +158,7 @@ final class Cases {
   }
 
   final List<_Declared> _all = [];
-  _Group _group = _Group(null, '');
+  _Group _group = _Group(null, '', skip: null);
 
   void test(
     String name,
@@ -218,7 +218,7 @@ final class Cases {
       name: full,
       alone: alone,
       long: long,
-      skip: _isHere(testOn) ? skip : 'only on $testOn',
+      skip: _isHere(testOn) ? skip ?? _group.skip : 'only on $testOn',
       timeout: timeout,
       body: body,
       group: _group,
@@ -234,9 +234,13 @@ final class Cases {
     _ => throw ArgumentError.value(testOn, 'testOn'),
   };
 
-  void group(String description, void Function() body) {
+  void group(String description, void Function() body, {Object? skip}) {
     final outer = _group;
-    _group = _Group(outer, '${outer.name}$description ');
+    _group = _Group(
+      outer,
+      '${outer.name}$description ',
+      skip: skip ?? outer.skip,
+    );
     body();
     _group = outer;
   }
@@ -277,10 +281,11 @@ typedef _Declared = ({
 });
 
 final class _Group {
-  _Group(this.outer, this.name);
+  _Group(this.outer, this.name, {required this.skip});
 
   final _Group? outer;
   final String name;
+  final Object? skip;
   final List<FutureOr<void> Function()> setUps = [];
   final List<FutureOr<void> Function()> tearDowns = [];
 }
