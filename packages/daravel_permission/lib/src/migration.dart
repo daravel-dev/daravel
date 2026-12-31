@@ -311,12 +311,14 @@ Future<void> _refuseOtherGlobalRoleColumn(String team) async {
 /// application that ran Spatie's own migration (under its own timestamped
 /// name) owns the tables. When some of the others are missing it throws,
 /// instead of being recorded as run. Tables made without teams get them from
-/// [AddPermissionTeamFields].
+/// [AddPermissionTeamFields]; without it each `migrate` says so while
+/// `PERMISSION_TEAMS` is on.
 ///
 /// A rollback leaves the tables, and logs a warning, when the `migrations`
 /// table also has Spatie's migration (`<timestamp>_create_permission_tables`):
 /// they are that application's, with the roles in use there.
-final class CreatePermissionTables extends Migration {
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreatePermissionTables extends Migration implements KeepsTables {
   /// The migration creating the permission tables, as Spatie's.
   const CreatePermissionTables();
 
@@ -396,6 +398,41 @@ final class CreatePermissionTables extends Migration {
         'role_id',
       ], name: 'role_has_permissions_permission_id_role_id_primary');
     });
+  }
+
+  /// The columns whose name or presence Spatie's configuration decides. No
+  /// `ALTER TABLE` for them: they belong in the primary keys.
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) async {
+    const pivots = ['model_has_permissions', 'model_has_roles'];
+    Future<List<String>> without(String column, List<String> tables) async => [
+      for (final table in tables)
+        if (await schema.getColumns(table) case final columns
+            when columns.isNotEmpty &&
+                !columns.any((c) => c.name.toLowerCase() == column))
+          table,
+    ];
+
+    final config = _config();
+    final team = config.teamForeignKey;
+    final teamless = config.teams
+        ? await without(team.toLowerCase(), ['roles', ...pivots])
+        : const <String>[];
+    final keyless = await without('model_id', pivots);
+    return [
+      if (teamless.isNotEmpty)
+        'PERMISSION_TEAMS is on, and these tables were made without the '
+            'column [$team]: ${teamless.join(', ')}. Every look at a role or '
+            'a permission fails until it is there. List '
+            'AddPermissionTeamFields after CreatePermissionTables and migrate '
+            'again.',
+      if (keyless.isNotEmpty)
+        'These tables have no column [model_id]: ${keyless.join(', ')}. '
+            'Daravel reads and writes that name, whatever '
+            "`model_morph_key` in Laravel's config/permission.php says. "
+            'Rename the column, there too.',
+    ];
   }
 
   /// Throws on MySQL and MariaDB when a pivot lacks a foreign key. Laravel

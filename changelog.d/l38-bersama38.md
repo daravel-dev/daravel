@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- `daravel_permission`: `dartisan migrate` says on stderr when `PERMISSION_TEAMS` is on and the tables that Laravel made have no team column, and names `AddPermissionTeamFields`, which adds it. `CreatePermissionTables` was recorded as done without a word, and each look at a role ended in an SQL error. The same for tables without `model_id`, where Laravel's `model_morph_key` gives that column another name.
 - `queue:failed`, `queue:retry` and Horizon read a `failed_jobs` with a row whose `uuid` is NULL, which Laravel's driver `database` of failed jobs (`queue.failed.driver`) writes, and the rows from before the column was added have: one such row ended the whole list with a type error. Such a job is named by its row id (`queue:retry 12`).
 - The migration `CreateFeaturesTable` keeps a `features` that is there. Since Laravel 11 Pennant publishes its migration under the date of that day, and `dartisan migrate` stopped at a table that exists.
 - The migration `CreatePersonalAccessTokensTable` keeps a `personal_access_tokens` that is there. Since Laravel 11 `php artisan install:api` gives Sanctum's migration the date of that day, so it did not count as done here, and `dartisan migrate` stopped at a table that exists.

@@ -32,7 +32,10 @@ Rollback juga membiarkan tabel-tabel itu bila tabel `migrations` mencatat
 migration tersebut (`<timestamp>_create_permission_tables`), dan selain itu
 menghapusnya beserta isinya. Bila hanya sebagian tabel lainnya yang ada (run di
 MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
-belum ada.
+belum ada. `dartisan migrate` menyebut di stderr bila tabelnya tidak punya kolom
+yang dibaca di sini: kolom team selama `PERMISSION_TEAMS` aktif
+([Teams](#teams)), atau `model_id`, yang namanya bisa diubah dengan
+`model_morph_key` di Laravel, tetapi tidak di sini.
 
 ## Model
 
@@ -415,7 +418,8 @@ migration `add_teams_fields` dari Spatie:
 ])
 ```
 
-Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
+Tanpa migration itu, setiap `migrate` dengan teams aktif menyebut di stderr bahwa
+kolomnya belum ada. Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
 melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
 dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
 kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu

@@ -27,7 +27,10 @@ database that ran Spatie's migration keeps it. A rollback leaves the tables too
 when the `migrations` table has that migration
 (`<timestamp>_create_permission_tables`), and otherwise drops them with their
 rows. With only some of the others there (a run on MySQL that stopped part
-way), it throws and names those that are missing.
+way), it throws and names those that are missing. `dartisan migrate` says on
+stderr when the tables lack a column that is read here: the team column while
+`PERMISSION_TEAMS` is on ([Teams](#teams)), or `model_id`, whose name
+`model_morph_key` changes in Laravel and nothing changes here.
 
 ## The model
 
@@ -387,7 +390,8 @@ without teams, add `AddPermissionTeamFields` after it, Spatie's
 ])
 ```
 
-List it only when turning teams on: while teams are off it throws before
+Without it, each `migrate` with teams on says on stderr that the column is
+missing. List it only when turning teams on: while teams are off it throws before
 changing anything, so it is not recorded as run and still upgrades the
 tables once teams are on (Spatie's returns without a word, and is then
 never run again). When the tables are in the teams shape already (made
