@@ -77,8 +77,8 @@ void main() {
       expect(worker.told, [0, 1]);
     });
 
-    test('waits for a second and a half at most, and holds up the others for '
-        '5 ms in a turn', () {
+    test('is told as fast as turns of 5 ms allow once it has waited for a '
+        'second and a half', () {
       // As many are here as before: they were in line until now.
       worker
         ..look(refused: 1, grown: 3000)
@@ -262,6 +262,17 @@ void main() {
     worker.turn();
     expect(worker.errors, [isStateError]);
     worker.turn();
+    expect(worker.told, _range(0, 30));
+  });
+
+  test('nor does it when all that are left are told', () {
+    worker.refuse(25);
+    worker.line.add(() => throw StateError('gone'));
+    worker.refuse(5);
+    worker.line
+      ..stop()
+      ..tellAll();
+    expect(worker.errors, [isStateError]);
     expect(worker.told, _range(0, 30));
   });
 }

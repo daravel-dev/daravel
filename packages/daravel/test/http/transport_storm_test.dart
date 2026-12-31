@@ -239,6 +239,7 @@ void main() {
         refusal: refusal,
       );
       printOnFailure('$storm');
+      expect({for (final one in storm.requests) one.status}, {200, 503});
       // Once it is known for a storm, and what comes after that has settled.
       expect(storm.atWork(from: 3 * _second), greaterThan(.7));
       expect(storm.wait(503, 1), lessThan(3 * _second));
@@ -255,6 +256,7 @@ void main() {
       clients: 1000,
     );
     printOnFailure('$storm');
+    expect({for (final one in storm.requests) one.status}, {200, 503});
     expect(storm.atWork(from: 3 * _second), greaterThan(.6));
   });
 
@@ -267,6 +269,7 @@ void main() {
       refusal: 40,
     );
     printOnFailure('$storm');
+    expect({for (final one in storm.requests) one.status}, {200, 503});
     expect(storm.wait(503, .5, from: 2 * _second), lessThan(_limit ~/ 2));
     expect(storm.wait(503, .99, from: 2 * _second), lessThan(_limit * 3 ~/ 2));
     expect(storm.atWork(from: 3 * _second), greaterThan(.6));
