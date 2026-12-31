@@ -10,7 +10,17 @@ const _key = 'interop-key';
 const _secret = 'interop-secret-that-is-long-enough';
 
 Future<void> main(List<String> args) async {
-  final out = switch (args.first) {
+  try {
+    stdout.writeln(await _step(args));
+  } on Exception catch (error) {
+    // The script reads the last line.
+    stdout.writeln('refused: $error');
+    exitCode = 1;
+  }
+}
+
+Future<String> _step(List<String> args) async {
+  return switch (args.first) {
     // A token PHP signed: what Daravel reads from it.
     'verify' => await () async {
       final claims = await LivekitToken.verify(
@@ -49,5 +59,4 @@ Future<void> main(List<String> args) async {
     ).toJwt(),
     _ => 'unknown step',
   };
-  stdout.writeln(out);
 }
