@@ -29,14 +29,14 @@ import 'test_runs.dart';
 /// there, on one machine or on several (copy the `.jsonl` files of the
 /// others into `build/gates/`, under another name; the suites have to run
 /// on Linux, macOS and Windows). `--shard` runs a part of the test files,
-/// dealt as in ci.yml, and a round counts when every shard of the same
-/// number has it. A failure stays: a suite that failed once in six rounds
-/// is not stable because the other five passed. `--fresh` sets the results
-/// of the chosen gates aside, those of other shards too, and the report
-/// says how many failures that hides. A round that began and gave no
-/// result (stopped at the limit, interrupted) is no failure, but the report
-/// counts it. Tests that crash, or are silent for [silence], have failed. With
-/// uncommitted changes nothing is stored or read.
+/// dealt in turn, and a round counts when every shard of the same number has
+/// it. A failure stays: a suite that failed once in six rounds is not stable
+/// because the other five passed. `--fresh` sets the results of the chosen
+/// gates aside, those of other shards too, and the report says how many
+/// failures that hides. A round that began and gave no result (stopped at the
+/// limit, interrupted) is no failure, but the report counts it. Tests that
+/// crash, or are silent for [silence], have failed. With uncommitted changes
+/// nothing is stored or read.
 ///
 /// **What the suites leave out.** The tests that need a server are skipped
 /// without its variable (`DARAVEL_TEST_PG` and the others in ci.yml); the
