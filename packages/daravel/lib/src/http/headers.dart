@@ -707,14 +707,18 @@ final class _Unread {
 
   /// The values of [name], null when it is not there.
   List<String>? find(String name) {
-    if (name.isEmpty) {
+    final length = name.length;
+    if (length == 0) {
       return null;
     }
-    if (name.codeUnitAt(0) > 0x7F) {
+    final first = name.codeUnitAt(0);
+    if (first > 0x7F) {
       // Of two letters past ASCII that is a `k`, an `i`.
       name = name.toLowerCase();
-    }
-    if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
+      if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
+        return null;
+      }
+    } else if (_marks & _mark(length, first) == 0) {
       return null;
     }
     for (var one = _found; one != null; one = one.next) {
