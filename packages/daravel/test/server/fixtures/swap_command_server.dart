@@ -8,7 +8,8 @@ import 'package:daravel/daravel.dart';
 ///
 /// Each process reads the version it serves from the `version` file of
 /// `SERVED_DIRECTORY` when it starts. The version `unready` never gets ready.
-/// `GET /version` answers it, and `GET /slow` does after four seconds.
+/// `GET /version` answers it, and `GET /slow` does too, which writes the file
+/// `asked` and waits for the file `answer`.
 /// `SERVED_PROCESSES` is the number that the code itself passes, as
 /// `reverb:start` does. With `SERVER_EMBED_SCHEDULER=true` it adds its version
 /// and the second to the `ticks` file every second.
@@ -29,7 +30,7 @@ Application createApp() {
         'DB_DATABASE': '$directory${Platform.pathSeparator}db.sqlite',
         'LOG_CHANNEL': 'console',
         'SERVER_READY_TIMEOUT': '15s',
-        'SHUTDOWN_TIMEOUT': '5s',
+        'SHUTDOWN_TIMEOUT': '60s',
       })
       .withHealthChecks([
         CallbackHealthCheck(
@@ -58,7 +59,11 @@ Application createApp() {
         api: (router) => router
           ..get('/version', (_) => {'version': version, 'pid': pid})
           ..get('/slow', (_) async {
-            await Future<void>.delayed(const Duration(seconds: 4));
+            File('$directory${Platform.pathSeparator}asked').createSync();
+            final answer = File('$directory${Platform.pathSeparator}answer');
+            while (!answer.existsSync()) {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+            }
             return {'version': version};
           }),
       )

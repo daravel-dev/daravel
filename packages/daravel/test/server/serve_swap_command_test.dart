@@ -259,13 +259,29 @@ void main() {
       () async {
         final first = await serve(settings);
         output.clear();
-        // Longer than a start waits for the report at first.
+        // The first one has its last request until this file is there.
+        final answer = File(p.join(directory.path, 'answer'));
+        addTearDown(() {
+          if (answer.existsSync()) answer.deleteSync();
+        });
         final slow = served(port, 'version', '/slow');
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+        final asked = File(p.join(directory.path, 'asked'));
+        await until(() async => asked.existsSync());
+        asked.deleteSync();
+        String state() {
+          final report = File(
+            p.join(directory.path, 'storage', 'framework', 'server-$port.json'),
+          );
+          return report.existsSync() ? report.readAsStringSync() : '';
+        }
+
         first.kill();
         await serve(settings);
+        expect(state(), contains('"stopping"'), reason: 'it is the first one');
+        answer.createSync();
         expect(await slow, '1');
         expect(await first.exitCode, 0);
+        await until(() async => state().contains('"serving"'));
         release('2');
         final swapped = await swap();
         expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
