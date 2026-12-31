@@ -961,6 +961,27 @@ final class ProcessStore
   static Object? decodeWire(Object? wire) =>
       wire is String ? jsonDecode(wire) : wire;
 
+  /// The value of [key] where the coordinator that holds it is in this
+  /// isolate and there is no near copy to look at first: its own, as [get]
+  /// gives it. Null for none, and elsewhere: [get] knows then.
+  @internal
+  Object? getHere(String key) {
+    final target = channel;
+    if (target is! LocalCoordinatorChannel || l1Ttl != null) {
+      return null;
+    }
+    final holder = target.coordinator.service(service);
+    if (holder is! ProcessCacheService) {
+      return null;
+    }
+    final wire = holder.store._live(key)?.value;
+    if (wire == null) {
+      return null;
+    }
+    target.answeredHere();
+    return decodeWire(wire);
+  }
+
   @override
   Future<Object?> get(String key) async {
     if (l1Ttl == null) {

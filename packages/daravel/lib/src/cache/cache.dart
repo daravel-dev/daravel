@@ -783,9 +783,16 @@ final class CacheRepository {
   /// across its `await` for an event, so that a hit allocates and costs
   /// what it did before it was counted (#689; inlined [get] included).
   Future<T?> _get<T>(String key, T? fallback) async {
-    final value = await store.get(_key(key));
+    final value = _getHere(key) ?? await store.get(_key(key));
     _counted(value);
     return value is T ? value : fallback;
+  }
+
+  /// The value of [key] when the store has it in this isolate
+  /// ([ProcessStore.getHere]); null says nothing.
+  Object? _getHere(String key) {
+    final store = this.store;
+    return store is ProcessStore ? store.getHere(_key(key)) : null;
   }
 
   Future<T?> _getHeard<T>(String key, T? fallback) async {
@@ -1183,7 +1190,10 @@ final class CacheRepository {
     FutureOr<T> Function() compute, {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
-    final (value: cached, :down) = await _probe(key);
+    final here = _getHere(key);
+    final (value: cached, :down) = here != null
+        ? (value: here, down: false)
+        : await _probe(key);
     if (_counted(cached)) {
       await _dispatchRead(key, cached);
     }

@@ -1310,6 +1310,11 @@ final class LocalCoordinatorChannel implements TypedCoordinatorChannel {
   @internal
   Object? callHere(String service, Object message) =>
       coordinator._invoke(service, '', message);
+
+  /// Counts a request that was answered from a service of [coordinator]
+  /// without a call, as one that it has handled.
+  @internal
+  void answeredHere() => coordinator._handled++;
 }
 
 /// Request/response over [SendPort] with correlation ids and timeouts.
