@@ -1,3 +1,7 @@
+### Added
+
+- `daravel_teobiefy`: `withTeobiefyProfiles(keysFromEnv:, signingKeysFromEnv:)` take a function of the `Env` that gives keys by id, so that they can stand in `.env`: `keysFromEnv: (env) => {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')}`. `keys:` is made before that file is read, and `Platform.environment` in it gives nothing for a variable that only `.env` has: such a key was left out without a word.
+
 ### Upgrade notes
 
 - `daravel_permission`: `assignRole`, `givePermissionTo`, `syncRoles` and `syncPermissions` on a model object whose row has been deleted throw a `ModelNotFoundException` (a 404 in a request) instead of writing rows for it.

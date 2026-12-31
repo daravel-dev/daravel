@@ -220,12 +220,19 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
   /// [signingKeys] by id, and the `route_profiles` patterns (`api/v1/*`,
   /// a route name) of each direction.
   ///
+  /// This runs before `.env` is read. [keysFromEnv] and [signingKeysFromEnv]
+  /// are called once it is, and what they give is added to [keys] and
+  /// [signingKeys]: `(env) => {'v1': env.string('TEOBIEFY_KEY_V1')}`, where a
+  /// variable that is not set stops the boot.
+  ///
   /// [zstdEncoder] frames the `compressed` profiles' payloads, as in
   /// `withTeobiefy`, whatever `TEOBIEFY_ZSTD` says
   /// ([TeobiefyProfiles.zstdEncoder]).
   ApplicationBuilder withTeobiefyProfiles({
     Map<String, String> keys = const {},
     Map<String, String> signingKeys = const {},
+    Map<String, String> Function(Env env)? keysFromEnv,
+    Map<String, String> Function(Env env)? signingKeysFromEnv,
     Map<String, String> responseProfiles = const {},
     Map<String, String> requestProfiles = const {},
     TeobiefyProfile defaultResponse = TeobiefyProfile.plain,
@@ -235,24 +242,29 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
       .withConfigCheck(TeobiefyProfilesConfig.check)
       .withConfigCheck((env, config) {
         final profiles = config.section<TeobiefyProfilesConfig>();
+        final allKeys = {...keys, ...?keysFromEnv?.call(env)};
+        final allSigningKeys = {
+          ...signingKeys,
+          ...?signingKeysFromEnv?.call(env),
+        };
         return [
           ?_activeKeyIssue(
             'keys',
-            keys,
+            allKeys,
             'TEOBIEFY_ENCRYPTION',
             activeKid: profiles.encryptionKid,
             singleKey: profiles.encryptionKey,
           ),
           ?_activeKeyIssue(
             'signingKeys',
-            signingKeys,
+            allSigningKeys,
             'TEOBIEFY_SIGNING',
             activeKid: profiles.signingKid,
             singleKey: profiles.signingKey,
           ),
           ?_keyLengthIssue(
             'keys',
-            keys,
+            allKeys,
             'TEOBIEFY_ENCRYPTION_KEY',
             singleKey: profiles.encryptionKey,
             fits: (length) => length == 32,
@@ -260,7 +272,7 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
           ),
           ?_keyLengthIssue(
             'signingKeys',
-            signingKeys,
+            allSigningKeys,
             'TEOBIEFY_SIGNING_KEY',
             singleKey: profiles.signingKey,
             fits: (length) => length >= 32,
@@ -273,15 +285,16 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
           final config = c
               .make<ConfigRepository>()
               .section<TeobiefyProfilesConfig>();
+          final env = c.make<Env>();
           return TeobiefyProfiles(
             config,
             encryption: TeobiefyKeyRing(
-              keys: keys,
+              keys: {...keys, ...?keysFromEnv?.call(env)},
               activeKid: config.encryptionKid,
               legacyKey: config.encryptionKey,
             ),
             signing: TeobiefyKeyRing(
-              keys: signingKeys,
+              keys: {...signingKeys, ...?signingKeysFromEnv?.call(env)},
               activeKid: config.signingKid,
               legacyKey: config.signingKey,
             ),
