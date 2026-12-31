@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -86,6 +88,24 @@ void main() {
         expect(await schema.hasTable('orders'), isFalse);
       });
     }
+  });
+
+  test("a migration that is not listed, Laravel's say, is passed over and "
+      'told', () async {
+    final migrator = Migrator(db, const [_Table('users'), _Table('orders')]);
+    await Migrator(db, const [_Table('users')]).run();
+    await db.table('migrations').insert({'migration': 'theirs', 'batch': 1});
+    await migrator.run();
+    await db.table('migrations').insert({'migration': 'zuletzt', 'batch': 2});
+    final told = StringBuffer();
+    await IOOverrides.runZoned(() async {
+      expect(await migrator.rollback(migrations: 1), isEmpty);
+      expect(await migrator.rollback(), ['orders']);
+      expect(await migrator.reset(), ['users']);
+      expect(await migrator.rollback(), isEmpty);
+    }, stderr: () => _Told(told));
+    expect(await recorded(), ['theirs', 'zuletzt']);
+    expect('$told', allOf(contains('[theirs]'), contains('[zuletzt]')));
   });
 
   test('--step takes the last names of a batch, as Laravel does, and looks '
@@ -281,4 +301,16 @@ final class _Driver implements AdvisoryLockingDriver {
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _inner.select(sql, bindings);
+}
+
+final class _Told implements Stdout {
+  _Told(this._text);
+
+  final StringBuffer _text;
+
+  @override
+  void writeln([Object? object = '']) => _text.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

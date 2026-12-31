@@ -6,6 +6,7 @@
 
 ### Upgrade notes
 
+- `dartisan migrate:rollback` and `migrate:reset` pass over a recorded migration that is not in `withMigrations()`, one of a Laravel application's say, and name it on stderr, as Laravel does (`Migration not found`). They stopped there with an error, part of the way through.
 - JSON:API: a client that counted on one entry in `included` for each parent of a many-to-many relation finds the shared objects once; the `relationships` of each parent name them as before.
 - New name in `package:daravel/daravel.dart`: `ForeignJobException`, thrown by `QueueManager.retryFailed` for a failed job of Laravel's on a connection that is not a `jobs` table; before, the job was pushed to a queue that Laravel does not work.
 - `dartisan migrate:rollback` and `migrate:reset` leave `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs` in place while they have rows, as they already do with `notifications`, and also empty ones when the table `migrations` holds another migration that makes them (Laravel's `..._create_jobs_table`): Laravel would not make them again. They print the statement that drops the table. The same holds for `notifications`, `sessions`, `activity_log` and `media`. `migrate:fresh` still drops all.
