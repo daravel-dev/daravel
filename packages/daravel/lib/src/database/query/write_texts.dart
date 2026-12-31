@@ -46,7 +46,7 @@ final class WriteTexts {
 
   /// The insert of [row] into [table] returning [returning], from [compile]
   /// when it is not known; null with a JSON path among the columns, as for
-  /// [update]. No value of either may be SQL itself ([haveNoSql]).
+  /// [update]. No value of either may be SQL itself ([bindingsOf]).
   String? insert(
     String table,
     Map<String, Object?> row,
@@ -66,14 +66,28 @@ final class WriteTexts {
   String delete(String table, KeyCondition key, String Function() compile) =>
       _text(_deletes, table, const [], key.column, key.isNull, compile)!;
 
-  /// Whether none of [values] is SQL itself.
-  static bool haveNoSql(Map<String, Object?> values) {
-    for (final value in values.values) {
+  /// The bindings of a write of [values], with the value of [key] after them;
+  /// null when one of them is SQL itself.
+  static List<Object?>? bindingsOf(
+    Map<String, Object?> values, [
+    KeyCondition? key,
+  ]) {
+    final count = values.length;
+    final bindings = List<Object?>.filled(
+      key == null ? count : count + 1,
+      key?.value,
+      growable: true,
+    );
+    var isPlain = true;
+    var i = 0;
+    // Once, and not by an iterator: each row written comes through here.
+    values.forEach((_, value) {
       if (value is RawExpression) {
-        return false;
+        isPlain = false;
       }
-    }
-    return true;
+      bindings[i++] = value;
+    });
+    return isPlain ? bindings : null;
   }
 
   static String? _text(

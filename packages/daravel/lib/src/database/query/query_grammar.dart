@@ -1102,16 +1102,18 @@ abstract class QueryGrammar {
     if (rows.isEmpty) {
       throw ArgumentError('insert() requires at least one row.');
     }
-    if (_texts case final texts?
-        when !ignore && rows.length == 1 && WriteTexts.haveNoSql(rows.first)) {
-      final sql = texts.insert(
-        table,
-        rows.first,
-        null,
-        () => _compileInsert(table, rows, ignore: false).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...rows.first.values]);
+    if (_texts case final texts? when !ignore && rows.length == 1) {
+      final row = rows.first;
+      if (WriteTexts.bindingsOf(row) case final bindings?) {
+        final sql = texts.insert(
+          table,
+          row,
+          null,
+          () => _compileInsert(table, rows, ignore: false).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
     return _compileInsert(table, rows, ignore: ignore);
@@ -1152,20 +1154,21 @@ abstract class QueryGrammar {
     Map<String, Object?> row,
     String idColumn,
   ) {
-    if (_texts case final texts?
-        when supportsReturning && WriteTexts.haveNoSql(row)) {
-      final sql = texts.insert(
-        table,
-        row,
-        idColumn,
-        () => _returning(
-          _compileInsert(table, [row], ignore: false),
+    if (_texts case final texts? when supportsReturning) {
+      if (WriteTexts.bindingsOf(row) case final bindings?) {
+        final sql = texts.insert(
           table,
+          row,
           idColumn,
-        ).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...row.values]);
+          () => _returning(
+            _compileInsert(table, [row], ignore: false),
+            table,
+            idColumn,
+          ).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
     final base = compileInsert(table, [row]);
@@ -1207,17 +1210,20 @@ abstract class QueryGrammar {
   ) {
     final texts = _texts;
     final key = texts == null || locked != null ? null : KeyCondition.of(query);
-    final sql = key == null || values.isEmpty || !WriteTexts.haveNoSql(values)
+    final bindings = key == null || values.isEmpty
+        ? null
+        : WriteTexts.bindingsOf(values, key);
+    final sql = bindings == null
         ? null
         : texts!.update(
             query.table,
             values,
-            key,
+            key!,
             () => _compileUpdateOf(null, query, values).sql,
           );
     return sql == null
         ? _compileUpdateOf(locked, query, values)
-        : CompiledQuery(sql, [...values.values, key!.value]);
+        : CompiledQuery(sql, bindings!);
   }
 
   CompiledQuery _compileUpdateOf(
