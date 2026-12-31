@@ -8,7 +8,7 @@
 
 - JSON:API: a client that counted on one entry in `included` for each parent of a many-to-many relation finds the shared objects once; the `relationships` of each parent name them as before.
 - New name in `package:daravel/daravel.dart`: `ForeignJobException`, thrown by `QueueManager.retryFailed` for a failed job of Laravel's on a connection that is not a `jobs` table; before, the job was pushed to a queue that Laravel does not work.
-- `dartisan migrate:rollback`, `migrate:reset` and `migrate:refresh` leave `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs` in place while they have rows, as they already do with `notifications`, and print the statement that drops the table: it may be one that Laravel made. Empty ones go, and `migrate:fresh` still drops all.
+- `dartisan migrate:rollback` and `migrate:reset` leave `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs` in place while they have rows, as they already do with `notifications`, and print the statement that drops the table: it may be one that Laravel made. Empty ones go, and `migrate:fresh` still drops all.
 
 ### Fixed
 
