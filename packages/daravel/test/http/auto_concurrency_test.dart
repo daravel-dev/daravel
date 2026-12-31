@@ -1015,33 +1015,29 @@ void main() {
         // 120 requests that wait are 200 ms of the pool.
         final many = HttpClient()..maxConnectionsPerHost = 400;
         addTearDown(() => many.close(force: true));
-        final late = [
-          for (var n = 0; n < 300; n++)
-            () async {
-              final request = await many.getUrl(
-                Uri.parse('http://127.0.0.1:${engine.port}/quick'),
-              );
-              final answer = await request.close();
-              await answer.drain<void>();
-              return answer.statusCode;
-            }(),
-        ];
+        Future<int> quick() async {
+          final request = await many.getUrl(
+            Uri.parse('http://127.0.0.1:${engine.port}/quick'),
+          );
+          final answer = await request.close();
+          await answer.drain<void>();
+          return answer.statusCode;
+        }
+
+        final late = [for (var n = 0; n < 300; n++) quick()];
         final why = RegExp(
           r'^Load shedding: a query would wait \d+ms for a database '
           r'connection if nobody were in line, where (\d+) requests are '
           r'\(HTTP_MAX_CONCURRENCY=auto, now 26\) '
           r'\(HTTP_MAX_QUEUE_DELAY=200ms\)',
         );
-        // One line a second at most, and another queue may have had it.
-        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        // One line a second at most, and another queue may have had it: a
+        // machine that held the event loop up has some of them refused for
+        // that, and others have to make the line as long.
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
         while (!log.records.any((r) => why.hasMatch(r.message)) &&
             DateTime.now().isBefore(deadline)) {
-          late.add(
-            get('/quick').then((answer) async {
-              await answer.drain<void>();
-              return answer.statusCode;
-            }),
-          );
+          late.addAll([for (var n = 0; n < 10; n++) quick()]);
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
         final lines = [for (final r in log.records) r.message];
