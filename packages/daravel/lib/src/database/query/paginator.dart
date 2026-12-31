@@ -183,9 +183,9 @@ abstract base class _UrlPaginator {
   String _build(Map<String, String> parameters) =>
       '$path${path.contains('?') ? '&' : '?'}${rfc3986Query(parameters)}';
 
-  /// [_build] for [query] with a page number as [name], which only the
-  /// digits tell from the next one: the text around them is built once.
-  String Function(int page) _pageUrls(String name) {
+  /// [_build] for [query] with a page number as [name], in two: what stands
+  /// before and behind the digits, which alone tell it from the next one.
+  (String, String) _aroundPage(String name) {
     final parameters = {...query, name: ''};
     final before = StringBuffer(path)..write(path.contains('?') ? '&' : '?');
     final after = StringBuffer();
@@ -202,12 +202,36 @@ abstract base class _UrlPaginator {
         out = after;
       }
     }
-    final start = before.toString();
-    final end = after.toString();
+    return (before.toString(), after.toString());
+  }
+
+  /// The URL of each page, on what is built once.
+  String Function(int page) _pageUrls(String name) {
+    final (start, end) = _aroundPage(name);
     // The first, the last and the next page are among the links again.
     final made = <int, String>{};
     return (page) => made[page] ??= '$start${page < 1 ? 1 : page}$end';
   }
+
+  /// [_pageUrls] for an answer.
+  JsonNumbered _pageUrlsAsJson(String name) {
+    if (query.isNotEmpty) {
+      final (start, end) = _aroundPage(name);
+      return JsonNumbered(start, end);
+    }
+    if (_last case (path: final path, name: final last, :final urls)
+        when path == this.path && last == name) {
+      return urls;
+    }
+    final (start, end) = _aroundPage(name);
+    final urls = JsonNumbered(start, end);
+    _last = (path: path, name: name, urls: urls);
+    return urls;
+  }
+
+  /// Those of the page answered last without other parameters: the next one
+  /// is often of the same route.
+  static ({String path, String name, JsonNumbered urls})? _last;
 }
 
 /// `paginate()` result. Serializes exactly like Laravel's
@@ -291,13 +315,13 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
   );
 
   /// The links, each made by [link], or by [paged] when it has the `page` key.
-  List<L> _linksAs<L>(
-    String Function(int page) url,
-    L Function(String? url, String label, bool active) link,
-    L Function(String? url, String label, int? page, bool active) paged,
+  List<L> _linksAs<L, U>(
+    U Function(int page) url,
+    L Function(U? url, String label, bool active) link,
+    L Function(U? url, String label, int? page, bool active) paged,
   ) {
     final withPage = currentLaravelCompat() >= 12;
-    L made(String? url, String label, int? page, bool active) =>
+    L made(U? url, String label, int? page, bool active) =>
         withPage ? paged(url, label, page, active) : link(url, label, active);
     return <L>[
       made(
@@ -373,7 +397,8 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
   /// The answer has the bytes of [toJson], whose maps are not made for it.
   @override
   Response toResponse(Request request) {
-    final url = _pageUrls(pageName);
+    final urls = _pageUrlsAsJson(pageName);
+    JsonNumber url(int page) => urls[page < 1 ? 1 : page];
     return Response.json(
       JsonMembers(_names, [
         currentPage,

@@ -48,8 +48,13 @@ int compare(int seed, {required bool paged}) {
       ],
       total: total,
       perPage: perPage,
-      currentPage: 1 + random.nextInt(1 + total ~/ max(1, perPage) + 1),
-      path: ['/', '/items', 'https://a.test/café?x=1'][random.nextInt(3)],
+      currentPage: random.nextInt(4 + total ~/ max(1, perPage)) - 1,
+      path: [
+        '/',
+        '/items',
+        'https://a.test/café?x=1',
+        '/"\\\n\u{1F600}\uD800',
+      ][random.nextInt(4)],
       pageName: ['page', 'p[x]'][random.nextInt(2)],
       query: [
         const <String, String>{},

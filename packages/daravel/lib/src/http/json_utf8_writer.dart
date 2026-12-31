@@ -128,14 +128,17 @@ final class JsonModelTally {
 /// eight bytes at a time.
 final class JsonKey {
   /// The key [name].
-  factory JsonKey(String name) {
-    final writer = JsonUtf8Writer._(64)
+  factory JsonKey(String name) => JsonKey._from(
+    JsonUtf8Writer._(64)
       .._writeByte(0x2C)
       .._writeString(name)
-      .._writeByte(0x3A);
-    final length = writer._length;
+      .._writeByte(0x3A),
+  );
+
+  factory JsonKey._from(JsonUtf8Writer writer, {int start = 0, int less = 0}) {
+    final length = writer._length - start - less;
     final words = Uint64List((length + 7) >> 3);
-    Uint8List.sublistView(words).setRange(0, length, writer._buffer);
+    Uint8List.sublistView(words).setRange(0, length, writer._buffer, start);
     return JsonKey._(words, length);
   }
 
@@ -146,6 +149,36 @@ final class JsonKey {
 
   /// The bytes: `,"name":`.
   Uint8List get bytes => Uint8List.sublistView(_words, 0).sublist(0, _length);
+}
+
+/// A string that differs from others only in a number within it, as the URLs
+/// of the pages do: what stands around that is worked out once.
+final class JsonNumbered {
+  /// The strings of [before], a number and [after].
+  JsonNumbered(String before, String after)
+    // Without the quote on the side of the number.
+    : _before = JsonKey._from(
+        JsonUtf8Writer._(64).._writeString(before),
+        less: 1,
+      ),
+      _after = JsonKey._from(
+        JsonUtf8Writer._(64).._writeString(after),
+        start: 1,
+      );
+
+  final JsonKey _before;
+  final JsonKey _after;
+
+  /// The one with [number], for a value of [JsonMembers].
+  JsonNumber operator [](int number) => JsonNumber._(this, number);
+}
+
+/// A string of [JsonNumbered].
+final class JsonNumber {
+  JsonNumber._(this._around, this._number);
+
+  final JsonNumbered _around;
+  final int _number;
 }
 
 /// The columns of a result as [JsonUtf8Writer.writeRow] writes them: what the
@@ -1096,6 +1129,12 @@ final class JsonUtf8Writer {
         _writeObject(values[i]);
       }
       closeObject(start);
+      return true;
+    }
+    if (object is JsonNumber) {
+      writeKey(object._around._before);
+      _writeInt(object._number);
+      writeKey(object._around._after);
       return true;
     }
     // A list before a map: an object that is both is written as a list.
