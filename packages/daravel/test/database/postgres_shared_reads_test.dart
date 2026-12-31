@@ -288,6 +288,14 @@ void main() {
     expect(trip.without(1500), inInclusiveRange(900, 1000));
   });
 
+  /// Ends [driver] and then [server]: also before the test does, which ends
+  /// them once more, when one of its runs said nothing.
+  Future<void> end(_Server server, PostgresDriver driver) async {
+    server.open();
+    await driver.close();
+    await server.stop();
+  }
+
   /// A driver on [server] whose read has run once, so that it may share. With
   /// [rounds] it has run as often on all connections, and never slowly: after
   /// two slow runs it does not share for a while.
@@ -334,11 +342,7 @@ void main() {
       }
       server.asked.clear();
       if (isShort || attempt == 50) {
-        addTearDown(() async {
-          server.open();
-          await driver.close();
-          await server.stop();
-        });
+        addTearDown(() => end(server, driver));
         return driver;
       }
       // The machine is busy: after such a run the read does not share.
@@ -841,6 +845,7 @@ void main() {
         }
         server.open();
         await all(batch);
+        await end(server, driver);
       }
       final ready = server.holdLogins();
       // They went to the lines in turn.
@@ -1412,6 +1417,7 @@ void main() {
         final longest = heldUp.stop();
         expect(got, [for (var i = 0; i < reads; i++) i]);
         if (longest > const Duration(milliseconds: 60)) {
+          await end(server, driver);
           continue;
         }
         expect(server.cancels, 0, reason: 'held up for $longest at most');
