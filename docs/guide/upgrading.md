@@ -141,6 +141,9 @@ Look at these first. No compiler and no start reports them:
   (`git grep -n "JsonApiRelationship"`), in the clients too; it was there once for each parent. The
   `relationships` of each parent name it as before. And a relation that only `?include=` loaded is no
   longer among the attributes of a resource whose `toArray` is `resource.toJson()`.
+- **`daravel_permission` beside Laravel: run `php artisan permission:cache-reset` once**, when the last
+  server of 1.37 has stopped. Laravel hears of a change that 1.38 makes; what an older server changed
+  can stay unknown to it for up to 24 hours.
 - **A `MAIL_SCHEME` other than `smtp` and `smtps` gets a warning** at boot and from `dartisan doctor`. It
   counts as `smtp`, as before: `MAIL_SCHEME=tls` does not require TLS ([Mail](mail.md#configuration)).
 
@@ -165,6 +168,9 @@ Your code goes back together with the packages: `evenInMaintenanceMode()`, `forc
   deployed any more: build again.
 - **In scripts and unit files**, take `--force` out of `queue:work`, which 1.37 does not know. `dartisan down`
   stops requests only again: stop the workers and the scheduler yourself.
+- **Beside Laravel, leave `migrate:rollback` alone.** 1.38 may have recorded `CreateCacheTable` or
+  `CreateJobsTable` for tables that Laravel made, and 1.37 drops those with all their rows. And its `migrate`
+  stops at a table that a rollback of 1.38 has left in place.
 
 1.38 has no migration of its own, so there is none to roll back, and no new setting for `.env`. Servers and
 workers of both versions can run side by side on one database and one Redis while you change over, and while

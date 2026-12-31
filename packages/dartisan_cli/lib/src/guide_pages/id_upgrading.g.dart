@@ -159,6 +159,9 @@ pun.
   (`git grep -n "JsonApiRelationship"`), juga di client; dulu objek itu ada sekali untuk tiap induk.
   `relationships` setiap induk tetap menyebutnya. Relasi yang dimuat hanya karena `?include=` juga
   tidak lagi muncul di antara atribut resource yang `toArray`-nya `resource.toJson()`.
+- **`daravel_permission` berdampingan dengan Laravel: jalankan `php artisan permission:cache-reset`
+  sekali**, setelah server 1.37 yang terakhir berhenti. Laravel mendengar perubahan yang dibuat 1.38;
+  yang diubah server lama bisa tidak diketahuinya sampai 24 jam.
 - **`MAIL_SCHEME` selain `smtp` dan `smtps` mendapat peringatan** saat boot dan dari `dartisan doctor`.
   Nilai itu tetap dianggap `smtp`: `MAIL_SCHEME=tls` tidak mewajibkan TLS
   ([Mail](mail.md#konfigurasi)).
@@ -185,6 +188,9 @@ Kode Anda kembali bersama package-nya: `evenInMaintenanceMode()`, `force:` di `S
   1.38 tidak boleh di-deploy lagi: build ulang.
 - **Di skrip dan file unit**, hapus `--force` dari `queue:work`, karena 1.37 tidak mengenalnya.
   `dartisan down` kembali hanya menghentikan request: hentikan worker dan scheduler sendiri.
+- **Bila berdampingan dengan Laravel, jangan jalankan `migrate:rollback`.** 1.38 mungkin sudah mencatat
+  `CreateCacheTable` atau `CreateJobsTable` untuk tabel yang dibuat Laravel, dan 1.37 menghapus tabel itu
+  beserta semua barisnya. `migrate`-nya juga berhenti di tabel yang ditinggalkan rollback dari 1.38.
 
 1.38 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback, dan tidak ada pengaturan
 baru untuk `.env`. Server dan worker dari kedua versi bisa berjalan berdampingan di satu database dan satu

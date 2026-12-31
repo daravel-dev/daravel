@@ -503,8 +503,10 @@ router.post('/avatar', (request) async {
 ```
 <!-- /include -->
 
-- `request.file('avatar')`, `request.hasFile('photos')`, dan
-  `request.uploadedFiles()` membaca upload; `all()` ikut menyertakannya.
+- `request.file('avatar')` dan `request.hasFile('photos')` membaca upload;
+  `all()` ikut menyertakannya. `request.uploadedFiles()` memberikan semua file
+  yang dikirim, juga yang tidak diperiksa oleh rule mana pun: ambil yang Anda
+  simpan dari `data` yang sudah divalidasi.
 - `UploadedFile`: `clientName`, `clientExtension`, `clientMimeType` (dikirim
   client, tidak dipercaya), `mimeType` dan `extension` (dideteksi dari
   isinya), `size`, `bytes()`, `text()`, `openRead()`, `hashName()`,

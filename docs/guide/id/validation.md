@@ -486,7 +486,7 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
-<!-- sha256:28da1fd06c04 -->
+<!-- sha256:89f993db3551 -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
@@ -509,8 +509,10 @@ router.post('/avatar', (request) async {
 ```
 <!-- /include -->
 
-- `request.file('avatar')`, `request.hasFile('photos')`, dan
-  `request.uploadedFiles()` membaca upload; `all()` ikut menyertakannya.
+- `request.file('avatar')` dan `request.hasFile('photos')` membaca upload;
+  `all()` ikut menyertakannya. `request.uploadedFiles()` memberikan semua file
+  yang dikirim, juga yang tidak diperiksa oleh rule mana pun: ambil yang Anda
+  simpan dari `data` yang sudah divalidasi.
 - `UploadedFile`: `clientName`, `clientExtension`, `clientMimeType` (dikirim
   client, tidak dipercaya), `mimeType` dan `extension` (dideteksi dari
   isinya), `size`, `bytes()`, `text()`, `openRead()`, `hashName()`,

@@ -1404,7 +1404,9 @@ final class Request {
         (value is List && value.any((item) => item is UploadedFile));
   }
 
-  /// Every file uploaded with this request.
+  /// Every file uploaded with this request, whatever its name, also one that no
+  /// rule has looked at. What a rule has let through stands in the validated
+  /// data.
   Future<List<UploadedFile>> uploadedFiles() async {
     await body();
     return List.unmodifiable(_ofBody.uploads);

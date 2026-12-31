@@ -478,8 +478,10 @@ router.post('/avatar', (request) async {
 ```
 <!-- /include -->
 
-- `request.file('avatar')`, `request.hasFile('photos')` and
-  `request.uploadedFiles()` read the uploads; `all()` includes them.
+- `request.file('avatar')` and `request.hasFile('photos')` read the uploads;
+  `all()` includes them. `request.uploadedFiles()` gives every file that was
+  sent, also one that no rule has looked at: take what you keep from the
+  validated `data`.
 - `UploadedFile`: `clientName`, `clientExtension`, `clientMimeType` (sent by
   the client, not trusted), `mimeType` and `extension` (detected from the
   content), `size`, `bytes()`, `text()`, `openRead()`, `hashName()`,
