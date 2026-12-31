@@ -253,6 +253,37 @@ void main() {
     );
   });
 
+  test('horizon:status says that the workers wait while the application is '
+      'down', () async {
+    final signals = app.container.make<QueueManager>().signalStore!;
+    Future<String> status() async {
+      await HorizonSignals.publishStatus(signals, 'horizon', {
+        'state': 'running',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'supervisors': <String, Object?>{},
+      });
+      // ignore: close_sinks (keeps what is written, nothing to close)
+      final out = _Out();
+      final code = await IOOverrides.runZoned(
+        () => dartisan(['horizon:status']),
+        stdout: () => out,
+      );
+      expect(code, 0);
+      return '${out.text}';
+    }
+
+    expect(await status(), isNot(contains('down')));
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    addTearDown(app.maintenanceMode.deactivate);
+    expect(
+      await status(),
+      startsWith(
+        'Horizon is running.\n'
+        'The application is down: only supervisors with force take jobs.\n',
+      ),
+    );
+  });
+
   test(
     'horizon runs the workers until horizon:terminate; status, list and '
     'supervisors read it from another command',

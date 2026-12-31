@@ -126,6 +126,23 @@ void main() {
     }),
   );
 
+  test('stats and the page say that the application is down', () async {
+    await boot({
+      'APP_MAINTENANCE_DRIVER': 'cache',
+      'APP_MAINTENANCE_STORE': 'memory',
+    });
+    // Before the state is read: it is kept for a second.
+    await app.maintenanceMode.activate(
+      MaintenanceModeDriver.payload(except: const ['horizon*']),
+    );
+    final response = await client.get('/horizon/api/stats');
+    expect(response.status, 200, reason: response.body);
+    expect(response.jsonMap['down'], isTrue);
+    expect(response.jsonMap['status'], 'inactive', reason: 'as Laravel has it');
+    final page = await client.get('/horizon');
+    expect(page.body, contains("s.status+(s.down?' (down)':'')"));
+  });
+
   test('stats: Laravel Horizon\'s fields', () async {
     await boot();
     await record('c1', 'completed');
@@ -134,6 +151,7 @@ void main() {
     expect(response.status, 200, reason: response.body);
     final stats = response.jsonMap;
     expect(stats['status'], 'inactive');
+    expect(stats['down'], isFalse);
     expect(stats['jobsPerMinute'], 2);
     expect(stats['recentJobs'], 2);
     expect(stats['failedJobs'], 1);

@@ -530,7 +530,7 @@ route sebuah tab dashboard. Path berada di bawah
 
 | Method dan path | Jawaban |
 | :-- | :-- |
-| `GET /stats` | Status, job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
+| `GET /stats` | Status, apakah aplikasi sedang `down`, job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
 | `GET /workload` | Setiap queue dari setiap supervisor: job menunggu, worker, perkiraan waktu tunggu dalam detik |
 | `GET /masters` | State master dan worker setiap supervisor |
 | `GET /stream` | Server-sent events: `stats` dan `workload` setiap detik |
@@ -546,7 +546,7 @@ route sebuah tab dashboard. Path berada di bawah
 | Perintah | Fungsi |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Menjalankan supervisor di proses ini |
-| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`; exit code 1 bila inactive |
+| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`, dan apakah worker-nya menunggu karena aplikasi sedang down; exit code 1 bila inactive |
 | `horizon:list` | Worker: nama, supervisor, queue, job yang diproses, sibuk; lalu percobaan terakhir yang dibunuh karena melewati timeout |
 | `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |

@@ -298,6 +298,12 @@ final class HorizonStatusCommand extends DaravelCommand {
     final state = await HorizonSignals.status(_signals(app), _name(app));
     final value = state['state'];
     stdout.writeln('Horizon is $value.');
+    final isDown = app.container.make<QueueManager>().isDownForMaintenance;
+    if (value == 'running' && (await isDown?.call() ?? false)) {
+      stdout.writeln(
+        'The application is down: only supervisors with force take jobs.',
+      );
+    }
     final timedOut = (state['timedOut'] as List<Object?>?)?.length ?? 0;
     if (timedOut > 0) {
       stdout.writeln(

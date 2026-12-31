@@ -503,7 +503,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 
 | Method and path | Answers |
 | :-- | :-- |
-| `GET /stats` | Status, jobs a minute, jobs of the past hour, failed jobs of the past week, workers, estimated wait per queue |
+| `GET /stats` | Status, whether the application is `down`, jobs a minute, jobs of the past hour, failed jobs of the past week, workers, estimated wait per queue |
 | `GET /workload` | Each queue of each supervisor: jobs waiting, workers, estimated wait in seconds |
 | `GET /masters` | The master's state and the workers of each supervisor |
 | `GET /stream` | Server-sent events: `stats` and `workload` every second |
@@ -519,7 +519,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | Command | Does |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Runs the supervisors in this process |
-| `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`; exit code 1 when inactive |
+| `horizon:status` | Prints whether Horizon is `running`, `paused` or `inactive`, and whether its workers wait because the application is down; exit code 1 when inactive |
 | `horizon:list` | The workers: name, supervisor, queues, jobs processed, busy; then the last attempts killed past their timeout |
 | `horizon:supervisors` | Each supervisor: queues, workers out of `minProcesses..maxProcesses`, balance, and whether it is `running`, `paused` or `inactive` |
 | `horizon:pause`, `horizon:continue` | Every worker stops taking jobs; takes them again |
