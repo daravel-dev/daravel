@@ -1696,8 +1696,10 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 Laravel).
 
 `migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
-terakhir, dan `migrate:reset` semuanya. Tabelnya terhapus bersama barisnya,
-termasuk `users`, `personal_access_tokens`, dan `features`. Dua hal tetap ada:
+terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
+dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
+barisnya, termasuk `users`, `personal_access_tokens`, dan `features`. Dua hal
+tetap ada:
 
 - **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
   milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr

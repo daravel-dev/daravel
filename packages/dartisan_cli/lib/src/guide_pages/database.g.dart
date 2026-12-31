@@ -1588,8 +1588,9 @@ row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
 `migrate:rollback` takes back the last batch, with `--step=N` the last N
-migrations, and `migrate:reset` all of them. A table goes with its rows then,
-also `users`, `personal_access_tokens` and `features`. Two things stay:
+migrations, and `migrate:reset` all of them. `--step` begins with the last batch
+and goes by name within it, as in Laravel. A table goes with its rows then, also
+`users`, `personal_access_tokens` and `features`. Two things stay:
 
 - **A recorded migration that is not in `withMigrations()`**, such as one of a
   Laravel application on the same database. The command names it on stderr
