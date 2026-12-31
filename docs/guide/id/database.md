@@ -1033,7 +1033,10 @@ database.
   Penyalinan yang lama membebani sumber sampai selesai. PostgreSQL tidak bisa
   membersihkan baris yang diubah atau dihapus sejak itu, sehingga tabel yang
   sibuk membesar; MySQL menyimpan versi lama baris-barisnya, dan SQLite berkas
-  `-wal`-nya, yang membesar sebanyak yang ditulis. Di PostgreSQL dan MySQL,
+  `-wal`-nya, yang membesar sebanyak yang ditulis. (Berkas SQLite memakai mode WAL
+  sejak pertama kali dibuka Daravel. Bila tidak bisa, seperti di beberapa network
+  drive, siapa pun yang menulis ke sana menunggu sampai penyalinan selesai, atau
+  gagal dengan `database is locked`; perintahnya mengatakannya.) Di PostgreSQL dan MySQL,
   migrasi tabel yang sudah dibaca menunggu sampai penyalinan selesai, dan semua
   query ke tabel itu ikut menunggu di belakangnya: jangan memigrasi sumber selama
   itu. Koneksi sumber yang putus mengakhiri penyalinan, dan target tetap seperti

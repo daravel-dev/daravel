@@ -146,6 +146,10 @@ final class DatabaseTransfer {
   static const String ledger = 'migrations';
 
   /// Copies the data, or only reports what it would copy when [dryRun].
+  ///
+  /// Called inside a transaction of the caller on [source], it reads as that
+  /// transaction does: with PostgreSQL's default, `READ COMMITTED`, each query
+  /// sees what was written before it, and the tables are not of one moment.
   Future<TransferReport> run({bool dryRun = false}) async {
     final report = TransferReport();
     if (migrate && !dryRun) {
@@ -156,38 +160,53 @@ final class DatabaseTransfer {
 
   /// Runs [body], for which all tables of the source stay as they are when it
   /// reads the first one. A caller's own transaction on the source is used as
-  /// it is.
+  /// it is. Once [body] is done, nothing that befalls the source undoes it.
   Future<T> _atOneMoment<T>(Future<T> Function() body) async {
     if (source.inTransaction) {
       return body();
     }
     final dialect = source.dialectOf();
     if (dialect != SqlDialect.sqlite) {
-      return source.transaction(() async {
-        if (dialect == SqlDialect.postgres) {
-          await (await source.executor()).execute(
-            'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
-          );
+      (T,)? done;
+      try {
+        return await source.transaction(() async {
+          if (dialect == SqlDialect.postgres) {
+            await (await source.executor()).execute(
+              'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+            );
+          }
+          final result = await body();
+          done = (result,);
+          return result;
+        });
+      } on Object {
+        // It has only read: how it ends changes nothing.
+        if (done case (final result,)) {
+          return result;
         }
-        return body();
-      });
+        rethrow;
+      }
+    }
+    final mode =
+        '${(await source.select('PRAGMA journal_mode')).first.values.first}';
+    if (const {'delete', 'truncate', 'persist'}.contains(mode)) {
+      log?.call(
+        'The source file is not in WAL mode: whoever writes to it waits until '
+        'the copy has ended, or fails with "database is locked".',
+      );
     }
     // `transaction` begins with the lock of the one writer, and would keep the
     // application from writing until the copy has ended.
     await source.statement('BEGIN');
-    final T result;
     try {
-      result = await body();
-    } on Object {
+      return await body();
+    } finally {
       try {
         await source.statement('ROLLBACK');
       } on Object {
-        // SQLite has ended it: the first error says why.
+        // SQLite has ended it. It has only read: what [body] says counts.
       }
-      rethrow;
     }
-    await source.statement('ROLLBACK');
-    return result;
   }
 
   Future<TransferReport> _transfer(

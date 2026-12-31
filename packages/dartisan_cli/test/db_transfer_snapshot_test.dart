@@ -84,6 +84,24 @@ Future<void> _shop((String, String) start) async {
   File(p.join(folder, 'new')).renameSync(p.join(folder, 'done'));
 }
 
+/// What a network does to a transfer that is almost over: waits for the file
+/// `go`, ends the connection that has read the orders, and makes `done`.
+Future<void> _cut((String, String) start) async {
+  final (url, folder) = start;
+  while (!File(p.join(folder, 'go')).existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  final db = _manager(url);
+  final ended = await db.select(
+    'SELECT pg_terminate_backend(pid) AS ended FROM pg_stat_activity '
+    'WHERE datname = current_database() AND pid <> pg_backend_pid() '
+    "AND state = 'idle in transaction' AND query LIKE '%snap_orders%'",
+  );
+  await db.closeAll();
+  File(p.join(folder, 'new')).writeAsStringSync('${ended.length}');
+  File(p.join(folder, 'new')).renameSync(p.join(folder, 'done'));
+}
+
 /// The application goes on writing to the source of a transfer: all tables
 /// are read as they were at one moment.
 void main() {
@@ -91,18 +109,20 @@ void main() {
   setUp(() => dir = Directory.systemTemp.createTempSync('daravel_snap_'));
   tearDown(() => dir.deleteSync(recursive: true));
 
-  /// Copies what is at [from] with the command and [environment], else with
-  /// `DatabaseTransfer`, and has another process write between two tables.
-  Future<void> copiesOneMoment(
-    String from, {
-    Map<String, String>? environment,
-  }) async {
+  /// A source at [from] with a customer and an order, and an empty target.
+  Future<(DatabaseManager, DatabaseManager)> databases(String from) async {
     final source = _manager(from);
     final target = _manager('sqlite:${p.join(dir.path, 'target.sqlite')}');
     Future<void> clean() async {
       final schema = SchemaBuilder(await source.executor());
       await _migrations.single.down(schema);
-      await schema.dropIfExists('migrations');
+      // Its own row only: a shared test database has migrations of others.
+      if (await schema.hasTable('migrations')) {
+        await source
+            .table('migrations')
+            .where('migration', _migrations.single.name)
+            .delete();
+      }
     }
 
     addTearDown(() async {
@@ -118,22 +138,36 @@ void main() {
       'customer_id': 1,
       'lines': '[1]',
     });
+    return (source, target);
+  }
+
+  /// Lets the other isolate begin, and waits for what it says.
+  String other() {
+    File(p.join(dir.path, 'go')).createSync();
+    final done = File(p.join(dir.path, 'done'));
+    final waited = Stopwatch()..start();
+    while (!done.existsSync()) {
+      if (waited.elapsed > const Duration(seconds: 30)) {
+        throw StateError('the other isolate has not ended');
+      }
+      sleep(const Duration(milliseconds: 5));
+    }
+    return done.readAsStringSync();
+  }
+
+  /// Copies what is at [from] with the command and [environment], else with
+  /// `DatabaseTransfer`, and has another process write between two tables.
+  Future<void> copiesOneMoment(
+    String from, {
+    Map<String, String>? environment,
+  }) async {
+    final (source, target) = await databases(from);
     await Isolate.spawn(_shop, (from, dir.path));
     void onLine(String line) {
       // The customers are copied, and the orders are next.
-      if (!line.trim().startsWith('snap_customers')) {
-        return;
+      if (line.trim().startsWith('snap_customers')) {
+        expect(other(), 'written');
       }
-      File(p.join(dir.path, 'go')).createSync();
-      final done = File(p.join(dir.path, 'done'));
-      final waited = Stopwatch()..start();
-      while (!done.existsSync()) {
-        if (waited.elapsed > const Duration(seconds: 30)) {
-          throw StateError('the application could not write');
-        }
-        sleep(const Duration(milliseconds: 5));
-      }
-      expect(done.readAsStringSync(), 'written');
     }
 
     if (environment == null) {
@@ -186,6 +220,68 @@ void main() {
       skip: url.isEmpty ? '$variable not set' : false,
     );
   }
+
+  group('a copy that is done stays done when the source is lost', () {
+    test('SQLite', () async {
+      final (source, target) = await databases(
+        'sqlite:${p.join(dir.path, 'source.sqlite')}',
+      );
+      Future<int>? ended;
+      final report = await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: _migrations,
+        log: (line) {
+          if (line.startsWith('snap_orders')) {
+            ended = source.statement('ROLLBACK');
+          }
+        },
+      ).run();
+      await ended;
+      expect(report.rows, {'snap_customers': 1, 'snap_orders': 1});
+      expect(await target.table('snap_orders').count(), 1);
+    });
+
+    final pg = Platform.environment['DARAVEL_TEST_PG'] ?? '';
+    test('PostgreSQL', () async {
+      final (source, target) = await databases(pg);
+      await Isolate.spawn(_cut, (pg, dir.path));
+      final report = await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: _migrations,
+        log: (line) {
+          if (line.startsWith('snap_orders')) {
+            expect(other(), '1');
+          }
+        },
+      ).run();
+      expect(report.rows, {'snap_customers': 1, 'snap_orders': 1});
+      expect(await target.table('snap_orders').count(), 1);
+    }, skip: pg.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+  });
+
+  test('a SQLite file without WAL, whose writers wait, is told', () async {
+    final (source, target) = await databases(
+      'sqlite:${p.join(dir.path, 'source.sqlite')}',
+    );
+    Future<List<String>> lines() async {
+      final lines = <String>[];
+      await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: _migrations,
+        truncate: true,
+        log: lines.add,
+      ).run();
+      return lines;
+    }
+
+    expect(await lines(), hasLength(2));
+    // As on a file system that has no memory to share.
+    await source.select('PRAGMA journal_mode = DELETE');
+    expect(await lines(), [contains('WAL'), anything, anything]);
+  });
 
   final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
   test(
