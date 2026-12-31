@@ -464,8 +464,9 @@ selama salah satu prosesnya sedang dijalankan lagi. Server yang sedang berhenti
 ditunggu di port yang dipakainya, selama waktu yang sama dengan program lain.
 Begitu server itu tidak lagi listen, server yang baru dijalankan; `serve:swap`
 menemukannya setelah request terakhir server yang lama selesai. Server dengan
-`APP_PORT` lain berjalan di sampingnya dari `storage/` yang sama; bila salah satu port-nya
-diperlukan, galatnya menyebut server itu. Pemeriksaan port ini tidak diulang:
+`APP_PORT` lain berjalan di sampingnya dari `storage/` yang sama; server seperti itu
+yang memakai port milik server ini ditunggu seperti program lain, dan disebut di
+galatnya. Pemeriksaan port ini tidak diulang:
 program yang mengambil sebuah port di antara pemeriksaan ini dan saat
 prosesnya listen dikira proses itu, sampai proses itu berhenti karena port-nya terpakai.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen

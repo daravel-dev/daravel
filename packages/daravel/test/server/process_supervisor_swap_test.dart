@@ -496,25 +496,38 @@ void main() {
       expect(children, hasLength(2));
     });
 
-    test('that is a server of this application with other ports is '
-        'named', () async {
+    RunningServer other() => (
+      appPort: port + 1,
+      pid: 4242,
+      stops: false,
+      ports: [port + 1, port + 2],
+    );
+
+    test('that is a server of this application with another APP_PORT is waited '
+        'for, for its swap may end', () async {
+      final server = await foreign(port + 1);
+      final manager = supervisor()..servers = () async => [other()];
+      addTearDown(manager.stop);
+      final starting = manager.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(children, isEmpty);
+      await server.close(force: true);
+      await starting;
+      expect(children, hasLength(2));
+    });
+
+    test('that is a server of this application with another APP_PORT is named '
+        'in the end', () async {
       await foreign(port + 1);
-      final other = (
-        appPort: port + 1,
-        pid: 4242,
-        stops: false,
-        ports: [port + 1, port + 2],
-      );
-      final manager = supervisor(readyTimeout: const Duration(seconds: 5))
-        ..servers = () async => [other];
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other()];
       addTearDown(manager.stop);
       await expectLater(
         manager.start(),
         failure([
           'pid 4242 ',
-          'port ${port + 1} is',
-          'APP_PORT=${port + 1}',
-          'ports ${port + 1}-${port + 2}',
+          'APP_PORT=${port + 1} ',
+          'listens on port ${port + 1}.',
         ]),
       );
       expect(children, isEmpty);
@@ -609,7 +622,7 @@ void main() {
           () => first(stops: true, ports: [port + 3]),
           readyTimeout: const Duration(seconds: 1),
         ).start(),
-        failure(['pid 42, which is stopping', 'port ${port + 3}']),
+        failure(['listens on port ${port + 3}.']),
       );
       expect(children, isEmpty);
     });

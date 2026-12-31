@@ -509,11 +509,8 @@ final class ProcessSupervisor {
         for (final port in asked)
           _accepts(port, within: const Duration(milliseconds: 500)),
       ]);
-      final taken = [
-        for (final (i, port) in asked.indexed)
-          if (accepts[i]) port,
-      ];
-      if (taken.isEmpty) {
+      final at = accepts.indexOf(true);
+      if (at < 0) {
         if (takeReport case final take? when report == null) {
           report = await take(warn: before == null);
           if (report == null) {
@@ -525,42 +522,23 @@ final class ProcessSupervisor {
         }
         return;
       }
-      final running = [
-        ?before,
-        ...await servers?.call() ?? const <RunningServer>[],
-      ];
-      for (final other in running) {
-        if (!other.stops && other.ports.any(taken.contains)) {
-          throw StateError(
-            'The server could not be started: port '
-            '${other.ports.firstWhere(taken.contains)} is one of the server of '
-            'this application with pid ${other.pid} and '
-            'APP_PORT=${other.appPort}, which serves on '
-            '${_inWords(other.ports)}. Choose an APP_PORT whose ports are free.',
-          );
+      final isLate = watch.elapsed >= allowed;
+      if (isLate || !told) {
+        // Read for the words only: one with another APP_PORT may let go of it
+        // as well, at the end of its swap.
+        final owner = (await servers?.call() ?? const <RunningServer>[])
+            .where((server) => server.ports.contains(asked[at]))
+            .firstOrNull;
+        final why =
+            '${owner == null ? 'another program' : 'the server of this '
+                      'application with pid ${owner.pid} and '
+                      'APP_PORT=${owner.appPort}'} listens on port ${asked[at]}';
+        if (isLate) {
+          throw StateError('The server could not be started: $why.');
         }
-      }
-      final port = taken.first;
-      final stopping = running
-          .where((other) => other.ports.contains(port))
-          .firstOrNull;
-      final (who, why) = stopping == null
-          ? (
-              'Process ${ports.indexOf(port)}',
-              'another program listens on port $port',
-            )
-          : (
-              'The server',
-              'the one with pid ${stopping.pid}, which is stopping, still '
-                  'listens on port $port',
-            );
-      if (watch.elapsed >= allowed) {
-        throw StateError('$who could not be started: $why.');
-      }
-      if (!told) {
         told = true;
         logger.warning(
-          '$who is not started yet: $why. Waiting up to '
+          'The server is not started yet: $why. Waiting up to '
           '${readyTimeoutText(allowed)} for it to end.',
         );
       }

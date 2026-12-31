@@ -439,10 +439,10 @@ names its pid and its ports, whatever these are since a swap or with another
 is waited for, on the ports it has, for the same time as another program.
 Once it listens no more, the new one starts; `serve:swap` finds that one when
 the last requests of the other have ended. A server with another `APP_PORT` runs
-beside it from the same `storage/`; when one of its ports is needed, the error
-names that server. The ports are not looked at again: a program that takes a port
-between this look and the moment the process listens is taken for the process,
-until that one exits because its port is taken.
+beside it from the same `storage/`; one that has a port of this one is waited for
+like another program, and named. The ports are not looked at again: a program that
+takes a port between this look and the moment the process listens is taken for
+the process, until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without
 it, and `/up/ready` answers 503 until it is back. Only an application that
 waits for its database in its own boot (a service provider that runs a query)

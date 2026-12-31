@@ -5,7 +5,7 @@
 
 ### Changed
 
-- The start of a server with a launcher names the server of the same application that runs already, with its pid and its ports, and says what to do about it: `the server of this application with pid 4242 serves on port 8000`. It said `another program listens on port 8000`, and waited 10 seconds for it to end, though nobody had stopped it. A server with another `APP_PORT` that has a port of this one is named too.
+- The start of a server with a launcher names the server of the same application that runs already, with its pid and its ports, and says what to do about it: `the server of this application with pid 4242 serves on port 8000`. It said `another program listens on port 8000`, and waited 10 seconds for it to end, though nobody had stopped it. A server with another `APP_PORT` that has a port of this one is waited for as before, and named too.
 
 ### Fixed
 

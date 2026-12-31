@@ -246,8 +246,8 @@ void main() {
       expect(
         '${third.stdout}${third.stderr}',
         allOf(
-          contains('APP_PORT=$port,'),
-          contains('ports $port-${port + 1}.'),
+          contains('APP_PORT=$port '),
+          contains('listens on port ${port + 1}.'),
         ),
       );
     }, timeout: const Timeout(Duration(minutes: 3)));
