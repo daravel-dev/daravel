@@ -965,7 +965,7 @@ final class Scheduler {
   }
 
   /// [run]. With [notes], each minute task is noted there as it begins, and
-  /// one that is noted already is left out. [simulated]: [_isSimulated].
+  /// one that is noted already is skipped. [simulated]: [_isSimulated].
   Future<List<TaskRunResult>> _run(
     DateTime? now, {
     _MinuteNotes? notes,
@@ -987,6 +987,7 @@ final class Scheduler {
         break;
       }
       if (notes != null && await notes.hasBegun(task)) {
+        results.add(_reported(await _skipped(task, _another)));
         continue;
       }
       TaskRunResult result;
@@ -1012,6 +1013,9 @@ final class Scheduler {
     }
     return results;
   }
+
+  /// Why a task is skipped that another scheduler has begun in this minute.
+  static const String _another = 'another scheduler';
 
   /// [result], once given to [onResult].
   TaskRunResult _reported(TaskRunResult result) {
@@ -1539,7 +1543,7 @@ final class Scheduler {
     }
     if (await hasBegun?.call() ?? false) {
       await _releaseLogged(task, lock);
-      return (skip: 'another scheduler', execution: null);
+      return (skip: _another, execution: null);
     }
     if (_stop) {
       // Stopped while its locks were awaited: start nothing new.

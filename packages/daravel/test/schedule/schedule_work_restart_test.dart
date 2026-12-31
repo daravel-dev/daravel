@@ -62,6 +62,37 @@ void main() {
     expect(ran, ['a', 'b', 'a', 'b']);
   });
 
+  test('a task that the scheduler before it has begun is told as skipped, '
+      'like any other', () async {
+    minutely('a');
+    await process(() => ran.length == 1);
+    final told = <String>[];
+    final events = EventDispatcher()
+      ..listen<ScheduledTaskSkipped>(
+        (event) => told.add('${event.task}: ${event.reason}'),
+      );
+    final results = <TaskRunResult>[];
+    final again = Scheduler(
+      schedule,
+      environment: 'testing',
+      signalStore: cache,
+      clock: () => now,
+      events: events,
+      onResult: results.add,
+    );
+    final working = again.work(tick: const Duration(milliseconds: 5));
+    final watch = Stopwatch()..start();
+    while (results.isEmpty && watch.elapsed < const Duration(seconds: 2)) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+    again.stop();
+    await working.timeout(const Duration(seconds: 5));
+    expect(ran, ['a']);
+    expect(told, ['a: another scheduler']);
+    expect(results.single.ran, isFalse);
+    expect(results.single.skipped, 'another scheduler');
+  });
+
   test('a start in the middle of a minute nobody worked runs its tasks, also '
       'when the store cannot be read', () async {
     minutely('a');
