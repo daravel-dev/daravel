@@ -67,6 +67,9 @@ abstract base class LateAnswer {
 /// Neighbouring [MiddlewareStep]s share one frame with what they stand
 /// around. As long as nothing in it waits, the chain gives its response at
 /// once, with no future at all.
+///
+/// Whether something waits is asked of the response: `is Response`, a class
+/// nothing extends, is one comparison, and `is Future<Response>` a search.
 final class MiddlewareChain {
   /// [middleware] in order (first = outermost) around [core], whose result
   /// [answer] makes a response of. [finish] is asked last, with the response
@@ -128,9 +131,7 @@ final class MiddlewareChain {
   /// This frame as the `next` of the layer around it.
   Future<Response> _next(Request request) {
     final response = run(request);
-    return response is Future<Response>
-        ? response
-        : Future<Response>.value(response);
+    return response is Response ? Future<Response>.value(response) : response;
   }
 
   /// The response to [request]. It never throws: it is a future that fails
@@ -142,7 +143,7 @@ final class MiddlewareChain {
   /// then. Without a future from the chain to it.
   Response? start(Request request, LateAnswer late) {
     final response = _run(request, late);
-    if (response is! Future<Response>) {
+    if (response is Response) {
       return response;
     }
     if (!late._isTold) {
@@ -176,7 +177,7 @@ final class MiddlewareChain {
           answer = result as Response;
         } else {
           final response = convert(result, request);
-          if (response is Future<Response>) {
+          if (response is! Response) {
             return _whenAnswered(request, response, late, isAnswer: true);
           }
           answer = response;
@@ -195,7 +196,7 @@ final class MiddlewareChain {
     if (finish == null) {
       return response;
     }
-    if (response is Future<Response>) {
+    if (response is! Response) {
       return _finishLater(request, response, finish);
     }
     try {
@@ -283,9 +284,9 @@ final class MiddlewareChain {
       final answer = isAnswer || convert == null
           ? result! as Response
           : convert(result, request);
-      response = answer is Future<Response>
-          ? _whenConverted(request, answer)
-          : _back(request, _steps.length, answer);
+      response = answer is Response
+          ? _back(request, _steps.length, answer)
+          : _whenConverted(request, answer);
     } catch (error, stackTrace) {
       response = _rescued(request, _steps.length, error, stackTrace);
     }
@@ -316,7 +317,7 @@ final class MiddlewareChain {
     if (late == null) {
       return ended;
     }
-    if (ended is Future<Response>) {
+    if (ended is! Response) {
       return _tell(late, ended);
     }
     late.answered(ended);

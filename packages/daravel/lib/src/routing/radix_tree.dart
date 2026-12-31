@@ -92,33 +92,50 @@ final class _Spanning<T extends Object> {
 /// route that asks: with many routes, a long path held the isolate for as
 /// long as all of them took.
 final class _RequestPath {
-  _RequestPath(this._path) : segments = RadixTree.splitPath(_path);
+  /// Divides [_path] as [RadixTree.splitPath] does, and sees on the way what
+  /// else is asked of its characters.
+  _RequestPath(this._path) {
+    final path = _path;
+    var start = 0;
+    var hasEmpty = false;
+    for (var i = 0; i < path.length; i++) {
+      final unit = path.codeUnitAt(i);
+      if (unit == 0x2F) {
+        if (i > start) {
+          _add(start, i, hasEmpty);
+        } else if (i > 0) {
+          hasEmpty = true;
+        }
+        start = i + 1;
+      } else if (unit == 0x25) {
+        _escaped = true;
+      }
+    }
+    if (start < path.length) {
+      _add(start, path.length, hasEmpty);
+    }
+  }
+
+  void _add(int start, int end, bool hasEmptyBefore) {
+    if (hasEmptyBefore && afterEmpty < 0) {
+      afterEmpty = segments.length;
+    }
+    segments.add(_path.substring(start, end));
+  }
 
   final String _path;
 
   /// The segments as sent.
-  final List<String> segments;
+  final List<String> segments = <String>[];
 
   /// The index of the first segment after an empty one (`b` of `/a//b`), or
   /// -1. No route has an empty segment, so only what takes the rest of a path
   /// takes this one, as in Laravel.
-  late final int afterEmpty = _afterEmpty();
+  /// The end of the path may have a slash or more, which is no such thing.
+  int afterEmpty = -1;
 
-  int _afterEmpty() {
-    final empty = _path.indexOf('//');
-    if (empty < 0) {
-      return -1;
-    }
-    for (var i = empty; i < _path.length; i++) {
-      if (_path.codeUnitAt(i) != 0x2F) {
-        return RadixTree.splitPath(_path.substring(0, empty)).length;
-      }
-    }
-    return -1; // At the end of the path, which may have a slash or more.
-  }
-
-  /// Looked for once, and only when a parameter captures something.
-  late final bool _escaped = _path.contains('%');
+  /// Whether a `%` is in it.
+  bool _escaped = false;
 
   List<String?>? _decoded;
   List<String?>? _rests;
@@ -347,7 +364,7 @@ final class RadixTree<T extends Object> {
     if (node == null) {
       return null;
     }
-    final params = <String, String>{};
+    const params = <String, String>{};
     for (final leaf in node.values) {
       if (accept(leaf.value, params)) {
         return RouteMatch<T>(leaf.value, params);

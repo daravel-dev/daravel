@@ -260,6 +260,9 @@ final class Request {
   /// any other spelling of it (`head`, `Head`) is a `GET`: routed and
   /// answered as one, with its body.
   static String _methodOf(String wire) {
+    if (wire == 'GET') {
+      return 'GET';
+    }
     final upper = wire.toUpperCase();
     return upper == 'HEAD' && wire != 'HEAD' ? 'GET' : upper;
   }

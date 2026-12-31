@@ -326,7 +326,16 @@ void main() {
       selfList.add(selfList);
       final selfMap = <String, Object?>{'a': 1};
       selfMap['self'] = selfMap;
+      final deep = <Object?>[];
+      var inmost = deep;
+      for (var i = 0; i < 40; i++) {
+        final next = <Object?>[i];
+        inmost.add(next);
+        inmost = next;
+      }
+      inmost.add(deep);
       final cases = <String, Object? Function()>{
+        'a loop through 40 lists': () => deep,
         'NaN': () => double.nan,
         'NaN in a list': () => [1, 'two', double.nan],
         'infinity': () => double.infinity,

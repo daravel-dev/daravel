@@ -56,50 +56,46 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   @internal
   @override
   Response after(Request request, Response response) {
-    final current = response.headers;
-    // Copied for the first header that is missing, once for all of them;
-    // changed in place in a response of the framework's own.
-    Headers? changed;
-    void setIfAbsent(String name, String value, {bool isOwn = false}) {
-      if (current.valuesOfLower(name) != null) {
-        return;
-      }
-      final headers = changed ??= response.isOwn ? current : current.copy();
-      isOwn ? headers.setOwn(name, value) : headers.set(name, value);
-    }
-
-    setIfAbsent('x-content-type-options', 'nosniff', isOwn: true);
-    setIfAbsent(
-      'referrer-policy',
-      referrerPolicy,
-      isOwn: identical(referrerPolicy, _referrerPolicy),
-    );
-    final contentType = current.contentType;
+    // Changed in place in a response of the framework's own; any other gets
+    // a copy, once for all that is missing.
+    final headers = response.isOwn ? response.headers : response.headers.copy();
+    var isChanged = headers.setOwnIfAbsent('x-content-type-options', 'nosniff');
+    isChanged |= identical(referrerPolicy, _referrerPolicy)
+        ? headers.setOwnIfAbsent('referrer-policy', _referrerPolicy)
+        : _setIfAbsent(headers, 'referrer-policy', referrerPolicy);
+    final contentType = headers.contentType;
     if (contentType != null &&
         contentType != 'application/json' &&
         contentType.toLowerCase().contains('text/html')) {
-      setIfAbsent('x-frame-options', frameOptions);
+      isChanged |= _setIfAbsent(headers, 'x-frame-options', frameOptions);
       final csp = contentSecurityPolicy;
-      if (csp != null) {
-        setIfAbsent(
+      if (csp != null && headers.valuesOfLower(csp.headerName) == null) {
+        headers.set(
           csp.headerName,
           csp.render(nonce: csp.usesNonce ? request.cspNonce : null),
         );
+        isChanged = true;
       }
     }
     if (request.isSecure) {
-      setIfAbsent(
+      isChanged |= headers.setOwnIfAbsent(
         'strict-transport-security',
         'max-age=${hstsMaxAge.inSeconds}; includeSubDomains',
-        isOwn: true,
       );
     }
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
-      setIfAbsent('cache-control', 'no-store', isOwn: true);
+      isChanged |= headers.setOwnIfAbsent('cache-control', 'no-store');
     }
-    final headers = changed;
-    return headers == null || identical(headers, current)
+    return response.isOwn || !isChanged
         ? response
         : response.withOwnHeaders(headers);
+  }
+
+  static bool _setIfAbsent(Headers headers, String name, String value) {
+    if (headers.valuesOfLower(name) != null) {
+      return false;
+    }
+    headers.set(name, value);
+    return true;
   }
 }

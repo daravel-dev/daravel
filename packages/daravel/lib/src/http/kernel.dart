@@ -321,11 +321,7 @@ final class HttpKernel {
 
   FutureOr<Response> _dispatch(Request request) {
     try {
-      final match = router.lookup(
-        request.method,
-        request.path,
-        host: request.host,
-      );
+      final match = router.lookupFor(request);
       // BodyLimitsMiddleware as global middleware saw a body over its limit
       // and left the answer to the route's bodyLimit.
       final overLimit = bodyRefusalDeferred(request);
@@ -409,16 +405,11 @@ final class HttpKernel {
       final layers = _routeMiddleware(route, request.routeParams);
       final chain = token == null
           ? _routeChain(route, layers)
-          : _newRouteChain(
-              route,
-              layers,
-              (error, stackTrace, req) =>
-                  _rescueCancellable(token, timeout!, error, stackTrace, req),
-            );
+          : _cancellableChain(route, layers, token, timeout!);
       final response = timeout == null
           ? chain.run(request)
           : _deadlines.guard(chain, timeout, request, token);
-      if (response is Future<Response>) {
+      if (response is! Response) {
         return timeout == null
             ? _rendered(request, response, observed: true)
             : response;
@@ -467,6 +458,18 @@ final class HttpKernel {
     route.chain = (kernel: this, layers: layers, chain: chain);
     return chain;
   }
+
+  MiddlewareChain _cancellableChain(
+    RouteEntry route,
+    List<Middleware> layers,
+    CancellationToken token,
+    Duration timeout,
+  ) => _newRouteChain(
+    route,
+    layers,
+    (error, stackTrace, req) =>
+        _rescueCancellable(token, timeout, error, stackTrace, req),
+  );
 
   static MiddlewareChain _newRouteChain(
     RouteEntry route,
@@ -816,32 +819,34 @@ final class HttpKernel {
     }
   }
 
+  static const BindingKey _logContext = BindingKey(LogContext);
+
+  /// One that is there already stays: of a request handled inside another.
   static void _bindLogContext(Request request) {
-    try {
-      final scope = Container.current.currentScope;
-      if (scope != null && scope.get<LogContext>() == null) {
-        // Read now, also for the application: the request may have other
-        // headers by the time it asks.
-        final id = request.id;
-        final trace = request.traceContext;
-        scope.put<LogContext>(
-          LogContext.lazy(
-            () => <String, Object?>{
-              'request_id': id,
-              // The W3C trace context, under OpenTelemetry's names; never
-              // the tracestate.
-              if (trace != null) ...<String, Object?>{
-                'trace_id': trace.traceId,
-                'span_id': trace.spanId,
-                'parent_span_id': trace.parentId,
-              },
-            },
-          ),
-        );
-      }
-    } on StateError {
-      // No container (bare kernel in unit tests).
+    // Null without a container (a bare kernel in unit tests).
+    final scope = Scope.current;
+    if (scope == null || scope.disposed) {
+      return;
     }
+    // Read now, also for the application: the request may have other headers
+    // by the time it asks.
+    final id = request.id;
+    final trace = request.traceContext;
+    scope.putFirstRecord(
+      _logContext,
+      LogContext.lazy(
+        () => <String, Object?>{
+          'request_id': id,
+          // The W3C trace context, under OpenTelemetry's names; never the
+          // tracestate.
+          if (trace != null) ...<String, Object?>{
+            'trace_id': trace.traceId,
+            'span_id': trace.spanId,
+            'parent_span_id': trace.parentId,
+          },
+        },
+      ),
+    );
   }
 
   /// Converts a handler result into a [Response].
@@ -927,6 +932,9 @@ final class _Deadlines {
   /// [chain] with [request], for [timeout] at most. A response it gives at once
   /// came in time: only one that is waited for is watched, and it is
   /// [observed] and never fails.
+  ///
+  /// The functions for what comes later are made in methods of their own: here
+  /// every request would pay for what they hold.
   FutureOr<Response> guard(
     MiddlewareChain chain,
     Duration timeout,
@@ -937,27 +945,11 @@ final class _Deadlines {
     if (!short) {
       // Before the work: one that holds up the isolate past its timeout and
       // waits only then finds the sweep due.
-      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+      _sweeper ??= _startSweeper();
     }
     if (token == null && short) {
       final work = chain.run(request);
-      if (work is! Future<Response>) {
-        return work;
-      }
-      return rendered(
-        request,
-        work.timeout(
-          timeout,
-          onTimeout: () {
-            final at = ServeClock.read();
-            void ended() => _late(request, at);
-            work.then((_) => ended(), onError: (Object _) => ended());
-            _report(request, timeout);
-            throw _timedOut(timeout);
-          },
-        ),
-        observed: true,
-      );
+      return work is Response ? work : _timed(work, timeout, request);
     }
     final deadline = _Deadline(
       this,
@@ -975,7 +967,41 @@ final class _Deadlines {
       _pending.add(deadline);
       return deadline.result.future;
     }
-    if (short) {
+    return _cancellable(chain, timeout, request, token, deadline);
+  }
+
+  Timer _startSweeper() =>
+      Zone.root.run(() => Timer.periodic(_interval, _sweep));
+
+  /// [work], for a [timeout] too short for the sweep.
+  Future<Response> _timed(
+    Future<Response> work,
+    Duration timeout,
+    Request request,
+  ) => rendered(
+    request,
+    work.timeout(
+      timeout,
+      onTimeout: () {
+        final at = ServeClock.read();
+        void ended() => _late(request, at);
+        work.then((_) => ended(), onError: (Object _) => ended());
+        _report(request, timeout);
+        throw _timedOut(timeout);
+      },
+    ),
+    observed: true,
+  );
+
+  /// [chain] with [request], stopped by [token] at the [deadline].
+  Future<Response> _cancellable(
+    MiddlewareChain chain,
+    Duration timeout,
+    Request request,
+    CancellationToken token,
+    _Deadline deadline,
+  ) {
+    if (timeout < _coarseFrom) {
       deadline.timer = Timer(timeout, () => _expire([deadline]));
     }
     // Pending before the handler starts, whose first query needs to know

@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,18 +11,25 @@ import '../foundation/loggable.dart';
 final class Headers implements Loggable {
   /// Creates headers from a map whose values are `String` or `List<String>`.
   Headers([Map<String, Object>? initial])
-    : _read = <String, List<String>>{},
+    : _read = _Fields(),
       _sharesLists = false {
-    initial?.forEach((name, value) {
-      if (value is List<String>) {
-        for (final entry in value) {
-          add(name, entry);
-        }
-      } else {
-        set(name, '$value');
-      }
-    });
+    if (initial != null) {
+      _setAll(initial);
+    }
   }
+
+  void _setAll(Map<String, Object> initial) => initial.forEach((name, value) {
+    if (value is List<String>) {
+      for (final entry in value) {
+        add(name, entry);
+      }
+    } else {
+      set(name, '$value');
+    }
+  });
+
+  /// For the headers of a request, of which a browser sends over a dozen.
+  Headers._ofRequest() : _read = <String, List<String>>{}, _sharesLists = false;
 
   /// Copies the headers of a `dart:io` request/response.
   ///
@@ -32,7 +40,7 @@ final class Headers implements Loggable {
   /// values are copied a list per name and checked for CR, LF and NUL;
   /// a name with no value is left out, so [has] stays false for it.
   factory Headers.fromHttpHeaders(HttpHeaders headers) {
-    final result = Headers();
+    final result = Headers._ofRequest();
     final values = result._values;
     headers.forEach((name, list) {
       if (list.isEmpty) {
@@ -54,7 +62,10 @@ final class Headers implements Loggable {
   }
 
   Headers._shared(Map<String, List<String>> values)
-    : _read = Map<String, List<String>>.of(values),
+    : _read = switch (values) {
+        _Fields() => values.copy(),
+        _ => Map<String, List<String>>.of(values),
+      },
       _sharesLists = true;
 
   /// The [count] fields of a request as they came, which nobody has read
@@ -170,12 +181,30 @@ final class Headers implements Loggable {
       _values[_checkName(name)] = <String>[_checkValue(name, value)];
 
   /// [set] without its checks, for a header of the framework's own: [name]
-  /// is a constant in lower case, and [value] a constant or made of numbers.
-  /// Never for what a client or an application gave.
+  /// is a constant in lower case, and [value] a constant, made of numbers, or
+  /// a request id made here. Never for what a client or an application gave.
   @internal
   void setOwn(String name, String value) {
     assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
-    _values[name] = <String>[value];
+    final values = _values;
+    values is _Fields
+        ? values.put(name, <String>[value])
+        : values[name] = <String>[value];
+  }
+
+  /// [setOwn] where [name] is not there yet: whether it was not.
+  @internal
+  bool setOwnIfAbsent(String name, String value) {
+    final values = _values;
+    if (values is _Fields ? values.has(name) : values[name] != null) {
+      return false;
+    }
+    if (values is _Fields) {
+      values._add(name, <String>[value]);
+    } else {
+      setOwn(name, value);
+    }
+    return true;
   }
 
   /// [set] for a constant [name] in lower case: only [value] is checked.
@@ -461,6 +490,156 @@ final class Headers implements Loggable {
   };
 }
 
+/// The values of an answer's headers by their names, in the order these came.
+/// Nearly every answer has a few of them: they stand in a row that is looked
+/// through, for less than a map takes to be made. More than [_few] are in a
+/// map after all.
+final class _Fields extends MapBase<String, List<String>> {
+  static const int _few = 16;
+
+  _Field? _first;
+  _Field? _last;
+  int _length = 0;
+
+  /// All of them, once there were more than [_few].
+  Map<String, List<String>>? _many;
+
+  _Fields copy() {
+    final result = _Fields();
+    if (_many case final many?) {
+      result._many = Map.of(many);
+      return result;
+    }
+    for (var one = _first; one != null; one = one.next) {
+      result._append(one.name, one.values);
+    }
+    return result;
+  }
+
+  void _append(String name, List<String> values) {
+    final added = _Field(name, values);
+    final last = _last;
+    if (last == null) {
+      _first = added;
+    } else {
+      last.next = added;
+    }
+    _last = added;
+    _length++;
+  }
+
+  _Field? _find(String name) {
+    final length = name.length;
+    for (var one = _first; one != null; one = one.next) {
+      // Few names are as long as another one.
+      if (one.name.length == length && one.name == name) {
+        return one;
+      }
+    }
+    return null;
+  }
+
+  @override
+  List<String>? operator [](Object? name) {
+    if (_many case final many?) {
+      return many[name];
+    }
+    return name is String ? _find(name)?.values : null;
+  }
+
+  @override
+  void operator []=(String name, List<String> values) => put(name, values);
+
+  /// `[]=` by another name: of that one, which any map has, the VM looks at
+  /// the type of each list that is put in.
+  void put(String name, List<String> values) {
+    final known = _many == null ? _find(name) : null;
+    if (known != null) {
+      known.values = values;
+    } else {
+      _add(name, values);
+    }
+  }
+
+  bool has(String name) => _many?.containsKey(name) ?? (_find(name) != null);
+
+  /// [put] for a [name] that is not in the chain.
+  void _add(String name, List<String> values) {
+    if (_many case final many?) {
+      many[name] = values;
+    } else if (_length < _few) {
+      _append(name, values);
+    } else {
+      final many = <String, List<String>>{};
+      forEach((name, values) => many[name] = values);
+      many[name] = values;
+      clear();
+      _many = many;
+    }
+  }
+
+  @override
+  List<String>? remove(Object? name) {
+    if (_many case final many?) {
+      return many.remove(name);
+    }
+    _Field? before;
+    for (var one = _first; one != null; before = one, one = one.next) {
+      if (one.name == name) {
+        if (before == null) {
+          _first = one.next;
+        } else {
+          before.next = one.next;
+        }
+        if (one.next == null) {
+          _last = before;
+        }
+        _length--;
+        return one.values;
+      }
+    }
+    return null;
+  }
+
+  @override
+  void clear() {
+    _first = _last = null;
+    _many = null;
+    _length = 0;
+  }
+
+  @override
+  void forEach(void Function(String name, List<String> values) action) {
+    if (_many case final many?) {
+      many.forEach(action);
+      return;
+    }
+    for (var one = _first; one != null; one = one.next) {
+      action(one.name, one.values);
+    }
+  }
+
+  @override
+  Iterable<String> get keys =>
+      _many?.keys ??
+      [for (var one = _first; one != null; one = one.next) one.name];
+
+  @override
+  int get length => _many?.length ?? _length;
+
+  @override
+  bool get isEmpty => length == 0;
+}
+
+/// A header in [_Fields].
+final class _Field {
+  _Field(this.name, this.values);
+
+  final String name;
+  List<String> values;
+  _Field? next;
+}
+
 /// The fields of a request as [Headers.unread] describes them.
 final class _Unread {
   factory _Unread(Uint8List bytes, ByteData data, int from, int count) {
@@ -542,16 +721,18 @@ final class _Unread {
 
   /// The values of [name], null when it is not there.
   List<String>? find(String name) {
-    if (name.isEmpty) {
+    final length = name.length;
+    if (length == 0) {
       return null;
     }
-    var first = name.codeUnitAt(0);
+    final first = name.codeUnitAt(0);
     if (first > 0x7F) {
       // Of two letters past ASCII that is a `k`, an `i`.
       name = name.toLowerCase();
-      first = name.codeUnitAt(0);
-    }
-    if (_marks & _mark(name.length, first) == 0) {
+      if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
+        return null;
+      }
+    } else if (_marks & _mark(length, first) == 0) {
       return null;
     }
     for (var one = _found; one != null; one = one.next) {

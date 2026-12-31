@@ -130,6 +130,30 @@ void main() {
     },
   );
 
+  test('a request handled inside another leaves its log context', () async {
+    for (final others in [0, 20]) {
+      await app.container.runScoped('request', (scope) async {
+        for (var i = 0; i < others; i++) {
+          scope.put('$i', name: '$i');
+        }
+        final outer = LogContext({'request_id': 'outer'});
+        scope.put(outer);
+        final response = await app.kernel.handle(
+          Request.fake(path: '/api/text', id: 'inner-1'),
+        );
+        expect(response.status, 200);
+        expect(scope.get<LogContext>(), same(outer));
+      });
+      await app.container.runScoped('request', (scope) async {
+        for (var i = 0; i < others; i++) {
+          scope.put('$i', name: '$i');
+        }
+        await app.kernel.handle(Request.fake(path: '/api/text', id: 'own-id'));
+        expect(scope.get<LogContext>()!.values, {'request_id': 'own-id'});
+      });
+    }
+  });
+
   test('Request.current inside a request; async renderers', () async {
     expect(Request.current, isNull, reason: 'outside a request');
     final ambient = await app.handle(Request.fake(path: '/api/ambient'));

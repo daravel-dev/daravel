@@ -862,6 +862,21 @@ final class Response {
     return const <int>[];
   }
 
+  /// [headers] without the length, for a transport: their lists were handed
+  /// out, so what they hold now is checked again, or the bytes of a value are
+  /// not its characters.
+  Headers _checkedHeaders() {
+    final checked = Headers();
+    headers.forEachList((name, values) {
+      if (name != 'content-length') {
+        for (final value in values) {
+          checked.add(name, Headers.wireValue(name, value));
+        }
+      }
+    });
+    return checked;
+  }
+
   /// This response as a `ServerTransport` writes it, by the rules of
   /// [writeTo]: no body and no length for a status without one, the
   /// length of the bytes, of the stream when known, or the one declared
@@ -879,16 +894,7 @@ final class Response {
           ? headers
           : (headers.copy()..remove('content-length'));
     } else {
-      // Its lists were handed out: what they hold now is checked again. Or
-      // the bytes of a value are not its characters.
-      wireHeaders = Headers();
-      headers.forEachList((name, values) {
-        if (name != 'content-length') {
-          for (final value in values) {
-            wireHeaders.add(name, Headers.wireValue(name, value));
-          }
-        }
-      });
+      wireHeaders = _checkedHeaders();
     }
     final body = this.body;
     if (!_statusHasBody) {

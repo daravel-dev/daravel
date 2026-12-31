@@ -276,6 +276,30 @@ void main() {
     });
   });
 
+  group('RequestIdMiddleware', () {
+    Response answered(String id) => const RequestIdMiddleware().after(
+      Request.fake(id: id),
+      Response.text('x')..isOwn = true,
+    );
+
+    test('gives the id the server made, of this request and one before', () {
+      final before = RequestId.generate();
+      final last = RequestId.generate();
+      for (final id in [last, before]) {
+        final headers = answered(id).headers;
+        expect(headers['x-request-id'], id);
+        expect(headers.isPlain, isTrue);
+      }
+    });
+
+    test('looks at an id that came from elsewhere', () {
+      RequestId.generate();
+      expect(() => answered('abcdefgh\r\nx: y'), throwsArgumentError);
+      expect(answered('id-\u00e9').headers.isPlain, isFalse);
+      expect(answered('').headers['x-request-id'], '');
+    });
+  });
+
   group('SecurityHeadersMiddleware', () {
     test('adds conservative headers and respects existing ones', () async {
       final request = Request.fake(headers: {'authorization': 'Bearer x'});
@@ -301,6 +325,27 @@ void main() {
       );
       expect(json.headers.has('x-frame-options'), isFalse);
       expect(json.headers.has('strict-transport-security'), isFalse);
+    });
+
+    test('leaves a response alone that the application keeps', () async {
+      const middleware = SecurityHeadersMiddleware();
+      final kept = Response.html('<p>kept</p>');
+      final before = kept.headers.toSingleValueMap();
+      final secure = Request.fake(headers: {'authorization': 'Bearer x'})
+        ..applyForwarded(scheme: 'https');
+      final first = await _run(middleware, secure, kept);
+      expect(first.headers['strict-transport-security'], isNotNull);
+      expect(first.headers['cache-control'], 'no-store');
+      expect(kept.headers.toSingleValueMap(), before);
+
+      // The next request with it gets nothing of the one before.
+      final second = await _run(middleware, Request.fake(), kept);
+      expect(second.headers.has('strict-transport-security'), isFalse);
+      expect(second.headers.has('cache-control'), isFalse);
+      expect(second.headers['x-frame-options'], 'DENY');
+
+      // One that lacks nothing is given on as it is.
+      expect(await _run(middleware, Request.fake(), second), same(second));
     });
   });
 

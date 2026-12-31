@@ -195,6 +195,11 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
       }
       return _answer(_state, request);
     }
+    return _beforeOfDriver(request);
+  }
+
+  /// [before] of a [driver] that is no file.
+  FutureOr<Response?> _beforeOfDriver(Request request) {
     if (_due) {
       // One read shared by every request: detached, so it runs with the
       // application's container and nothing of the request that starts it
