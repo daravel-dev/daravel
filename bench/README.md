@@ -42,18 +42,18 @@ multipart and SSE support (Tier 2).
 
 Scenario 11 reports goodput (successful requests per second), latency
 percentiles of the successful requests, and `shed`, the share of attempts
-refused with 503. The generator ignores `Retry-After` and reconnects at
-once, the worst case for the server. With `dart:io`, expect the in-flight
-limit alone to change little: scenario 2's handler is synchronous SQLite
-work that finishes inside one event-loop turn, so the queue forms before
-the engine sees it; the queue-delay limit is the one that sees that queue
-(see `docs/guide/deployment.md#load-shedding`). The native engine hands
-over every request that has come in one turn, so there the in-flight limit
-refuses those beyond it. Every other server of `bench.dart` runs with
+refused with 503. The generator ignores `Retry-After` and asks again at
+once, the worst case for the server: the same clients are refused over and
+over (see `docs/guide/deployment.md#a-burst-and-a-storm`). On SQLite the
+in-flight limit alone refuses nobody: scenario 2's handler does
+synchronous work and has ended before the next ones have their turn, so
+they wait, and the queue-delay limit is the one that counts it. On
+PostgreSQL the handler waits for its reply, and who has a turn meanwhile
+is refused. Every other server of `bench.dart` runs with
 `HTTP_MAX_QUEUE_DELAY=0`, so the other scenarios measure it without load
 shedding, as before 1.29.0 made 500 ms the production default, and with
-`HTTP_MAX_CONCURRENCY=0`, without a handler limit.
-`--scenarios` ids match exactly (`--scenarios=1` does not select 11).
+`HTTP_MAX_CONCURRENCY=0`, without a handler limit. `--scenarios` ids match
+exactly (`--scenarios=1` does not select 11).
 
 Scenario 11 is a closed loop: each client sends its next request as soon as
 one is answered, refusals included, so the number of waiting requests never
@@ -64,6 +64,14 @@ request is not retried. Its latency is counted from when each request was
 due, so time spent waiting for a connection or behind a slow server counts
 (no coordinated omission). The `open_loop_isolates_N` target compares p99
 and goodput of the limited servers with the unlimited one.
+
+Once all `--overload-connections` are busy, the requests that are due wait in
+the generator, and the server sees no more of them than there are connections:
+a line that is short enough to stay below a limit of half a second. `errors`
+counts those that had no answer when the time was over, and there are some with
+every server, since more is offered than one can answer. A storm that the server
+itself has to stand takes a connection for each request; the tests hold that one
+(`packages/daravel/test/http/transport_storm_test.dart`).
 
 The database is SQLite (`build/bench.sqlite`, seeded with 1 000 users,
 200 posts, 2 000 comments), or PostgreSQL, seeded the same way:

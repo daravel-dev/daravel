@@ -455,14 +455,13 @@ Future<void> _waitUp(int port) async {
 /// Scenario 11. Floods scenario 2's endpoint with `--overload-connections`
 /// keep-alive connections (far above what the workers can serve at once)
 /// against the four servers of [_limitVariants] in turn. Without a limit
-/// every connection queues and p99 grows with the connection count. On
-/// `dart:io` the in-flight limit alone changes little here: scenario 2's
-/// handler does synchronous SQLite work and finishes inside one event-loop
-/// turn, so the queue forms in front of the engine where that limit cannot
-/// see it. The native engine hands over all requests that have come in one
-/// turn, and those beyond the limit are refused. The queue-delay limit
-/// bounds the queue; the rest is refused with 503. Latency percentiles are
-/// of the successful requests only.
+/// every connection queues and p99 grows with the connection count. On SQLite
+/// the in-flight limit alone changes little here: scenario 2's handler does
+/// synchronous work and has ended before the next ones have their turn, so
+/// nobody is over that limit. On PostgreSQL it waits for its reply, and who
+/// has a turn meanwhile is refused. The queue-delay limit bounds the wait; the
+/// rest is refused with 503. Latency percentiles are of the successful
+/// requests only.
 Future<List<Map<String, Object?>>> _measureOverload(
   _Options options,
   String executable,
@@ -548,7 +547,8 @@ Map<String, Object?> _limitsJson(
 /// limit the queue, and the latency, grow for as long as the overload
 /// lasts; with load shedding the excess is refused and the accepted
 /// requests should stay near the limit. Latency is counted from each
-/// request's due time ([runOpenLoop]).
+/// request's due time ([runOpenLoop]): once all connections are busy, those
+/// that are due wait for one here, and the server does not see them.
 Future<List<Map<String, Object?>>> _measureOpenLoop(
   _Options options,
   String executable,
