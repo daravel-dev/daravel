@@ -119,6 +119,8 @@ member Filter.multiLike static method -> Filter
 member Filter.multiLike(0) required List<String>
 member Filter.null_ static method -> Filter
 member Filter.null_(0) optional String?
+member Filter.parameters method -> List<String>
+member Filter.parameters(0) required String
 member Filter.presentIn method -> Future<bool>
 member Filter.presentIn(0) required Request
 member Filter.presentIn(1) required String
