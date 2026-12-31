@@ -119,6 +119,11 @@ dengan exit code 64. Tanpa `arguments:`, `--port=8080` diabaikan. Yang satu itu
 adalah `serve:swap`, yang tidak melayani apa pun dan meminta server yang
 berjalan melakukan [swap](#menunggu-hasilnya).
 
+Dengan `arguments: args`, server yang tidak bisa start (port-nya sudah dipakai,
+sebuah pengaturan salah, sebuah provider tidak mencapai database-nya) menulis satu
+baris, `Error: …`, ke stderr dan berakhir dengan exit code 1, sejak 1.38.0;
+`DARAVEL_DEBUG=true` menambahkan stack trace.
+
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
 
