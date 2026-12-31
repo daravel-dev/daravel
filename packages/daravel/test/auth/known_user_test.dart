@@ -154,6 +154,16 @@ void main() {
     expect(await get('/own'), 401);
   });
 
+  test('and so when it holds a user already', () async {
+    await app.run(() async {
+      own.setUser(Member()..setAttr('id', 9));
+      for (final id in [1, 2]) {
+        final user = await Auth.user<Member>(guard: 'own');
+        expect(user!.authIdentifier, id);
+      }
+    });
+  });
+
   test('a user of another kind is none of the guard', () async {
     await app.run(() async {
       // A guard around the one of the tokens, which goes by its name.
