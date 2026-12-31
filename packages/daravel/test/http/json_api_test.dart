@@ -201,6 +201,33 @@ final class ResolvedResource extends JsonApiResource<Article> {
   };
 }
 
+/// What [MadeResource] gives for the comments of its article.
+late Object? Function(Article article) _made;
+
+/// Its resolver asks the resource it is of, not the model it is given.
+final class MadeResource extends JsonApiResource<Article> {
+  MadeResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'comments': JsonApiRelationship<Note>(
+      NoteResource.new,
+      resolver: (_) => _made(resource),
+    ),
+  };
+}
+
+/// A note that names nobody.
+final class BriefNoteResource extends JsonApiResource<Note> {
+  BriefNoteResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'notes';
+}
+
 final class PlainResource extends JsonApiResource<Map<String, Object?>> {
   PlainResource(super.resource);
 
@@ -284,6 +311,14 @@ void main() {
                     .find(1);
                 return ResolvedResource(article!);
               })
+              ..get(
+                '/made',
+                (Request request) async => JsonApiResource.collection<Article>(
+                  (await Article.definition.query().orderBy('id').get())
+                      .toList(),
+                  MadeResource.new,
+                ),
+              )
               ..get(
                 '/resolved-later',
                 (Request request) async => ResolvedResource(
@@ -489,6 +524,42 @@ void main() {
       ],
       ['authors:1', 'notes:1', 'notes:2', 'authors:2'],
     );
+  });
+
+  group('what is asked for below a resolver is loaded', () {
+    Note note(int id, int author) =>
+        Note()..forceFill({'id': id, 'body': 'n$id', 'author_id': author});
+
+    Future<List<String>> included() async => [
+      for (final object
+          in (await get('/made?include=comments.author'))['included']! as List)
+        '${(object as Map)['type']}:${object['id']}',
+    ];
+
+    test('when it makes its models anew, and it is asked once', () async {
+      var asked = 0;
+      _made = (article) {
+        asked++;
+        return article.key == 1 ? NoteResource(note(7, 2)) : null;
+      };
+      expect(await included(), ['notes:7', 'authors:2']);
+      expect(asked, 2, reason: 'once for each article');
+    });
+
+    test('for each resource by its own resolver', () async {
+      final notes = {1: note(1, 2), 2: note(2, 1)};
+      _made = (article) => NoteResource(notes[article.key]!);
+      expect(
+        await included(),
+        unorderedEquals(['notes:1', 'authors:2', 'notes:2', 'authors:1']),
+      );
+    });
+
+    test('for resources of two classes', () async {
+      final notes = [BriefNoteResource(note(1, 2)), NoteResource(note(2, 1))];
+      _made = (article) => article.key == 1 ? notes : null;
+      expect(await included(), ['notes:1', 'notes:2', 'authors:1']);
+    });
   });
 
   test('a collection loads a page in one query per relation', () async {
