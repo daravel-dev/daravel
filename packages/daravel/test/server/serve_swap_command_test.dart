@@ -65,31 +65,39 @@ void main() {
     };
   });
 
-  /// Starts the server, which writes to [to] and is killed after the test.
-  Future<Process> start(Map<String, String> settings, StringBuffer to) async {
+  /// Starts the server, which writes to [to] and is killed after the test. The
+  /// second one is over when all that it wrote is there.
+  Future<(Process, Future<void>)> start(
+    Map<String, String> settings,
+    StringBuffer to,
+  ) async {
     final server = await Process.start(
       Platform.resolvedExecutable,
       [program],
       environment: {...environment, ...settings},
     );
-    for (final stream in [server.stdout, server.stderr]) {
-      stream.transform(utf8.decoder).listen(to.write);
-    }
+    final written = [
+      for (final stream in [server.stdout, server.stderr])
+        stream.transform(utf8.decoder).forEach(to.write),
+    ].wait;
     addTearDown(() async {
       server.kill(ProcessSignal.sigkill);
       await server.exitCode.timeout(const Duration(seconds: 20));
     });
-    return server;
+    return (server, written);
   }
 
   /// Starts the server where it is to fail, and returns what it says.
   Future<String> refused(Map<String, String> settings) async {
     final said = StringBuffer();
-    final server = await start(settings, said);
-    final code = await server.exitCode.timeout(
-      const Duration(minutes: 1),
-      onTimeout: () => fail('It serves:\n$said'),
-    );
+    final (server, written) = await start(settings, said);
+    // Its last words may come after its end.
+    final code = await written
+        .then((_) => server.exitCode)
+        .timeout(
+          const Duration(minutes: 1),
+          onTimeout: () => fail('It serves:\n$said'),
+        );
     expect(code, isNot(0), reason: '$said');
     return '$said';
   }
@@ -98,7 +106,7 @@ void main() {
     Map<String, String> settings, {
     String until = 'Proxy upstream',
   }) async {
-    final server = await start(settings, output);
+    final (server, _) = await start(settings, output);
     int? code;
     unawaited(server.exitCode.then((value) => code = value));
     final waited = Stopwatch()..start();
