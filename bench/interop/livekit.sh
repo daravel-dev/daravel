@@ -11,6 +11,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 KEY=interop-key
 SECRET=interop-secret-that-is-long-enough
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/livekit-php >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache" "$WORK/livekit-php"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
@@ -49,8 +51,8 @@ token=$(daravel token)
 check "PHP reads Daravel's token" "teacher-1|Guru|class-7a|1" "$(php "\$g = (new AccessToken('$KEY', '$SECRET'))->fromJwt('$token'); \$sub = \Firebase\JWT\JWT::decode('$token', new \Firebase\JWT\Key('$SECRET', 'HS256'))->sub; echo \$sub, '|', \$g->getName(), '|', \$g->getVideoGrant()->getRoom(), '|', (int) \$g->getVideoGrant()->isRoomAdmin();" | tail -1)"
 
 echo "== Webhooks, both ways"
-cat > "$WORK/src/bench/interop/webhook.json" <<'JSON'
-{"event":"room_finished","id":"EV_interop","room":{"sid":"RM_x","name":"class-7a"}}
+cat > "$WORK/src/bench/interop/webhook.json" <<JSON
+{"event":"room_finished","room":{"sid":"RM_x","name":"class-7a"},"id":"EV_interop","createdAt":"$(date +%s)"}
 JSON
 header=$(php "\$body = file_get_contents('/data/webhook.json'); echo (new AccessToken('$KEY', '$SECRET'))->init((new AccessTokenOptions())->setTtl(300))->setGrant(new VideoGrant())->setSha256(base64_encode(hash('sha256', \$body, true)))->toJwt();" | tail -1)
 check "Daravel accepts PHP's webhook" "event=room_finished room=class-7a" "$(daravel receive /src/bench/interop/webhook.json "$header")"

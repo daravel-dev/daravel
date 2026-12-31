@@ -12,6 +12,8 @@ WORK=${WORK:-$HOME/daravel-bench}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 PORT=18750
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/build-interop >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \

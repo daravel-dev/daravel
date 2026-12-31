@@ -1,0 +1,64 @@
+name: Laravel interop
+
+# The scripts of bench/interop: Daravel beside the real Laravel 8 to 13 and the
+# packages around it, on one database, one Redis and one set of files. Once a
+# week, for the other side moves too: each script takes the newest release of a
+# version from Packagist and npm. And for a pull request that changes them.
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "bench/interop/**"
+      - ".github/workflows/interop.yml"
+
+concurrency:
+  group: interop-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Named, so that GitHub sets pipefail: what a script says goes through `tee`,
+# and without it every one is green.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  interop:
+    name: ${{ matrix.scripts }} ${{ matrix.versions }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scripts: laravel_matrix, versions: "8 9" }
+          - { scripts: laravel_matrix, versions: "10 11" }
+          - { scripts: laravel_matrix, versions: "12 13" }
+          - { scripts: laravel_tables, versions: "8 9" }
+          - { scripts: laravel_tables, versions: "10 11" }
+          - { scripts: laravel_tables, versions: "12 13" }
+          - { scripts: run }
+          - { scripts: redis horizon }
+          - { scripts: permission activitylog excel medialibrary livekit }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Daravel beside Laravel
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+          VERSIONS: ${{ matrix.versions || '8 9 10 11 12 13' }}
+        run: |
+          status=0
+          for script in $SCRIPTS; do
+            echo "::group::$script"
+            bash "bench/interop/$script.sh" 2>&1 | tee "$RUNNER_TEMP/$script.txt" || status=1
+            echo "::endgroup::"
+            {
+              echo "**$script**: $(grep -c PASS "$RUNNER_TEMP/$script.txt" || true) passed"
+              grep FAIL "$RUNNER_TEMP/$script.txt" | sed 's/^ */- /' || true
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit $status
