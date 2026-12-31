@@ -685,9 +685,12 @@ final class _PackageSession implements PgSession {
     CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
-    return result.isEmpty || result.first.isEmpty
-        ? null
-        : _readText(result.first.first, result.schema.columns.first.typeOid);
+    if (result.isEmpty || result.first.isEmpty) {
+      return null;
+    }
+    final value = result.first.first;
+    final type = result.schema.columns.first.typeOid;
+    return _textTypes.contains(type) ? _readText(value, type) : value;
   }
 
   @override

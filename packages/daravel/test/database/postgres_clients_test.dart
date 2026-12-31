@@ -73,12 +73,20 @@ void main() {
         '(${client.name})', () async {
       final driver = await open(client);
       await driver.execute('DROP TABLE IF EXISTS clients_ids');
+      await driver.execute('DROP TYPE IF EXISTS clients_mood');
+      await driver.execute("CREATE TYPE clients_mood AS ENUM ('happy')");
       await driver.execute(
         'CREATE TABLE clients_ids (id bigserial, u uuid, d date, '
-        't timestamp, z timestamptz, a inet, n numeric(8,2), w text)',
+        't timestamp, z timestamptz, a inet, n numeric(8,2), w text, '
+        "m clients_mood DEFAULT 'happy', r int4range DEFAULT '[1,3)', "
+        "b bit(3) DEFAULT '101')",
       );
-      addTearDown(() => driver.execute('DROP TABLE clients_ids'));
-      for (final column in ['id', 'u', 'd', 't', 'z', 'a', 'n', 'w']) {
+      addTearDown(() async {
+        await driver.execute('DROP TABLE clients_ids');
+        await driver.execute('DROP TYPE clients_mood');
+      });
+      const columns = ['id', 'u', 'd', 't', 'z', 'a', 'n', 'w', 'm', 'r', 'b'];
+      for (final column in columns) {
         await driver.execute('TRUNCATE clients_ids RESTART IDENTITY');
         final given = await driver.insertGetId(
           'INSERT INTO clients_ids (u, d, t, z, a, n, w) VALUES '
