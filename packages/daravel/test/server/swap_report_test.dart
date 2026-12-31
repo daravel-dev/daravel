@@ -581,6 +581,27 @@ void main() {
     expect(log, everyElement(contains('serve:swap')));
   });
 
+  test('where another launcher has the port, it is told so instead, if it '
+      'asks', () async {
+    final first = await launcher();
+    final log = <String>[];
+    var held = 0;
+    Future<SwapReport?> open() => SwapReport.open(
+      base.path,
+      port: 8000,
+      limit: Duration.zero,
+      logger: Logger(minimumLevel: .warning, handlers: [_Lines(log)]),
+      wait: const Duration(milliseconds: 50),
+      onHeld: () => held++,
+    );
+    expect(await open(), isNull);
+    expect(held, 1);
+    expect(log, isEmpty);
+    await first.close();
+    reports.add((await open())!);
+    expect(held, 1);
+  });
+
   test('the servers that run here tell of themselves, each for its '
       'APP_PORT', () async {
     Future<List<(int, bool, String)>> running() async => [

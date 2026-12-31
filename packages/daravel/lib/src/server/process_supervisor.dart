@@ -200,6 +200,14 @@ final class ProcessSupervisor {
   @internal
   Future<List<RunningServer>> Function()? servers;
 
+  /// Opens [report] where another server had it at first; null while one has it,
+  /// with a warning in the log if [warn].
+  @internal
+  Future<SwapReport?> Function({required bool warn})? takeReport;
+
+  /// [_takeLater], while it runs.
+  Future<void>? _taking;
+
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
 
@@ -456,11 +464,7 @@ final class ProcessSupervisor {
       'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
-    report?.serving(
-      hangupSwaps: _hangupSwaps,
-      ports: ports,
-      program: _executable,
-    );
+    _tellServing();
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -471,9 +475,11 @@ final class ProcessSupervisor {
       await start();
     } on Object {
       await stop();
+      await _taking;
       rethrow;
     }
     await done;
+    await _taking;
     return exitCode;
   }
 
@@ -509,6 +515,15 @@ final class ProcessSupervisor {
           if (accepts[i]) port,
       ];
       if (taken.isEmpty) {
+        if (takeReport case final take? when report == null) {
+          report = await take(warn: before == null);
+          if (report == null) {
+            _refuseBeside(await _serversHere());
+            if (before != null) {
+              _taking = _takeLater(take);
+            }
+          }
+        }
         return;
       }
       running ??= await _serversHere();
@@ -550,6 +565,42 @@ final class ProcessSupervisor {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
+
+  /// Takes the [report] once the server before this one has ended. That one
+  /// has let go of its ports, but may be at its last requests for as long as
+  /// its shutdown takes, and this one serves meanwhile.
+  Future<void> _takeLater(
+    Future<SwapReport?> Function({required bool warn}) take,
+  ) async {
+    var stops = true;
+    while (!_stopping) {
+      if (await take(warn: !stops) case final taken?) {
+        report = taken;
+        if (_stopping) {
+          taken.stopping();
+        } else if (_started) {
+          _tellServing();
+          if (_swapping) {
+            taken.swapping();
+          }
+        }
+        return;
+      }
+      if (!stops) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      stops = (await _serversHere()).any(
+        (server) => server.appPort == options.port && server.stops,
+      );
+    }
+  }
+
+  void _tellServing() => report?.serving(
+    hangupSwaps: _hangupSwaps,
+    ports: ports,
+    program: _executable,
+  );
 
   /// [servers], but for those that have the pid of this process: that is one
   /// in another container, whose ports are not those of this one.

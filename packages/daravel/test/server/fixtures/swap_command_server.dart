@@ -8,9 +8,10 @@ import 'package:daravel/daravel.dart';
 ///
 /// Each process reads the version it serves from the `version` file of
 /// `SERVED_DIRECTORY` when it starts. The version `unready` never gets ready.
-/// `GET /version` answers it. `SERVED_PROCESSES` is the number that the code
-/// itself passes, as `reverb:start` does. With `SERVER_EMBED_SCHEDULER=true`
-/// it adds its version and the second to the `ticks` file every second.
+/// `GET /version` answers it, and `GET /slow` does after four seconds.
+/// `SERVED_PROCESSES` is the number that the code itself passes, as
+/// `reverb:start` does. With `SERVER_EMBED_SCHEDULER=true` it adds its version
+/// and the second to the `ticks` file every second.
 /// `SERVED_WITHOUT_ARGUMENTS` leaves `arguments` out, as a `bin/server.dart`
 /// from before 1.35 does.
 Application createApp() {
@@ -53,8 +54,12 @@ Application createApp() {
       )
       .withRouting(
         apiPrefix: '',
-        api: (router) =>
-            router.get('/version', (_) => {'version': version, 'pid': pid}),
+        api: (router) => router
+          ..get('/version', (_) => {'version': version, 'pid': pid})
+          ..get('/slow', (_) async {
+            await Future<void>.delayed(const Duration(seconds: 4));
+            return {'version': version};
+          }),
       )
       .create();
 }

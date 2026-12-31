@@ -99,10 +99,14 @@ void main() {
     environment: environment,
   );
 
-  Future<Object?> served(int port, [String what = 'version']) async {
+  Future<Object?> served(
+    int port, [
+    String what = 'version',
+    String path = '/version',
+  ]) async {
     final client = HttpClient();
     try {
-      final request = await client.get('127.0.0.1', port, '/version');
+      final request = await client.get('127.0.0.1', port, path);
       final response = await request.close();
       final body = await utf8.decodeStream(response);
       return (jsonDecode(body) as Map<String, Object?>)[what];
@@ -249,6 +253,27 @@ void main() {
         ),
       );
     }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test(
+      'can be swapped though the one before it took long to stop',
+      () async {
+        final first = await serve(settings);
+        output.clear();
+        // Longer than a start waits for the report at first.
+        final slow = served(port, 'version', '/slow');
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        first.kill();
+        await serve(settings);
+        expect(await slow, '1');
+        expect(await first.exitCode, 0);
+        release('2');
+        final swapped = await swap();
+        expect(swapped.exitCode, 0, reason: '${swapped.stderr}\n$output');
+        expect(await served(port + 1), '2');
+      },
+      testOn: '!windows', // Where a signal ends it at once.
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
 
     test(
       'takes it over from one that stops',

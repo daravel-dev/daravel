@@ -537,10 +537,11 @@ void main() {
 
   group('beside the server that has the report', () {
     var looks = 0;
+    var takes = 0;
 
-    setUp(() => looks = 0);
+    setUp(() => looks = takes = 0);
 
-    /// A supervisor that finds [running] at every look.
+    /// A supervisor that finds [running] at every look, and gets no report.
     ProcessSupervisor second(
       List<RunningServer> Function() running, {
       Duration readyTimeout = const Duration(seconds: 5),
@@ -549,6 +550,12 @@ void main() {
         ..servers = () async {
           looks++;
           return running();
+        }
+        ..takeReport = ({required warn}) async {
+          if (takes++ == 0) {
+            expect(children, isEmpty);
+          }
+          return null;
         };
       addTearDown(manager.stop);
       return manager;
@@ -590,8 +597,10 @@ void main() {
       ).start();
       await pumpUntil(() => looks > 2);
       expect(children, isEmpty);
+      expect(takes, 0);
       await other.close(force: true);
       await starting;
+      expect(takes, isPositive);
       expect(children, hasLength(2));
     });
 
@@ -609,9 +618,105 @@ void main() {
       expect(children, isEmpty);
     });
 
+    test('it does not start where another took the place of the one that '
+        'stopped', () async {
+      await expectLater(
+        second(
+          () => [
+            if (takes == 0) first(stops: true) else first(ports: [], pid: 43),
+          ],
+        ).start(),
+        failure(['pid 43 is starting']),
+      );
+      expect(children, isEmpty);
+    });
+
     test('it starts where that one is in another container', () async {
       await second(() => [first(pid: pid)]).start();
       expect(children, hasLength(2));
+    });
+
+    group('it has the report', () {
+      late Directory base;
+      late SwapReport before;
+      late ProcessSupervisor manager;
+      final warned = <bool>[];
+
+      Future<SwapReport?> open({bool warn = true}) {
+        warned.add(warn);
+        return SwapReport.open(
+          base.path,
+          port: port,
+          limit: Duration.zero,
+          logger: Logger(minimumLevel: .critical),
+          wait: const Duration(milliseconds: 50),
+        );
+      }
+
+      Future<List<Object>> told() async => [
+        for (final one in await runningServers(base.path)) ...[
+          one.stops,
+          ...one.ports,
+        ],
+      ];
+
+      setUp(() async {
+        base = await Directory.systemTemp.createTemp('daravel_swap_');
+        addTearDown(() => deleteTempDirectory(base));
+        Directory(p.join(base.path, 'storage')).createSync();
+        before = (await open())!..stopping();
+        addTearDown(before.close);
+        warned.clear();
+        manager = supervisor()
+          // Not by the pid: both are of this process here.
+          ..servers = (() async => [
+            for (final one in await runningServers(base.path))
+              (appPort: one.appPort, pid: 42, stops: one.stops, ports: []),
+          ])
+          ..takeReport = open;
+        addTearDown(() => manager.report?.close());
+        addTearDown(manager.stop);
+      });
+
+      test('before its first process starts', () async {
+        manager.takeReport = ({required warn}) async {
+          await before.close();
+          expect(children, isEmpty);
+          return open();
+        };
+        await manager.start();
+        expect(await told(), [false, port, port + 1]);
+      });
+
+      test('as soon as the one that is at its last requests has '
+          'ended', () async {
+        await manager.start();
+        expect(manager.report, isNull);
+        await before.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+        expect(warned, isNot(contains(true)));
+      });
+
+      test('no more when it is stopped meanwhile', () async {
+        // An error, when it is stopped before its children listen.
+        final ended = manager.run().then((_) {}, onError: (Object _) {});
+        await pumpUntil(() => children.length == 2);
+        await manager.stop();
+        await ended.timeout(const Duration(seconds: 5));
+        expect(manager.report, isNull);
+      });
+
+      test('not, with a warning, when one that does not tell of itself has '
+          'it', () async {
+        await manager.start();
+        manager.servers = () async => [];
+        await pumpUntil(() => warned.contains(true));
+        final asked = warned.length;
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(warned, hasLength(asked));
+        expect(manager.report, isNull);
+      });
     });
   });
 

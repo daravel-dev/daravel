@@ -3390,7 +3390,13 @@ final class Application {
       final logger = probe.logger;
       final health = probe.healthPath;
       await probe.shutdown();
-      final report = await SwapReport.open(
+      // The server before this one may have it still, and so may one that goes
+      // on: the supervisor sees to that.
+      var isHeld = false;
+      Future<SwapReport?> open({
+        Duration wait = const Duration(seconds: 2),
+        void Function()? onHeld,
+      }) => SwapReport.open(
         probe.basePath,
         port: options.port,
         // The new processes get ready, then the old ones drain.
@@ -3399,7 +3405,10 @@ final class Application {
             options.shutdownTimeout +
             const Duration(seconds: 2),
         logger: logger,
+        wait: wait,
+        onHeld: onHeld,
       );
+      final report = await open(onHeld: () => isHeld = true);
       if (starting.asked) {
         await report?.close();
         return 0;
@@ -3430,6 +3439,13 @@ final class Application {
         },
       )..report = report;
       supervisor.servers = () => runningServers(probe.basePath);
+      if (isHeld) {
+        supervisor.takeReport = ({required warn}) => open(
+          // Who looks whether one has it has it for a moment, too.
+          wait: const Duration(milliseconds: 200),
+          onHeld: warn ? null : () {},
+        );
+      }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
@@ -3441,7 +3457,7 @@ final class Application {
           rethrow;
         }
       } finally {
-        await report?.close();
+        await supervisor.report?.close();
       }
       if (supervisor.stoppedBySignal) {
         probe._limitExit(options, code);

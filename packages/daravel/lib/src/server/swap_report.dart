@@ -25,12 +25,16 @@ final class SwapReport {
 
   /// The report of the launcher on [port] of the application at [basePath],
   /// whose swap takes [limit] at most. Null, with a warning in the log, where
-  /// none can be kept: the server runs and swaps without it.
+  /// none can be kept: the server runs and swaps without it. Where another
+  /// launcher holds it for longer than [wait], [onHeld] is called instead of
+  /// the warning, if there is one.
   static Future<SwapReport?> open(
     String basePath, {
     required int port,
     required Duration limit,
     required Logger logger,
+    Duration wait = const Duration(seconds: 2),
+    void Function()? onHeld,
   }) async {
     FileMutex? lock;
     try {
@@ -43,7 +47,12 @@ final class SwapReport {
       final name = p.join(directory, 'server-$port');
       final held = File('$name.lock');
       lock = await FileMutex.open(held, slot: _lockedByte);
-      if (!await lock.lockAlone(const Duration(seconds: 2))) {
+      if (!await lock.lockAlone(wait)) {
+        if (onHeld != null) {
+          await lock.close();
+          onHeld();
+          return null;
+        }
         throw FileSystemException('Another server holds it', held.path);
       }
       final report = SwapReport._(File('$name.json'), lock, logger, limit);
