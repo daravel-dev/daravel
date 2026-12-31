@@ -89,6 +89,15 @@ void main() {
               '/stream',
               (request) => Response.stream(streamed, contentType: 'text/plain'),
             );
+            router.get(
+              '/accent',
+              (request) => Response(
+                headers: Headers({
+                  'x-city': 'Malm\u00f6',
+                  'location': '/caf\u00e9',
+                }),
+              ),
+            );
             router.get('/none', (request) => Response(status: 204));
             router.post('/echo', (request) async {
               reached = true;
@@ -326,6 +335,17 @@ void main() {
         memory.records.map((record) => record.message),
         contains(startsWith('GET /ok 200 ')),
       );
+    });
+
+    test('a value past ASCII is handed over as the bytes of UTF-8, one of a '
+        'URI percent-encoded: as on dart:io', () async {
+      final (_, fake) = await serve();
+      final response = await fake.send(_FakeExchange('GET', '/accent'));
+      expect(
+        response.headers.first('x-city'),
+        latin1.decode(utf8.encode('Malm\u00f6')),
+      );
+      expect(response.headers.first('location'), '/caf%C3%A9');
     });
 
     test('Host makes its URI, as on dart:io', () {
