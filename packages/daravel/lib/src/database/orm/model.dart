@@ -992,6 +992,14 @@ abstract base class Model extends _ModelHooks {
           if (cast == null && format == null) {
             return a.isAtSameMomentAs(b);
           }
+          // Its text is that of a second: not made to tell two apart.
+          if (cast is DateTimeCast && format == null) {
+            final (x, y) = (a.microsecondsSinceEpoch, b.microsecondsSinceEpoch);
+            if (x >= 0 && y >= 0) {
+              return x ~/ Duration.microsecondsPerSecond ==
+                  y ~/ Duration.microsecondsPerSecond;
+            }
+          }
           // fromDateTime(): both as the cast writes them.
           return format == null
               ? storage.set(a) == storage.set(b)

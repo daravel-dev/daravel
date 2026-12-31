@@ -740,6 +740,25 @@ void main() {
       expectDirty('updated_at', '2026-01-02 03:04:05.123456', instant, false);
     });
 
+    test('a datetime cast compares by the second it writes, before 1970 '
+        'too', () {
+      const second = Duration(seconds: 1);
+      const micro = Duration(microseconds: 1);
+      for (final instant in [
+        DateTime.utc(2026, 1, 2, 3, 4, 5),
+        DateTime.utc(1970),
+        DateTime.utc(1969, 12, 31, 23, 59, 59),
+        DateTime.utc(1969, 12, 31, 23, 59, 58),
+      ]) {
+        final last = instant.add(second - micro);
+        expectDirty('seen_at', last, instant, false);
+        expectDirty('seen_at', instant, last, false);
+        expectDirty('seen_at', instant, last.toLocal(), false);
+        expectDirty('seen_at', instant, instant.add(second), true);
+        expectDirty('seen_at', instant.subtract(micro), instant, true);
+      }
+    });
+
     test('numbers in a date column compare as numbers', () {
       for (final key in ['seen_at', 'updated_at', 'deleted_at']) {
         // The same second, were they epochs in milliseconds.
