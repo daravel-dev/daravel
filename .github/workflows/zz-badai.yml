@@ -15,8 +15,8 @@ jobs:
         way: [direct, proxy]
         engine: [io, native]
         include:
-          - {engine: io, ways: "F R3:ZZ_RULE=rise R3c4:ZZ_RULE=rise,ZZ_COST=4 R5c4:ZZ_RULE=rise,ZZ_Z=5,ZZ_COST=4"}
-          - {engine: native, ways: "F R3:ZZ_RULE=rise R3c5:ZZ_RULE=rise,ZZ_COST=5 R3c10:ZZ_RULE=rise,ZZ_COST=10"}
+          - {engine: io, ways: "F A:ZZ_RULE=rise,ZZ_COST=3,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2,ZZ_DECAY=.8 B:ZZ_RULE=rise,ZZ_COST=3,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2 C:ZZ_RULE=rise,ZZ_COST=2,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2,ZZ_DECAY=.8"}
+          - {engine: native, ways: "F A:ZZ_RULE=rise,ZZ_COST=3,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2,ZZ_DECAY=.8 B:ZZ_RULE=rise,ZZ_COST=3,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2 C:ZZ_RULE=rise,ZZ_COST=2,ZZ_FLOOR=25,ZZ_UP=8,ZZ_Z=2,ZZ_DECAY=.8"}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1

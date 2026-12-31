@@ -47,6 +47,9 @@ final class RefusalLine {
   static final int _zzLooks = int.parse(_env('ZZ_Z') ?? '3');
   static final double _zzDecay = double.parse(_env('ZZ_DECAY') ?? '.9');
   static final double _zzUp = double.parse(_env('ZZ_UP') ?? '2');
+  static final double _zzFloor = double.parse(_env('ZZ_FLOOR') ?? '0');
+  static final double _zzGrow = double.parse(_env('ZZ_GROW') ?? '0');
+  static final double _zzStart = double.parse(_env('ZZ_START') ?? '1');
   static final double _zzLeast = double.parse(_env('ZZ_LEAST') ?? '$least');
   int _zzTold = 0;
   int _zzToldUs = 0;
@@ -148,7 +151,7 @@ final class RefusalLine {
     }
     int bound() => _zzRing.fold(0, (sum, one) => sum + one);
     if (passedUs > 4 * _lookUs) {
-      _share = 1; // Nobody was refused for a while.
+      _share = _zzStart; // Nobody was refused for a while.
       _zzRing.clear();
       _zzLow = here;
       _zzBound = 0;
@@ -161,7 +164,8 @@ final class RefusalLine {
         _share = math.min(1, _share * _zzUp);
         _zzLow = here;
         _zzBound = bound();
-      } else if (_line.isEmpty || grown >= -_came / 20) {
+      } else if (_line.isEmpty ||
+          grown >= -_came / 20 && (_zzGrow == 0 || grown <= _came * _zzGrow)) {
         _share = math.max(_zzLeast, _share * _zzDecay);
       }
     } else if (grown > _came / 4) {
@@ -204,7 +208,7 @@ final class RefusalLine {
     _zzToldUs += toldUs - nowUs;
     _allowedUs = math.max(
       -_turnUs.toDouble(),
-      _allowedUs - _zzCost * (toldUs - nowUs) - _zzNew,
+      _allowedUs - math.max(_zzFloor, _zzCost * (toldUs - nowUs)) - _zzNew,
     );
     return toldUs;
   }
