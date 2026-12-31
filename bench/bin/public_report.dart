@@ -100,28 +100,92 @@ void main(List<String> args) {
   }
   _curveTables(curve);
   _ohaTable(oha);
+  _noiseTable(directory);
 }
+
+/// How far two measurements of the same server differ: `public.sh` measures
+/// Daravel on `dart:io` first and last in every run
+/// (`runs/<n>/control/{first,last}.json`).
+void _noiseTable(String directory) {
+  final differences = <(String scenario, int workers), List<double>>{};
+  for (final run in _directories(p.join(directory, 'runs'))) {
+    Map<_Key, Map<String, Object?>> control(String name) {
+      final results = <_Key, Map<String, Object?>>{};
+      final file = File(p.join(run, 'control', '$name.json'));
+      if (file.existsSync()) {
+        _addResults(file, results);
+      }
+      return results;
+    }
+
+    final last = control('last');
+    for (final MapEntry(:key, :value) in control('first').entries) {
+      if (last[key] case final again? when key.$1 == 'daravel') {
+        (differences[(key.$2, key.$3)] ??= []).add(
+          (again['rps']! as int) / (value['rps']! as int) * 100 - 100,
+        );
+      }
+    }
+  }
+  if (differences.isEmpty) {
+    return;
+  }
+  stdout
+    ..writeln(
+      '\n## Noise\n\nThe same build of Daravel on dart:io, measured first and '
+      'last in every run, with every other server between: how much more or '
+      'less the second measurement gave. What two servers differ by less '
+      'than this says nothing.\n',
+    )
+    ..writeln('| Scenario | Median | Lowest to highest |')
+    ..writeln('| :-- | --: | --: |');
+  for (final MapEntry(:key, :value) in differences.entries) {
+    value.sort();
+    final middle = value.length ~/ 2;
+    final median = value.length.isOdd
+        ? value[middle]
+        : (value[middle - 1] + value[middle]) / 2;
+    stdout.writeln(
+      '| ${_scenarios[key.$1] ?? key.$1}, ${_workers(key.$2)} | ${_percent(median)} '
+      '| ${_percent(value.first)} to ${_percent(value.last)} |',
+    );
+  }
+}
+
+String _percent(double value) =>
+    '${value < 0 ? '−' : '+'}${value.abs().toStringAsFixed(1)}%';
 
 const _targets = {
   'dart:io': 'dart:io',
-  'daravel': 'Daravel',
+  'daravel-native': 'Daravel, native engine',
+  'daravel': 'Daravel, dart:io',
   'laravel-octane': 'Laravel Octane',
   'laravel-classic': 'Laravel classic',
   'laravel-go': 'Laravel Go',
   'laravel-rust': 'Laravel Rust',
 };
 
-/// The servers of the throughput tables, in the order of their columns. A
-/// run that did not measure one of them (a results directory from before
-/// Laravel Go and Laravel Rust were added, or `CONTENDERS=` in
-/// `compare.sh`) has no column for it.
-const _servers = [
-  'daravel',
-  'laravel-octane',
-  'laravel-classic',
-  'laravel-go',
-  'laravel-rust',
-];
+/// What a report calls [target]; `daravel-1.27.15` is an earlier version
+/// measured beside the present one (`BEFORE=<tag>` of `compare.sh`).
+String _title(String target) =>
+    _targets[target] ??
+    (target.startsWith('daravel-')
+        ? 'Daravel ${target.substring('daravel-'.length)}'
+        : target);
+
+/// The servers among [found], in the order of their columns: the present
+/// Daravel, an earlier one, the others. A run that did not measure one of
+/// them (a results directory from before Laravel Go and Laravel Rust were
+/// added, or `CONTENDERS=` in `compare.sh`) has no column for it.
+List<String> _columns(Iterable<String> found) {
+  final known = _targets.keys.toList();
+  final last = known.indexOf('daravel');
+  int place(String target) => switch (known.indexOf(target)) {
+    -1 => last * 2 + 1,
+    final at => at * 2,
+  };
+  return found.toSet().toList()..sort((a, b) => place(a) - place(b));
+}
 
 const _scenarios = {
   '1-ping': 'GET /ping',
@@ -132,6 +196,8 @@ const _scenarios = {
   '14-token-throttle-cache': 'token + rate limit + cache',
   '6-login-hash': 'login (bcrypt)',
 };
+
+String _workers(int count) => '$count worker${count == 1 ? '' : 's'}';
 
 typedef _Key = (String target, String scenario, int workers, int connections);
 
@@ -153,6 +219,22 @@ final class _Summary {
       ]..sort()) {
         [] => null,
         final rates => _median(rates),
+      },
+      isClientLimited =
+          2 * samples.where((s) => _isClientLimited(s, key.$3)).length >
+          samples.length;
+
+  /// Whether the load generator was full and the server was not: the number
+  /// is then the generator's, and the server's is at least that.
+  static bool _isClientLimited(Map<String, Object?> sample, int workers) =>
+      switch (sample) {
+        {
+          'client_cores': final num client,
+          'client_limit': final num limit,
+          'server_cores': final num server,
+        } =>
+          client >= 0.9 * limit && server < 0.9 * workers,
+        _ => false,
       };
 
   final _Key key;
@@ -170,6 +252,9 @@ final class _Summary {
   /// Cores the server kept busy in each run that measured it
   /// (`server_cores`), sorted.
   final List<double> cores;
+
+  /// Whether most of the runs measured the load generator, not the server.
+  final bool isClientLimited;
 
   /// The median of [cores], or null when no run measured it.
   double? get medianCores {
@@ -201,7 +286,11 @@ final class _Summary {
     'offered_rps': ?offered,
     if (medianCores case final cores?)
       'server_cores_median': double.parse(cores.toStringAsFixed(2)),
+    if (isClientLimited) 'client_limited': true,
   };
+
+  /// The median throughput as a cell says it.
+  String get rate => '${isClientLimited ? '≥ ' : ''}${_count(medianRps)} req/s';
 }
 
 int _median(List<int> sorted) {
@@ -227,27 +316,39 @@ List<String> _directories(String path) {
 Map<_Key, Map<String, Object?>> _load(String directory) {
   final results = <_Key, Map<String, Object?>>{};
   for (final file in Directory(directory).listSync().whereType<File>()) {
-    if (!file.path.endsWith('.json')) {
-      continue;
-    }
-    final report = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    for (final result
-        in (report['results']! as List<Object?>).cast<Map<String, Object?>>()) {
-      var scenario = result['scenario']! as String;
-      var target = result['target'] as String? ?? 'daravel';
-      if (scenario == '0-dartio-ping') {
-        (target, scenario) = ('dart:io', '1-ping');
-      }
-      final key = (
-        target,
-        scenario,
-        result['isolates']! as int,
-        result['connections'] as int? ?? 64,
-      );
-      results[key] = result;
+    if (file.path.endsWith('.json')) {
+      _addResults(file, results);
     }
   }
   return results;
+}
+
+void _addResults(File file, Map<_Key, Map<String, Object?>> results) {
+  final report = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+  final isNative = switch (report['meta']) {
+    {'engine': 'native'} => true,
+    _ => false,
+  };
+  for (final result
+      in (report['results']! as List<Object?>).cast<Map<String, Object?>>()) {
+    var scenario = result['scenario']! as String;
+    var target = result['target'] as String? ?? 'daravel';
+    final isReference = scenario == '0-dartio-ping';
+    if (isReference) {
+      (target, scenario) = ('dart:io', '1-ping');
+    }
+    final key = (
+      target,
+      scenario,
+      result['isolates']! as int,
+      result['connections'] as int? ?? 64,
+    );
+    // Each engine's file has a dart:io reference: that of the default
+    // engine counts, or the only one.
+    if (!isReference || !isNative || !results.containsKey(key)) {
+      results[key] = result;
+    }
+  }
 }
 
 Map<_Key, _Summary> _summarise(List<Map<_Key, Map<String, Object?>>> runs) {
@@ -272,10 +373,10 @@ void _throughputTables(
   if (throughput.isEmpty) {
     return;
   }
-  final targets = [
-    for (final t in _servers)
-      if (throughput.keys.any((k) => k.$1 == t)) t,
-  ];
+  final targets = _columns([
+    for (final k in throughput.keys)
+      if (k.$1 != 'dart:io') k.$1,
+  ]);
   final daravel = targets.indexOf('daravel');
   final octane = targets.indexOf('laravel-octane');
   final workers = {for (final k in throughput.keys) k.$3}.toList()..sort();
@@ -288,13 +389,14 @@ void _throughputTables(
         ? ' (${_count(s.rps.first)}–${_count(s.rps.last)})'
         : '';
     final errors = s.errors > 0 ? ', ${_count(s.errors)} errors' : '';
-    return '${_count(s.medianRps)} req/s$spread, p99 ${_ms(s.medianP99)}$errors';
+    return '${s.rate}$spread, p99 ${_ms(s.medianP99)}$errors';
   }
 
   stdout.writeln(
     '\n## $title\n\n$description Median of $runs run${runs == 1 ? '' : 's'}, '
     'lowest–highest in brackets; p99 is the median of the runs\' p99. '
     'Errors, where there are any, are of all the runs together. '
+    'The ratio is that of Daravel on dart:io, its default engine. '
     'Laravel classic boots the application for every request, as php-fpm '
     'does, and runs with the larger worker count only.',
   );
@@ -325,15 +427,22 @@ void _throughputTables(
         continue;
       }
       stdout
-        ..writeln('\n### $w worker${w == 1 ? '' : 's'}, $c connections\n')
+        ..writeln('\n### ${_workers(w)}, $c connections\n')
         ..writeln(
-          '| Scenario | ${[for (final t in targets) _targets[t]].join(' | ')} | '
+          '| Scenario | ${targets.map(_title).join(' | ')} | '
           'Daravel ÷ Octane |',
         )
         ..writeln(
           '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} | --: |',
         );
       rows.forEach(stdout.writeln);
+      if (rows.any((row) => row.contains('≥ '))) {
+        stdout.writeln(
+          '\n≥: the load generator used every core it was given and the '
+          "server did not: the number is the generator's, and the server's "
+          'is at least that.',
+        );
+      }
       if (cores.isNotEmpty) {
         stdout
           ..writeln(
@@ -342,9 +451,7 @@ void _throughputTables(
             'more cores than it has workers: work on threads outside them '
             '(password hashing, a database driver\'s threads) counts too.\n',
           )
-          ..writeln(
-            '| Scenario | ${[for (final t in targets) _targets[t]].join(' | ')} |',
-          )
+          ..writeln('| Scenario | ${targets.map(_title).join(' | ')} |')
           ..writeln(
             '| :-- | ${[for (final _ in targets) '--:'].join(' | ')} |',
           );
@@ -364,6 +471,7 @@ void _overloadTables(
 ) {
   final variants = {
     '$scenario-unlimited': 'no limit',
+    '$scenario-default': 'none set: the default in production',
     '$scenario-in-flight': '`HTTP_MAX_IN_FLIGHT`',
     '$scenario-queue-delay': '`HTTP_MAX_IN_FLIGHT` + `HTTP_MAX_QUEUE_DELAY`',
   };
@@ -400,19 +508,19 @@ void _overloadTables(
               'cost of its refusals here. Goodput counts successful '
               'responses only, p99 is of those. $median',
   );
-  final workers = {for (final k in overload.keys) k.$3}.toList()..sort();
-  for (final w in workers) {
+  final tables = {
+    for (final k in overload.keys)
+      if (variants.containsKey(k.$2)) (k.$1, k.$3),
+  }.toList()..sort((a, b) => a.$2 != b.$2 ? a.$2 - b.$2 : b.$1.compareTo(a.$1));
+  for (final (target, w) in tables) {
     final rows = [
       for (final MapEntry(key: id, value: label) in variants.entries)
         for (final s in overload.values)
-          if (s.key.$2 == id && s.key.$3 == w) (label, s),
+          if (s.key.$1 == target && s.key.$2 == id && s.key.$3 == w) (label, s),
     ];
-    if (rows.isEmpty) {
-      continue;
-    }
     stdout
       ..writeln(
-        '\n### $w worker${w == 1 ? '' : 's'}, '
+        '\n### ${_title(target)}, ${_workers(w)}, '
         '${rows.first.$2.key.$4} connections'
         '${rows.first.$2.offered == null ? '' : ', ${_count(rows.first.$2.offered!)} req/s offered'}'
         '\n',
@@ -450,16 +558,11 @@ void _curveTables(Map<_Key, _Summary> curve) {
       if (keys.isEmpty) {
         continue;
       }
-      final targets = [
-        for (final t in _targets.keys)
-          if (keys.any((k) => k.$1 == t)) t,
-      ];
+      final targets = _columns([for (final k in keys) k.$1]);
       final connections = {for (final k in keys) k.$4}.toList()..sort();
       stdout
-        ..writeln('\n### $label, $w worker${w == 1 ? '' : 's'}\n')
-        ..writeln(
-          '| Connections | ${[for (final t in targets) _targets[t]].join(' | ')} |',
-        )
+        ..writeln('\n### $label, ${_workers(w)}\n')
+        ..writeln('| Connections | ${targets.map(_title).join(' | ')} |')
         ..writeln('| --: | ${[for (final _ in targets) '--:'].join(' | ')} |');
       for (final c in connections) {
         final cells = [
@@ -467,7 +570,7 @@ void _curveTables(Map<_Key, _Summary> curve) {
             switch (curve[(t, id, w, c)]) {
               null => '–',
               final s =>
-                '${_count(s.medianRps)} req/s, p99 ${_ms(s.medianP99)}'
+                '${s.rate}, p99 ${_ms(s.medianP99)}'
                     '${s.errors > 0 ? ', ${_count(s.errors)} errors' : ''}',
             },
         ];
@@ -561,7 +664,7 @@ void _ohaTable(List<Map<String, Object?>> rows) {
     final harnessP99 = r['harness_p99_us_median'] as int?;
     stdout.writeln(
       '| ${_scenarios[r['scenario']] ?? r['scenario']} '
-      '| ${_targets[r['target']] ?? r['target']}, ${r['workers']} workers, '
+      '| ${_title(r['target']! as String)}, ${_workers(r['workers']! as int)}, '
       '${r['connections']} connections '
       '| ${harness == null ? '–' : '${_count(harness)} req/s'} '
       '| ${_count(r['oha_rps']! as int)} req/s '

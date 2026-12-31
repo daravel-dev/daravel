@@ -300,14 +300,21 @@ void main() {
     }
 
     // What the timed tests above would miss, they would miss without a word.
-    test('the timed measure finds a rule quadratic in its value', () async {
-      final (:ratio, large: _, :spans) = await _timeGrowth(
-        RuleCase(_Quadratic(), long: (length) => 'a' * length),
-        environment,
-        patience: const Duration(seconds: 2),
-      );
-      expect(ratio, greaterThan(_length.limit), reason: spans);
-    });
+    for (final (length, again) in [
+      (_length, (String value) => value.contains('b')),
+      (_patternLength, (String value) => !_letters.hasMatch(value)),
+    ]) {
+      test('the timed measure finds a rule quadratic in its value, up to '
+          '${length.characters} characters', () async {
+        final (:ratio, large: _, :spans) = await _timeGrowth(
+          RuleCase(_Quadratic(again), long: (length) => 'a' * length),
+          environment,
+          length: length,
+          patience: const Duration(seconds: 2),
+        );
+        expect(ratio, greaterThan(length.limit), reason: spans);
+      });
+    }
   });
 }
 
@@ -328,20 +335,36 @@ const double _seen = _factor * 0.75;
 
 /// How the time of a rule is measured: from an eighth of [characters] to
 /// all of them, and the most it may grow over that step (linear 8,
-/// quadratic 64).
-typedef _Length = ({int characters, double limit});
+/// quadratic 64), beside work that is [linear] if that is given.
+typedef _Length = ({
+  int characters,
+  double limit,
+  Work Function(int length)? linear,
+});
 
 /// Both values are larger than a processor's cache, so that reading one
 /// character costs the same in each. A rule that reads its value again only
 /// once for every 256 000 characters is over the limit.
-const _Length _length = (characters: 4000000, limit: 16);
+const _Length _length = (characters: 4000000, limit: 16, linear: null);
 
 /// For the rules that match the value with a repeated class: the engine
 /// keeps a stack that grows with the text, and past a million characters
 /// that alone takes longer for each of them. The smaller value probably fits
-/// into the cache of some processors: linear work was once seen to grow 12.1
-/// times, and 8.5 to 9.6 times elsewhere.
-const _Length _patternLength = (characters: 1024000, limit: 16);
+/// into the cache of some processors: linear work was seen to grow 12.1 times
+/// on one, 19 times on another, and 8.5 to 9.6 times elsewhere. So they are
+/// measured beside a match that the engine does in one pass.
+const _Length _patternLength = (
+  characters: 1024000,
+  limit: 16,
+  linear: _onePass,
+);
+
+Work _onePass(int length) {
+  final text = 'a' * length;
+  return () => _letters.hasMatch(text);
+}
+
+final RegExp _letters = RegExp(r'^[a-z]*$');
 
 const Set<String> _patternRules = {
   'alpha',
@@ -527,6 +550,7 @@ Future<Growth> _timeGrowth(
   factor: 8,
   limit: length.limit,
   patience: patience,
+  linear: length.linear,
   (length) {
     final data = _longInput(entry, length);
     return () async {
@@ -539,10 +563,12 @@ Future<Growth> _timeGrowth(
   },
 );
 
-/// A rule that reads its value with a pattern and then again, whole, once
+/// A rule that reads its value with a pattern and then [again], whole, once
 /// for every 64 000 characters of it: quadratic work that costs little.
 final class _Quadratic extends Rule {
-  static final RegExp _letters = RegExp(r'^[a-z]*$');
+  _Quadratic(this.again);
+
+  final bool Function(String value) again;
 
   @override
   String get name => 'quadratic';
@@ -554,7 +580,7 @@ final class _Quadratic extends Rule {
       return name;
     }
     for (var i = 0; i < value.length; i += 64000) {
-      if (value.contains('b')) {
+      if (again(value)) {
         return name;
       }
     }

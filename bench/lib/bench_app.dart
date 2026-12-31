@@ -5,7 +5,10 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_redis/daravel_redis.dart';
+
+import 'bench_token.dart';
 
 /// `users` row of the benchmark database.
 final class User extends Model with AuthenticatableModel {
@@ -118,6 +121,8 @@ ApplicationBuilder _benchBuilder() =>
     Application.configure(basePath: Directory.current.path)
         .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
         .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
+        // Serves only with DARAVEL_ENGINE=native (`bench.dart --engine`).
+        .withNativeEngine()
         .withMigrations(const [
           CreateBenchTables(),
           CreatePersonalAccessTokensTable(),
@@ -301,10 +306,3 @@ const int wideRowCount = 1000;
 /// The cache store of scenario 14 (`BENCH_CACHE_STORE`, `process`).
 final String benchCacheStore =
     Platform.environment['BENCH_CACHE_STORE'] ?? 'process';
-
-/// The bearer token of scenario 14: user 1's, in Sanctum's `id|secret`
-/// format, stored as `sha256(secret)` as Sanctum stores it.
-const String benchTokenSecret = 'bench-session-token-0123456789abcdefghijk';
-
-/// `Authorization` of scenario 14.
-const String benchToken = '1|$benchTokenSecret';

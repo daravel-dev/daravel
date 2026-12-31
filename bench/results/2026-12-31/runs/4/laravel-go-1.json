@@ -1,0 +1,118 @@
+{
+  "meta": {
+    "date": "2026-12-30T18:30:16.624825Z",
+    "os": "linux Linux 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+    "cpus": 16,
+    "duration_s": 6,
+    "connections": [
+      64
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-go",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 64170,
+      "errors": 0,
+      "rps": 10661,
+      "p50_us": 5355,
+      "p95_us": 8548,
+      "p99_us": 10397,
+      "server_cores": 1.0,
+      "client_cores": 1.41,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 27383,
+      "errors": 0,
+      "rps": 4553,
+      "p50_us": 13329,
+      "p95_us": 17223,
+      "p99_us": 19460,
+      "server_cores": 1.0,
+      "client_cores": 0.5,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 15006,
+      "errors": 0,
+      "rps": 2488,
+      "p50_us": 11940,
+      "p95_us": 22976,
+      "p99_us": 719400,
+      "server_cores": 0.95,
+      "client_cores": 0.27,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 4669,
+      "errors": 0,
+      "rps": 768,
+      "p50_us": 33890,
+      "p95_us": 49360,
+      "p99_us": 2339794,
+      "server_cores": 1.0,
+      "client_cores": 0.15,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 50407,
+      "errors": 0,
+      "rps": 8386,
+      "p50_us": 6919,
+      "p95_us": 10744,
+      "p99_us": 11615,
+      "server_cores": 1.0,
+      "client_cores": 1.09,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "14-token-throttle-cache",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 17591,
+      "errors": 0,
+      "rps": 2920,
+      "p50_us": 12843,
+      "p95_us": 19266,
+      "p99_us": 480208,
+      "server_cores": 1.0,
+      "client_cores": 0.3,
+      "client_limit": 12
+    },
+    {
+      "target": "laravel-go",
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 136,
+      "errors": 0,
+      "rps": 18,
+      "p50_us": 3142529,
+      "p95_us": 4398947,
+      "p99_us": 4609469,
+      "server_cores": 1.0,
+      "client_cores": 0.01,
+      "client_limit": 12
+    }
+  ]
+}

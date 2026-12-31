@@ -20,3 +20,7 @@ dart run bin/dartisan.dart serve
 dart test
 docker build -t chirper .            # what the benchmark runs
 ```
+
+`DARAVEL_ENGINE=native` serves with the native engine (`daravel_native`), which
+`bootstrap/app.dart` registers; without it `dart:io` does. The benchmark
+measures both, from one image.

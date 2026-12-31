@@ -74,7 +74,6 @@ jobs:
           version=$(sed -n "s/^const String daravelVersion = '\(.*\)';/\1/p" packages/daravel/lib/src/foundation/version.dart)
           test "v$version" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} != v$version"; exit 1; }
       - run: dart analyze --fatal-infos
-      - run: (cd packages/daravel && dart test)
       - name: Versions already on pub.dev
         id: published
         run: |
@@ -95,6 +94,33 @@ jobs:
             echo "$package=$state" >> "$GITHUB_OUTPUT"
           done
 
+  # The framework's tests, in four jobs at once, the files dealt as in
+  # ci.yml. In one job they took 33 of the 40 minutes between the tag of a
+  # security release and its packages.
+  test:
+    name: test / shard ${{ matrix.shard }} of 4
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+      - name: Test
+        working-directory: packages/daravel
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          files=$(find test -name '*_test.dart' | LC_ALL=C sort | awk -v s="$SHARD" '(NR - 1) % 4 == s - 1')
+          test -n "$files"
+          # shellcheck disable=SC2086 # one argument per file
+          dart test $files
+
   # One job, one package after the other in dependency order, from this
   # checkout: no artifact passes between jobs. setup-dart's reusable
   # workflow (one call per package) shares one artifact name across a
@@ -104,7 +130,7 @@ jobs:
   # This job holds the OIDC token and runs no package code: only
   # `dart pub get` and `dart pub publish`, each publish with a token of its
   # own (tool/ci/pub_publish.sh). Tests, analysis and the dry-runs run in
-  # `verify`, which has no `id-token`.
+  # `test` and `verify`, which have no `id-token`.
   #
   # A package not on pub.dev yet is skipped (verify's notice): its first
   # publish is manual. After it, enable automated publishing for it on
@@ -116,7 +142,7 @@ jobs:
   # two come first among them, so only that one can hold it back.
   # A new package's step goes after them. Recovery: CONTRIBUTING.md.
   publish:
-    needs: verify
+    needs: [verify, test]
     runs-on: ubuntu-latest
     permissions:
       id-token: write

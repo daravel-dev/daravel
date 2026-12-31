@@ -33,8 +33,13 @@ void main(List<String> args) {
   }
   // A run that did not measure a server (`CONTENDERS=`, or files from
   // before Laravel Go and Laravel Rust were added) has no column for it.
-  const names = {
-    'daravel': 'Daravel',
+  final names = {
+    'daravel-native': 'Daravel, native engine',
+    'daravel': 'Daravel, dart:io',
+    // An earlier version (`BEFORE=<tag>` of `compare.sh`).
+    for (final (target, _, _, _) in results.keys)
+      if (target.startsWith('daravel-') && target != 'daravel-native')
+        target: 'Daravel ${target.substring('daravel-'.length)}',
     'laravel-octane': 'Laravel Octane',
     'laravel-classic': 'Laravel classic',
     'laravel-go': 'Laravel Go',
@@ -44,6 +49,7 @@ void main(List<String> args) {
     for (final t in names.keys)
       if (results.keys.any((key) => key.$1 == t)) t,
   ];
+  // dart:io is Daravel's default engine, so the ratio is of that column.
   final daravelAt = targets.indexOf('daravel');
   final octaneAt = targets.indexOf('laravel-octane');
   final scenarios = {

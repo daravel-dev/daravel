@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel_bench/chirper_summary.dart';
 import 'package:test/test.dart';
 
+import '../bin/chirper_summary.dart' as tool;
+
 final DateTime start = DateTime.utc(2026, 12, 14, 10);
 
 /// One k6 `--out json` point, [seconds] after [start].
@@ -166,4 +168,148 @@ void main() {
     expect(median([4, 1, 2, 3]), 2.5);
     expect(median([]), isNull);
   });
+
+  test('the version of a package comes from the lock file', () {
+    const lock = '''
+packages:
+  daravel:
+    dependency: "direct main"
+    description:
+      name: daravel
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.36.2"
+  daravel_mysql:
+    dependency: "direct main"
+    source: hosted
+    version: "1.35.0"
+''';
+    expect(lockedVersion(lock, 'daravel'), '1.36.2');
+    expect(lockedVersion(lock, 'daravel_mysql'), '1.35.0');
+    expect(() => lockedVersion(lock, 'daravel_native'), throwsStateError);
+    // The one of the application the benchmark builds.
+    final app = File('chirper/pubspec.lock').readAsStringSync();
+    expect(lockedVersion(app, 'daravel'), matches(r'^\d+\.\d+\.\d+'));
+  });
+
+  test('a smoke run has to answer every request', () {
+    Map<String, Object?> run(
+      String app, {
+      bool window = true,
+      int failures = 0,
+      int checks = 0,
+    }) => {
+      'app': app,
+      'window': window ? {'successful': 500} : null,
+      'totals': {'http_failures': failures, 'failed_checks': checks},
+    };
+    expect(smokeProblems([run('daravel'), run('laravel-go')]), isEmpty);
+    expect(
+      smokeProblems([
+        run('daravel', window: false),
+        run('daravel-native', failures: 2),
+        run('laravel-php', checks: 1),
+      ]),
+      [
+        'daravel: no full window with an answer',
+        'daravel-native: 2 failed requests, 0 failed checks',
+        'laravel-php: 0 failed requests, 1 failed checks',
+      ],
+    );
+  });
+
+  group('the tool', () {
+    /// A run directory as run.sh leaves it: 25 s, and in the window
+    /// [10, 20) the app at 90 % and k6 at 100 % of a core.
+    void writeRun(String path, List<String> lines) {
+      final run = Directory('${dir.path}/$path')..createSync(recursive: true);
+      void write(String name, String text) =>
+          File('${run.path}/$name').writeAsStringSync(text);
+      write('start-utc.txt', '${start.toIso8601String()}\n');
+      write(
+        'end-utc.txt',
+        '${start.add(const Duration(seconds: 25)).toIso8601String()}\n',
+      );
+      File('${run.path}/samples.json.gz')
+          .writeAsBytesSync(gzip.encode(utf8.encode('${lines.join('\n')}\n')));
+      final ms = start.millisecondsSinceEpoch;
+      for (final (name, percent) in [('app', 90), ('k6', 100), ('proxy', 40)]) {
+        var used = 0;
+        final csv = StringBuffer(
+          'ms,usage_usec,memory_current,anon,inactive_file\n',
+        );
+        for (var s = 0; s <= 25; s++) {
+          csv.writeln('${ms + s * 1000},$used,1048576,1048576,0');
+          used += (s >= 10 && s < 20 ? percent : 5) * 10000;
+        }
+        write('stats-$name.csv', '$csv');
+      }
+    }
+
+    Future<String> summarize(List<String> args) async {
+      final out = _Output(); // ignore: close_sinks
+      final lock = File('${dir.path}/pubspec.lock')
+        ..writeAsStringSync('  daravel:\n    version: "9.8.7"\n');
+      await IOOverrides.runZoned(
+        () => tool.main([dir.path, '--lock=${lock.path}', ...args]),
+        stdout: () => out,
+        stderr: () => out,
+      );
+      return '${out.text}';
+    }
+
+    tearDown(() => exitCode = 0);
+
+    final load = [
+      for (var i = 0; i < 20; i++) ...request(10 + i / 2, 10),
+      ...request(1, 5),
+    ];
+
+    test('names both engines with the locked version', () async {
+      writeRun('runs/1/ramp/daravel', load);
+      writeRun('runs/1/ramp/daravel-native', load);
+      writeRun('runs/2/ramp/daravel', load);
+      final json = File('${dir.path}/summary.json');
+      final text = await summarize(['--json=${json.path}']);
+      expect(text, contains('| Daravel 9.8.7 | 2 [2–2] |'));
+      expect(text, contains('| Daravel 9.8.7, native engine | 2 |'));
+      expect(text, isNot(contains('1.28.2')));
+      final summary =
+          jsonDecode(json.readAsStringSync()) as Map<String, Object?>;
+      expect(summary['daravel'], '9.8.7');
+      expect(exitCode, 0);
+    });
+
+    test('says what each container used in the window that counts', () async {
+      writeRun('runs/1/ramp/daravel', load);
+      final text = await summarize([]);
+      expect(text, contains('### CPU in the window that counts'));
+      // MySQL has no samples here, as the proxy in the runs of 2026-12-13.
+      expect(text, contains('| ramp | Daravel 9.8.7 | 90 | n/a | 40 | 100 |'));
+    });
+
+    test('a smoke run that failed requests ends with 1', () async {
+      writeRun('smoke/daravel', load);
+      await summarize(['--smoke']);
+      expect(exitCode, 0);
+      writeRun('smoke/laravel-go', [...load, ...request(11, 5000, ok: false)]);
+      final text = await summarize(['--smoke']);
+      expect(text, contains('laravel-go: 1 failed requests, 0 failed checks'));
+      expect(exitCode, 1);
+    });
+  });
+}
+
+/// A stdout that keeps what is written to it.
+final class _Output implements Stdout {
+  final StringBuffer text = StringBuffer();
+
+  @override
+  void write(Object? object) => text.write(object);
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
