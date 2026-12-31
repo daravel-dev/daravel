@@ -284,7 +284,7 @@ final class _MatchedKeys {
   _MatchedKeys(List<Model> parents, String column) {
     final found = <Object?>{};
     for (final parent in parents) {
-      final key = parent.attributes[column];
+      final key = Model.held(parent, column);
       if (key == null || !found.add(key)) {
         continue;
       }
@@ -398,14 +398,13 @@ class HasMany<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: foreignKey,
-        key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       );
       final models = scoped.modelsOf(await sent.getRows());
       for (final model
           in models is ModelCollection<R> ? models : await models) {
         grouped
-            .putIfAbsent(keys.of(model.attributes[foreignKey]), () => <R>[])
+            .putIfAbsent(keys.of(Model.held(model, foreignKey)), () => <R>[])
             .add(model);
       }
     }
@@ -413,7 +412,7 @@ class HasMany<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, localKey))] ?? <R>[],
         ),
       );
     }
@@ -681,19 +680,19 @@ final class BelongsTo<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: ownerKey,
-        key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       );
       final models = scoped.modelsOf(await sent.getRows());
       for (final model
           in models is ModelCollection<R> ? models : await models) {
-        byKey[keys.of(model.attributes[ownerKey])] = model;
+        byKey[keys.of(Model.held(model, ownerKey))] = model;
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        byKey[keys.of(parent.attributes[foreignKey])] ?? _default?.call(parent),
+        byKey[keys.of(Model.held(parent, foreignKey))] ??
+            _default?.call(parent),
       );
     }
   }
@@ -839,7 +838,6 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: 'pivot_$foreignPivotKey',
-        key: '${related.table}.${related.primaryKey}',
         // As Laravel's shouldSelect: the pivot columns whatever was selected.
         keep: (b) {
           Relation.qualifySelect(b, related.table);
@@ -858,7 +856,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[parentKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, parentKey))] ?? <R>[],
         ),
       );
     }
@@ -1316,7 +1314,6 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       refuseFuture(constraint?.call(query as ModelQuery<Model>) as Object?);
       final (scoped, sent) = query.readPerParent(
         partition: throughKeyAlias,
-        key: '${related.table}.${related.primaryKey}',
         keep: (b) {
           Relation.qualifySelect(b, related.table);
           Relation._keepAliases(b, related.table, [
@@ -1329,7 +1326,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
           in models is ModelCollection<R> ? models : await models) {
         grouped
             .putIfAbsent(
-              keys.of(model.attributes[throughKeyAlias]),
+              keys.of(Model.held(model, throughKeyAlias)),
               () => <R>[],
             )
             .add(model);
@@ -1339,7 +1336,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       parent.setRelation(
         name,
         ModelCollection<R>(
-          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+          grouped[keys.of(Model.held(parent, localKey))] ?? <R>[],
         ),
       );
     }
@@ -1632,7 +1629,6 @@ final class MorphTo extends Relation<Model> {
         refuseFuture(constraint?.call(query) as Object?);
         final (scoped, sent) = query.readPerParent(
           partition: key,
-          key: '${query.tableName}.${definition.primaryKey}',
           keep: (b) => Relation.keepColumns(b, query.tableName, [key]),
         );
         final models = scoped.modelsOf(await sent.getRows());

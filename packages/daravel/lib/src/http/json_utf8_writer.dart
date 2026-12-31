@@ -128,14 +128,17 @@ final class JsonModelTally {
 /// eight bytes at a time.
 final class JsonKey {
   /// The key [name].
-  factory JsonKey(String name) {
-    final writer = JsonUtf8Writer._(64)
+  factory JsonKey(String name) => JsonKey._from(
+    JsonUtf8Writer._(64)
       .._writeByte(0x2C)
       .._writeString(name)
-      .._writeByte(0x3A);
-    final length = writer._length;
+      .._writeByte(0x3A),
+  );
+
+  factory JsonKey._from(JsonUtf8Writer writer, {int start = 0, int less = 0}) {
+    final length = writer._length - start - less;
     final words = Uint64List((length + 7) >> 3);
-    Uint8List.sublistView(words).setRange(0, length, writer._buffer);
+    Uint8List.sublistView(words).setRange(0, length, writer._buffer, start);
     return JsonKey._(words, length);
   }
 
@@ -146,6 +149,100 @@ final class JsonKey {
 
   /// The bytes: `,"name":`.
   Uint8List get bytes => Uint8List.sublistView(_words, 0).sublist(0, _length);
+}
+
+/// A string that differs from others only in a number within it, as the URLs
+/// of the pages do: what stands around that is worked out once.
+final class JsonNumbered {
+  /// The strings of [before], a number and [after].
+  JsonNumbered(String before, String after)
+    // Without the quote on the side of the number.
+    : _before = JsonKey._from(
+        JsonUtf8Writer._(64).._writeString(before),
+        less: 1,
+      ),
+      _after = JsonKey._from(
+        JsonUtf8Writer._(64).._writeString(after),
+        start: 1,
+      );
+
+  final JsonKey _before;
+  final JsonKey _after;
+
+  /// The one with [number], for a value of [JsonMembers].
+  JsonNumber operator [](int number) => JsonNumber._(this, number);
+}
+
+/// A string of [JsonNumbered].
+final class JsonNumber {
+  JsonNumber._(this._around, this._number);
+
+  final JsonNumbered _around;
+  final int _number;
+}
+
+/// The columns of a result as [JsonUtf8Writer.writeRow] writes them: what the
+/// cast of an attribute makes of the kind its cells have is worked out once,
+/// not for each row.
+final class JsonRow {
+  /// The [columns] in their order. One that is not `shown` is left out.
+  JsonRow(
+    List<({JsonKey key, JsonCellForm form, int cellKind, bool shown})> columns,
+  ) : _keys = List.generate(
+        columns.length,
+        (i) => columns[i].key,
+        growable: false,
+      ),
+      _kinds = Uint8List.fromList([for (final c in columns) c.cellKind]),
+      _ways = Uint8List.fromList([
+        for (final (key: _, :form, :cellKind, :shown) in columns)
+          _way(form, cellKind) + (shown ? 0 : _hidden),
+      ]);
+
+  final List<JsonKey> _keys;
+  final Uint8List _kinds;
+  final Uint8List _ways;
+
+  /// Not from its bytes: a value has to be made. Then those that are written
+  /// from them.
+  static const int _value = 0,
+      _text = 1,
+      _number = 2,
+      _quoted = 3,
+      _dateTime = 4,
+      _date = 5;
+
+  /// Added for a column that does not show.
+  static const int _hidden = 8;
+
+  static int _way(JsonCellForm form, int cell) => switch (form) {
+    .plain || .string when cell == CellKind.text => _text,
+    // PostgreSQL's dates are no strings, but are written as their text where
+    // no cast reads them.
+    .plain || .string when cell >= CellKind.mysqlDate => _quoted,
+    .plain when cell >= CellKind.pgDate => _quoted,
+    .plain || .integer
+        when cell == CellKind.digits ||
+            cell >= CellKind.flag && cell <= CellKind.uint64Le =>
+      _number,
+    .dateTime when cell == CellKind.text || cell >= CellKind.pgDate =>
+      _dateTime,
+    .date when cell == CellKind.text || cell >= CellKind.pgDate => _date,
+    _ => _value,
+  };
+}
+
+/// The members of an object whose names Daravel knows beforehand, for an
+/// answer: written as a map of them is, without the map.
+final class JsonMembers {
+  /// The [values] of [keys], in that order; both are as long.
+  const JsonMembers(this.keys, this.values);
+
+  /// The names.
+  final List<JsonKey> keys;
+
+  /// What each of them is.
+  final List<Object?> values;
 }
 
 /// What a writer's caller keeps while one value is written, cleared when
@@ -178,6 +275,20 @@ final class JsonUtf8Writer {
   /// [_buffer], for eight bytes at a time.
   late ByteData _words = ByteData.sublistView(_buffer);
   int _length = 0;
+
+  /// The date of a driver written last, as [ResultBuffer.momentAt] has it,
+  /// and its 24 bytes from the year on. The next one is often the same:
+  /// `updated_at` of a row that nobody changed after its `created_at`.
+  int _moment = -1;
+  int _yearMonth = 0;
+  int _dayTime = 0;
+  int _seconds = 0;
+
+  /// The same for a date that is text (see [_writeMoment]): the words it was
+  /// read in, of one that was found to be a date.
+  int _textYearMonth = 0x2D31302D30303032; // 2000-01-
+  int _textDayTime = 0x30303A3030203130; // 01 00:00
+  int _textTime = 0x30303A30303A3030; // 00:00:00
 
   static Object? _refuse(Object? value) =>
       throw JsonUnsupportedObjectError(value);
@@ -420,43 +531,165 @@ final class JsonUtf8Writer {
     return units < 0x80 && _finishDate(length, dateOnly);
   }
 
-  /// [writeSqlDate] for a date of [buffer], as text or as PostgreSQL and
-  /// MySQL send it.
-  bool writeDateCell(
+  /// [writeSqlDate] for the date [start] to [end] of [buffer], a cell of the
+  /// [CellKind] [kind]: text, or as PostgreSQL and MySQL send it.
+  bool _writeDateCell(
     ResultBuffer buffer,
-    int row,
-    int column, {
+    int kind,
+    int start,
+    int end, {
     required bool dateOnly,
   }) {
     _ensure(_dateRoom);
-    final out = _buffer;
-    final at = _length + 1;
-    final kind = buffer.kindOf(column);
     if (kind == CellKind.text) {
-      final start = buffer.startOf(row, column);
-      final length = buffer.endOf(row, column) - start;
+      final length = end - start;
+      if (length == 19) {
+        return _writeMoment(buffer, start, dateOnly);
+      }
       if (length < 10 || length > 26) {
         return false;
       }
       final bytes = buffer.bytes;
+      final out = _buffer;
+      final at = _length + 1;
       for (var i = 0; i < length; i++) {
         out[at + i] = bytes[start + i];
       }
       return _finishDate(length, dateOnly);
     }
-    var end = buffer.putAscii(row, column, out, at);
-    if (end < 0) {
+    var moment = buffer.momentAt(kind, start, end);
+    if (moment < 0) {
       return false;
     }
-    if (kind == CellKind.pgTimestampTz) {
-      end -= 3; // +00
+    if (dateOnly) {
+      moment &= -1 << 37;
     }
-    if (kind == CellKind.pgTimestamp || kind == CellKind.pgTimestampTz) {
-      // Worked out from a number: no day but one of the calendar.
-      _closeDate(end - at, dateOnly);
-      return true;
+    if (moment != _moment) {
+      _keepMoment(moment);
     }
-    return _finishDate(end - at, dateOnly);
+    final micros = moment & 0xFFFFF;
+    final at = _length;
+    _words
+      ..setUint8(at, 0x22) // "
+      ..setUint64(at + 1, _yearMonth, Endian.little)
+      ..setUint64(at + 9, _dayTime, Endian.little)
+      ..setUint64(at + 17, _seconds, Endian.little)
+      ..setUint32(
+        at + 25,
+        0x225A0000 | _digits(micros - 100 * (micros ~/ 100)),
+        Endian.little,
+      ); // ffZ"
+    _length = at + 29;
+    return true;
+  }
+
+  /// Works out the words of [moment].
+  void _keepMoment(int moment) {
+    final year = moment >> 46;
+    final century = year ~/ 100;
+    final hundredths = (moment & 0xFFFFF) ~/ 100;
+    final first = hundredths ~/ 100;
+    _yearMonth =
+        0x2D00002D00000000 |
+        _digits(century) |
+        _digits(year - 100 * century) << 16 |
+        _digits((moment >> 42) & 0xF) << 40; // YYYY-MM-
+    _dayTime =
+        0x00003A0000540000 |
+        _digits((moment >> 37) & 0x1F) |
+        _digits((moment >> 32) & 0x1F) << 24 |
+        _digits((moment >> 26) & 0x3F) << 48; // DDTHH:MM
+    _seconds =
+        0x2E00003A |
+        _digits((moment >> 20) & 0x3F) << 8 |
+        _digits(first) << 32 |
+        _digits(hundredths - 100 * first) << 48; // :SS.ffff
+    _moment = moment;
+  }
+
+  /// The two digits of [value], below 100, the first in the lower byte.
+  @pragma('vm:prefer-inline')
+  static int _digits(int value) {
+    final tens = value * 103 >> 10;
+    return 0x3030 + tens + ((value - 10 * tens) << 8);
+  }
+
+  /// [_writeDateCell] for the 19 bytes `Y-m-d H:i:s` (or with `T`) that stand
+  /// at [start], as nearly every date of SQLite does: read, looked at and
+  /// written eight at a time. There is room for it.
+  bool _writeMoment(ResultBuffer buffer, int start, bool dateOnly) {
+    final yearMonth = buffer.wordAt(start); // YYYY-MM-
+    final dayTime = buffer.wordAt(start + 8); // DD HH:MM
+    final time = buffer.wordAt(start + 11); // HH:MM:SS
+    if ((yearMonth != _textYearMonth ||
+            dayTime != _textDayTime ||
+            time != _textTime) &&
+        !_isMoment(yearMonth, dayTime, time)) {
+      return false;
+    }
+    final out = _words;
+    final at = _length;
+    out
+      ..setUint8(at, 0x22) // "
+      ..setUint64(at + 1, yearMonth, Endian.little)
+      ..setUint64(
+        at + 9,
+        dateOnly
+            ? 0x30303A3030540000 | dayTime & 0xFFFF
+            : dayTime & -0xFF0001 | 0x540000,
+        Endian.little,
+      ) // DDTHH:MM
+      ..setUint64(
+        at + 17,
+        0x303030302E000000 | (dateOnly ? 0x30303A : time >>> 40),
+        Endian.little,
+      ) // :SS.0000
+      ..setUint32(at + 25, 0x225A3030, Endian.little); // 00Z"
+    _length = at + 29;
+    return true;
+  }
+
+  /// Whether the three words of [_writeMoment] are a date, which is kept then.
+  bool _isMoment(int yearMonth, int dayTime, int time) {
+    // XOR with the pattern leaves the number of a digit, and 0 for what
+    // stands between them; adding what is missing to 0x80 for the least that
+    // is too much (10 for most, 6 for the tens of minutes and seconds, 3 for
+    // those of hours, 1 between) sets the top bit of a byte that is wrong.
+    final a = yearMonth ^ 0x2D30302D30303030;
+    final b = (dayTime & 0xFFFF) ^ 0x3030;
+    final c = time ^ 0x30303A30303A3030;
+    if (((a + 0x7F76767F76767676) |
+                a |
+                (b + 0x7676) |
+                b |
+                (c + 0x767A7F767A7F767D) |
+                c) &
+            -0x7F7F7F7F7F7F7F80 !=
+        0) {
+      return false;
+    }
+    final separator = (dayTime >> 16) & 0xFF;
+    final month = ((a >> 40) & 0xF) * 10 + ((a >> 48) & 0xF);
+    final day = (b & 0xF) * 10 + (b >> 8);
+    if (separator != 0x20 && separator != 0x54 ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        (c & 0xF) * 10 + ((c >> 8) & 0xF) > 23 ||
+        day > 28 &&
+            day >
+                daysInMonth(
+                  ((a & 0xF) * 10 + ((a >> 8) & 0xF)) * 100 +
+                      ((a >> 16) & 0xF) * 10 +
+                      ((a >> 24) & 0xF),
+                  month,
+                )) {
+      return false;
+    }
+    _textYearMonth = yearMonth;
+    _textDayTime = dayTime;
+    _textTime = time;
+    return true;
   }
 
   /// A date with its quotes, and what [ResultBuffer.putAscii] asks for.
@@ -515,7 +748,7 @@ final class JsonUtf8Writer {
         day < 1 ||
         day > 28 &&
             day >
-                _daysIn(
+                daysInMonth(
                   _readTwo(out, at) * 100 + _readTwo(out, at + 2),
                   month,
                 ) ||
@@ -564,9 +797,72 @@ final class JsonUtf8Writer {
   static int _readTwo(Uint8List bytes, int at) =>
       bytes[at] * 10 + bytes[at + 1] - 0x210;
 
+  /// Writes the columns of [row] from [from] on, each with its key, by their
+  /// [plan]; the column it stopped at, of which nothing is written: its value
+  /// has to be made.
+  int writeRow(JsonRow plan, ResultBuffer buffer, int row, int from) {
+    final ways = plan._ways;
+    for (var i = from; i < ways.length; i++) {
+      final way = ways[i];
+      if (way < JsonRow._hidden && !_writeCell(plan, way, buffer, row, i)) {
+        return i;
+      }
+    }
+    return ways.length;
+  }
+
+  /// [writeRow] for one [column], whether it shows or not; false for one it
+  /// would stop at.
+  bool writeCell(JsonRow plan, ResultBuffer buffer, int row, int column) =>
+      _writeCell(
+        plan,
+        plan._ways[column] & (JsonRow._hidden - 1),
+        buffer,
+        row,
+        column,
+      );
+
+  @pragma('vm:prefer-inline')
+  bool _writeCell(
+    JsonRow plan,
+    int way,
+    ResultBuffer buffer,
+    int row,
+    int column,
+  ) {
+    if (way == JsonRow._value) {
+      return false;
+    }
+    final before = _length;
+    writeKey(plan._keys[column]);
+    final cells = buffer.cells;
+    final at = 2 * (row * plan._ways.length + column);
+    final start = cells[at];
+    if (start < 0) {
+      writeNull();
+      return true;
+    }
+    final written = switch (way) {
+      JsonRow._text => _writeTextCell(buffer, start, cells[at + 1]),
+      JsonRow._number => _writeAsciiCell(buffer, row, column, quoted: false),
+      JsonRow._quoted => _writeAsciiCell(buffer, row, column, quoted: true),
+      _ => _writeDateCell(
+        buffer,
+        plan._kinds[column],
+        start,
+        cells[at + 1],
+        dateOnly: way == JsonRow._date,
+      ),
+    };
+    if (!written) {
+      _length = before;
+    }
+    return written;
+  }
+
   /// Writes a number of [buffer], or with [quoted] the text of a date; false,
   /// with nothing written, where [ResultBuffer.putAscii] gives none.
-  bool writeAsciiCell(
+  bool _writeAsciiCell(
     ResultBuffer buffer,
     int row,
     int column, {
@@ -615,17 +911,28 @@ final class JsonUtf8Writer {
     return done ~/ JsonCells.columnUnit;
   }
 
-  /// Writes a UTF-8 text of [buffer] as a string. False, with nothing
+  /// Writes the UTF-8 text [start] to [end] of [buffer] as a string. False, with nothing
   /// written, for bytes that are no UTF-8, and for a text that starts with a
   /// byte order mark, which its value is without.
-  bool writeTextCell(ResultBuffer buffer, int row, int column) {
+  bool _writeTextCell(ResultBuffer buffer, int start, int end) {
     final bytes = buffer.bytes;
-    var i = buffer.startOf(row, column);
-    final end = buffer.endOf(row, column);
+    var i = start;
     _ensure(end - i + 2);
     var out = _buffer;
     var at = _length;
     out[at++] = 0x22; // "
+    // Eight bytes at a time as long as none of them is written otherwise than
+    // it stands; the first that is, and the last few, one by one.
+    final words = _words;
+    while (i + 8 <= end) {
+      final word = buffer.wordAt(i);
+      if (!_isPlain(word)) {
+        break;
+      }
+      words.setUint64(at, word, Endian.little);
+      i += 8;
+      at += 8;
+    }
     for (; i < end; i++) {
       final byte = bytes[i];
       if (byte < 0x20 || byte >= 0x80 || byte == 0x22 || byte == 0x5C) {
@@ -635,7 +942,7 @@ final class JsonUtf8Writer {
     }
     if (i < end) {
       if (bytes[i] == 0xEF &&
-          i == buffer.startOf(row, column) &&
+          i == start &&
           end - i > 2 &&
           bytes[i + 1] == 0xBB &&
           bytes[i + 2] == 0xBF) {
@@ -643,7 +950,7 @@ final class JsonUtf8Writer {
       }
       // Six bytes at most for one, and the quote. A new buffer takes over
       // what [_length] covers.
-      final start = _length;
+      final before = _length;
       _length = at;
       _ensure((end - i) * 6 + 1);
       out = _buffer;
@@ -652,7 +959,7 @@ final class JsonUtf8Writer {
         if (byte >= 0x80) {
           final more = _continuation(bytes, i, end, byte);
           if (more < 0) {
-            _length = start;
+            _length = before;
             return false;
           }
           out[at++] = byte;
@@ -670,6 +977,19 @@ final class JsonUtf8Writer {
     _length = at;
     return true;
   }
+
+  /// Whether none of the eight bytes of [word] is a control character, a
+  /// quote, a backslash or past ASCII. A byte that is one sets its top bit,
+  /// and only from such a byte the subtraction borrows of the next. One past
+  /// ASCII does so without being asked for: less 0x20 from 0xA0 on, and as no
+  /// quote below.
+  @pragma('vm:prefer-inline')
+  static bool _isPlain(int word) =>
+      ((word - 0x2020202020202020) |
+              ((word ^ 0x2222222222222222) - 0x0101010101010101) |
+              ((word ^ 0x5C5C5C5C5C5C5C5C) - 0x0101010101010101)) &
+          -0x7F7F7F7F7F7F7F80 ==
+      0;
 
   /// How many bytes from [at] on belong to the character that [first] starts,
   /// or -1 when they do not make one (Unicode, table 3-7).
@@ -706,12 +1026,6 @@ final class JsonUtf8Writer {
     }
     return count;
   }
-
-  static int _daysIn(int year, int month) => month == 2
-      ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
-      : month == 4 || month == 6 || month == 9 || month == 11
-      ? 30
-      : 31;
 
   /// Writes the instant [micros] microseconds after the epoch as `jsonDate`
   /// writes it. False, with nothing written, outside the years 0 to 9999.
@@ -804,6 +1118,23 @@ final class JsonUtf8Writer {
     }
     if (object == null) {
       _writeAscii('null');
+      return true;
+    }
+    if (object is JsonMembers) {
+      final start = _length;
+      final keys = object.keys;
+      final values = object.values;
+      for (var i = 0; i < keys.length; i++) {
+        writeKey(keys[i]);
+        _writeObject(values[i]);
+      }
+      closeObject(start);
+      return true;
+    }
+    if (object is JsonNumber) {
+      writeKey(object._around._before);
+      _writeInt(object._number);
+      writeKey(object._around._after);
       return true;
     }
     // A list before a map: an object that is both is written as a list.

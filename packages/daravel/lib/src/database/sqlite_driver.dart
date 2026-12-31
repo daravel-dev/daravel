@@ -17,6 +17,7 @@ import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
 import 'savepoint_executor.dart';
+import 'sqlite_select.dart';
 import 'statement_cache.dart';
 import 'transaction_level.dart';
 
@@ -345,6 +346,8 @@ final class SqliteDriver
 
   @override
   Future<void> close() async {
+    // Before the connection: one of its statements would hold the file open.
+    _known.clear();
     _db?.close();
     _db = null;
   }
@@ -504,11 +507,13 @@ final class SqliteDriver
       await _waitTurn();
     }
     _ensureWanted();
-    final result = _oneStatement(
-      sql,
-      () => _database.select(sql, _normalize(bindings)),
-    );
+    final values = _normalize(bindings);
+    if (_again(sql, values, byPosition: false) case final rows?) {
+      return rows;
+    }
+    final result = _oneStatement(sql, () => _database.select(sql, values));
     _noteRan(sql);
+    _known[sql] ??= _Known();
     // sqlite3 wraps each row in an unmodifiable copy when iterated as a
     // map. Read the cells by position instead. As with Row[name], the last
     // column with a given name wins, in the first column's place.
@@ -529,25 +534,101 @@ final class SqliteDriver
       await _waitTurn();
     }
     _ensureWanted();
-    final result = _oneStatement(
-      sql,
-      () => _database.select(sql, _normalize(bindings)),
-    );
+    final values = _normalize(bindings);
+    if (_again(sql, values, byPosition: true) case final rows?) {
+      return rows;
+    }
+    final result = _oneStatement(sql, () => _database.select(sql, values));
     _noteRan(sql);
     final names = result.columnNames;
-    final kept = _tables[sql];
-    if (kept != null && _sameNames(kept.names, names)) {
-      return ColumnRows.of(kept, result.rows);
+    final known = _known[sql] ??= _Known();
+    if (known.table case final table? when _sameNames(table.names, names)) {
+      return ColumnRows.of(table, result.rows);
     }
     // For duplicate labels keep normal map semantics: last value wins.
     if (names.toSet().length != names.length) {
       return [for (final row in result) Map<String, Object?>.of(row)];
     }
-    return ColumnRows.of(_tables[sql] = ColumnTable(names), result.rows);
+    return ColumnRows.of(known.table = ColumnTable(names), result.rows);
   }
 
-  /// The columns of the statements run last, the same object for each run.
-  final StatementCache<ColumnTable> _tables = StatementCache();
+  /// What is known of the statements that read last, by their SQL. Each may
+  /// hold a prepared statement, some kilobytes: at most twice as many.
+  final StatementCache<_Known> _known = StatementCache(
+    size: 128,
+    dropped: (known) => known.select?.close(),
+  );
+
+  /// How many statements are kept prepared.
+  @internal
+  int get keptStatements =>
+      _known.values.where((known) => known.select != null).length;
+
+  /// The rows of [sql] when it has run before, on the statement kept for it;
+  /// null for any other, which has not run then.
+  List<Map<String, Object?>>? _again(
+    String sql,
+    List<Object?> values, {
+    required bool byPosition,
+  }) {
+    final known = _known[sql];
+    if (known == null) {
+      return null;
+    }
+    final db = _database;
+    // Most statements that are run twice run on; those that never come again
+    // cost no memory.
+    final select = known.select ??= _isSelect(sql)
+        ? SqliteSelect(
+            _oneStatement(
+              sql,
+              () => db.prepare(sql, persistent: true, checkNoTail: true),
+            ),
+          )
+        : null;
+    if (select == null) {
+      return null;
+    }
+    final List<Map<String, Object?>>? rows;
+    try {
+      rows = select.read(values, byPosition: byPosition);
+    } on SqliteException catch (error) {
+      _known.remove(sql);
+      if (error.resultCode == 1 && select.rowsRead == 0) {
+        // A table or a column that is gone, mostly: a statement prepared now
+        // says so in its own words.
+        return null;
+      }
+      _noteFailed(sql, error);
+      throw _asOfSelect(error);
+    } on Object {
+      _known.remove(sql);
+      rethrow;
+    }
+    if (rows != null) {
+      _noteRan(sql);
+    }
+    return rows;
+  }
+
+  /// Whether [sql] begins with the word. Only such a statement is the same
+  /// each time it runs: the answer of a `PRAGMA` is compiled into it.
+  static bool _isSelect(String sql) =>
+      sql.length > 6 && sql.substring(0, 6).toUpperCase() == 'SELECT';
+
+  /// [error] of a step as `Database.select` tells it.
+  static SqliteException _asOfSelect(SqliteException error) =>
+      error.operation != 'step'
+      ? error
+      : SqliteException(
+          extendedResultCode: error.extendedResultCode,
+          message: error.message,
+          explanation: error.explanation,
+          causingStatement: error.causingStatement,
+          parametersToStatement: error.parametersToStatement,
+          operation: 'selecting from statement',
+          offset: error.offset,
+        );
 
   static bool _sameNames(List<String> a, List<String> b) {
     if (a.length != b.length) {
@@ -888,6 +969,15 @@ final class SqliteDriver
         _ => value,
       },
   ];
+}
+
+/// What a [SqliteDriver] knows of a statement that has read before.
+final class _Known {
+  /// The columns its rows had, until it is kept.
+  ColumnTable? table;
+
+  /// The statement itself, from its second run on.
+  SqliteSelect? select;
 }
 
 /// A transaction of a [SqliteDriver], in the zone of its body.

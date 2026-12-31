@@ -34,6 +34,7 @@ import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
 import 'query_row.dart';
+import 'relation_map.dart';
 import 'relations.dart';
 
 part 'model_json.dart';
@@ -458,14 +459,30 @@ abstract base class Model extends _ModelHooks {
   late Map<String, Object?> _original = modelDefinition.attributes.isEmpty
       ? const {}
       : Map<String, Object?>.of(modelDefinition.attributes);
-  bool _attributesShared = false;
+  bool get _attributesShared => _flags & _hasSharedAttributes != 0;
+  set _attributesShared(bool isSo) => _flag(_hasSharedAttributes, isSo);
   // The same for [relations]: [_writableRelations] copies a shared map.
-  Map<String, Object?> _relations = <String, Object?>{};
-  bool _relationsShared = false;
+  // Most models have none: these share an empty one, which nobody changes.
+  RelationMap _relations = _noRelations;
+  bool get _relationsShared => _flags & _hasSharedRelations != 0;
+  set _relationsShared(bool isSo) => _flag(_hasSharedRelations, isSo);
+  static final RelationMap _noRelations = RelationMap();
 
   // Whether the model holds a row that was read, rather than one the
   // application made and set [exists] on.
-  bool _wasRead = false;
+  bool get _wasRead => _flags & _isRow != 0;
+  set _wasRead(bool isSo) => _flag(_isRow, isSo);
+
+  // The three above in one field, as a page holds many models. A bit each.
+  int _flags = _hasSharedRelations;
+  static const int _hasSharedAttributes = 1,
+      _hasSharedRelations = 2,
+      _isRow = 4;
+
+  @pragma('vm:prefer-inline')
+  void _flag(int bit, bool isSo) =>
+      _flags = isSo ? _flags | bit : _flags & ~bit;
+
   Map<String, Object?> get _row => _written ?? _original;
 
   // Null until the first write: a page of rows is read far more often than
@@ -506,9 +523,20 @@ abstract base class Model extends _ModelHooks {
       isSo ? _forWrites.isRestoring = true : _writes?.isRestoring = false;
 
   // Made when an instance is given names of its own: most never are.
-  Set<String>? _hiddenExtra;
-  Set<String>? _visibleExtra;
-  Set<String>? _appendsExtra;
+  _OwnNames? _names;
+
+  Set<String>? get _hiddenExtra => _names?.hidden;
+  set _hiddenExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).hidden = names;
+
+  Set<String>? get _visibleExtra => _names?.visible;
+  set _visibleExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).visible = names;
+
+  Set<String>? get _appendsExtra => _names?.appends;
+  set _appendsExtra(Set<String>? names) =>
+      (_names ??= _OwnNames()).appends = names;
+
   _ManagerRef? _managerRef;
 
   // Where a response being written has the model already ([_JsonPlans]).
@@ -547,6 +575,12 @@ abstract base class Model extends _ModelHooks {
     return _LentAttributes(_attributes, _original);
   }
 
+  /// The value of [column] in the [attributes] of [model], for a relation that
+  /// matches many by their keys: without the view, whose copies of what can be
+  /// changed it has no use for. Nobody may change the value.
+  @internal
+  static Object? held(Model model, String column) => model._attributes[column];
+
   /// Attributes as last synced with the database, read-only. The map does
   /// not change after it is returned.
   Map<String, Object?> get original => _LentAttributes(_original, _original);
@@ -568,9 +602,9 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// `_relations`, copied first when a view shares it.
-  Map<String, Object?> get _writableRelations {
+  RelationMap get _writableRelations {
     if (_relationsShared) {
-      _relations = Map<String, Object?>.of(_relations);
+      _relations = RelationMap.of(_relations);
       _relationsShared = false;
     }
     return _relations;
@@ -1140,7 +1174,8 @@ abstract base class Model extends _ModelHooks {
         '${digits.substring(exponent + 1)}';
   }
 
-  Map<String, Object?> _changes = const {};
+  Map<String, Object?> get _changes => _writes?.changes ?? const {};
+  set _changes(Map<String, Object?> changes) => _forWrites.changes = changes;
 
   /// Whether the last update by `save()`, `increment()` or `decrement()`
   /// changed [key] (any attribute without it); see [getChanges].
@@ -1968,8 +2003,8 @@ abstract base class Model extends _ModelHooks {
     }
     _attributes = Map<String, Object?>.of(fresh._attributes);
     syncOriginal();
-    _relations = <String, Object?>{};
-    _relationsShared = false;
+    _relations = _noRelations;
+    _relationsShared = true;
     return this;
   }
 
@@ -2472,7 +2507,8 @@ abstract base class Model extends _ModelHooks {
         );
       }
     }
-    copy._relations = Map<String, Object?>.of(_relations);
+    copy._relations = RelationMap.of(_relations);
+    copy._relationsShared = false;
     return copy;
   }
 
@@ -3249,6 +3285,13 @@ class RecordNotFound implements Exception {
 /// Convenience alias used by generated code.
 typedef Models<T extends Model> = ModelCollection<T>;
 
+/// The names a [Model] was given beyond those of its definition.
+final class _OwnNames {
+  Set<String>? hidden;
+  Set<String>? visible;
+  Set<String>? appends;
+}
+
 /// What a [Model] keeps for its writes alone, made by the first of them.
 final class _Writes {
   /// What the row holds, from the moment a save or increment wrote it until
@@ -3280,6 +3323,9 @@ final class _Writes {
 
   /// The insert that is on its way.
   _PendingInsert? inserting;
+
+  /// What the last save changed ([Model.getChanges]).
+  Map<String, Object?> changes = const {};
 
   /// Whether a [Model.forceDelete] is at its delete.
   bool isForceDeleting = false;

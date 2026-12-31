@@ -227,19 +227,21 @@ final class _JsonPlan {
   /// The relation [name] as a member.
   _JsonRelation relation(String name) {
     final last = _lastRelation;
-    if (last != null && identical(last.relation, name)) {
-      return last;
-    }
-    return _lastRelation = _kept<_JsonRelation>(
-      _relations,
-      name,
-      () => _JsonRelation(
-        name,
-        snake ? Model._snake(name) : name,
-        shown: shows(name),
-      ),
-    );
+    return last != null && identical(last.relation, name)
+        ? last
+        : _lastRelation = _relationOf(name);
   }
+
+  // Apart: the closure takes an object also where it is not reached.
+  _JsonRelation _relationOf(String name) => _kept<_JsonRelation>(
+    _relations,
+    name,
+    () => _JsonRelation(
+      name,
+      snake ? Model._snake(name) : name,
+      shown: shows(name),
+    ),
+  );
 
   _JsonRelation? _lastRelation;
   final Map<String, _JsonRelation> _relations = {};
@@ -313,6 +315,28 @@ final class _JsonPlan {
 
   ColumnTable? _lastTable;
   List<_JsonColumn> _lastColumns = const [];
+
+  /// The columns of [table] as the writer of Daravel takes them.
+  JsonRow row(ColumnTable table) {
+    if (identical(table, _lastRowTable)) {
+      return _lastRow!;
+    }
+    final columns = this.table(table);
+    final kinds = table.kinds!;
+    _lastRowTable = table;
+    return _lastRow = JsonRow([
+      for (var i = 0; i < columns.length; i++)
+        (
+          key: columns[i].key,
+          form: columns[i].kind.form,
+          cellKind: kinds[i],
+          shown: columns[i].shown,
+        ),
+    ]);
+  }
+
+  ColumnTable? _lastRowTable;
+  JsonRow? _lastRow;
 
   /// The columns of [table] as [writer] wants them.
   Uint8List cells(JsonCells writer, ColumnTable table) {
@@ -456,11 +480,9 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   var appends = model._appendedNames;
   final relations = model._relations;
   // The one relation most models with any have, taken out of the map once.
-  final only = appends == null && relations.length == 1 && model.pivot == null
-      ? _entryOf(relations)
-      : null;
+  final only = appends == null && model.pivot == null ? relations.only : null;
   if (only != null
-      ? plan.relation(only.key).meets(attributes)
+      ? plan.relation(only).meets(attributes)
       : _namesMeet(model, plan, attributes, appends)) {
     assert(++JsonModelTally.instance.left > 0, 'counts');
     return false;
@@ -482,20 +504,24 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     final columns = plan.table(table);
     final cells = buffer == null || shows != null ? null : JsonCells.current;
     for (var i = 0; i < columns.length; i++) {
-      if (cells != null && !live) {
-        i = out.writeCells(cells, plan.cells(cells, table), buffer!, row, i);
+      if (buffer != null && shows == null && !live) {
+        i = cells == null
+            ? out.writeRow(plan.row(table), buffer, row, i)
+            : out.writeCells(cells, plan.cells(cells, table), buffer, row, i);
         if (i == columns.length) {
           break;
         }
       }
       final column = columns[i];
       if (shows == null ? column.shown : shows(table.names[i])) {
-        out.writeKey(column.key);
+        // What a native engine or the row left.
         if (buffer != null &&
             !live &&
-            _writeCell(column.kind, buffer, row, i, out)) {
+            (cells != null || shows != null) &&
+            out.writeCell(plan.row(table), buffer, row, i)) {
           continue;
         }
+        out.writeKey(column.key);
         final raw = attributes.cell(i);
         if (live || !_writeRaw(column.kind, raw, out)) {
           live =
@@ -504,15 +530,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       }
     }
   } else {
-    attributes.forEach((name, raw) {
-      final column = plan.column(name);
-      if (shows == null ? column.shown : shows(name)) {
-        out.writeKey(column.key);
-        if (live || !_writeRaw(column.kind, raw, out)) {
-          live = _writeAny(model, name, column, raw, out, plans) || live;
-        }
-      }
-    });
+    live = _writeAttributes(model, attributes, plan, shows, out, plans);
   }
   if (live) {
     // An accessor may have added one.
@@ -537,19 +555,13 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     throw StateError('Two members of one name');
   }
   if (only != null && !live) {
-    final relation = plan.relation(only.key);
-    if (shows == null ? relation.shown : shows(only.key)) {
+    final relation = plan.relation(only);
+    if (shows == null ? relation.shown : shows(only)) {
       out.writeKey(relation.key);
-      _writeRelation(only.value, out, plans);
+      _writeRelation(relations.first, out, plans);
     }
   } else if (relations.isNotEmpty) {
-    relations.forEach((name, value) {
-      final relation = plan.relation(name);
-      if (shows == null ? relation.shown : shows(name)) {
-        out.writeKey(relation.key);
-        _writeRelation(value, out, plans);
-      }
-    });
+    _writeRelations(relations, plan, shows, out, plans);
   }
   if (model.pivot case final pivot?
       when shows == null ? plan.shows('pivot') : shows('pivot')) {
@@ -561,6 +573,48 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   assert(++JsonModelTally.instance.direct > 0, 'counts');
   return true;
 }
+
+/// Writes the [attributes] of a model that holds an ordinary map. True when
+/// code of the application may have run.
+///
+/// Apart from [_writeModel], as is [_writeRelations]: what a closure shares
+/// with the function around it stands in an object on the heap, which each
+/// model would make and read, also one that has no use for the closure.
+bool _writeAttributes(
+  Model model,
+  Map<String, Object?> attributes,
+  _JsonPlan plan,
+  bool Function(String name)? shows,
+  JsonUtf8Writer out,
+  _JsonPlans plans,
+) {
+  var live = false;
+  attributes.forEach((name, raw) {
+    final column = plan.column(name);
+    if (shows == null ? column.shown : shows(name)) {
+      out.writeKey(column.key);
+      if (live || !_writeRaw(column.kind, raw, out)) {
+        live = _writeAny(model, name, column, raw, out, plans) || live;
+      }
+    }
+  });
+  return live;
+}
+
+/// Writes [relations] in their order.
+void _writeRelations(
+  Map<String, Object?> relations,
+  _JsonPlan plan,
+  bool Function(String name)? shows,
+  JsonUtf8Writer out,
+  _JsonPlans plans,
+) => relations.forEach((name, value) {
+  final relation = plan.relation(name);
+  if (shows == null ? relation.shown : shows(name)) {
+    out.writeKey(relation.key);
+    _writeRelation(value, out, plans);
+  }
+});
 
 /// Writes the attribute [name], whose value [raw] is none [_writeRaw]
 /// writes, as `toJson` has it. True when code of the application may have
@@ -615,15 +669,8 @@ bool _namesMeet(
   return names.length != count || names.any(attributes.containsKey);
 }
 
-/// The entry of [relations], which has one: without the iterator that
-/// `entries.first` takes.
-MapEntry<String, Object?> _entryOf(Map<String, Object?> relations) {
-  late final MapEntry<String, Object?> entry;
-  relations.forEach((name, value) => entry = MapEntry(name, value));
-  return entry;
-}
-
-/// [_namesMeet] for one relation: without the iterator `keys.first` takes.
+/// [_namesMeet] for at most one relation: without the iterator `keys.first`
+/// takes.
 bool _isMet(
   Map<String, Object?> relations,
   _JsonPlan plan,
@@ -669,52 +716,6 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       final json = Model._serialize(value);
       plans.clear();
       out.writeValue(json);
-  }
-}
-
-/// Writes a cell of [buffer] from its bytes, without making its value; false,
-/// with nothing written, for one whose value has to be made. What is written
-/// is what [_writeRaw] writes for that value.
-bool _writeCell(
-  _JsonKind kind,
-  ResultBuffer buffer,
-  int row,
-  int column,
-  JsonUtf8Writer out,
-) {
-  if (kind == .any) {
-    return false;
-  }
-  if (buffer.isNull(row, column)) {
-    out.writeNull();
-    return true;
-  }
-  final cell = buffer.kindOf(column);
-  switch (kind) {
-    case .plain || .string:
-      if (cell == CellKind.text) {
-        return out.writeTextCell(buffer, row, column);
-      }
-      // PostgreSQL's dates are no strings, but are written as their text
-      // where no cast reads them.
-      if (cell >= CellKind.mysqlDate ||
-          kind == .plain && cell >= CellKind.pgDate) {
-        return out.writeAsciiCell(buffer, row, column, quoted: true);
-      }
-      return kind == .plain &&
-          cell >= CellKind.digits &&
-          cell != CellKind.boolean &&
-          out.writeAsciiCell(buffer, row, column, quoted: false);
-    case .integer:
-      return cell >= CellKind.digits &&
-          cell < CellKind.pgDate &&
-          cell != CellKind.boolean &&
-          out.writeAsciiCell(buffer, row, column, quoted: false);
-    case .dateTime || .date:
-      return (cell == CellKind.text || cell >= CellKind.pgDate) &&
-          out.writeDateCell(buffer, row, column, dateOnly: kind == .date);
-    case .double || .boolean || .any:
-      return false;
   }
 }
 
