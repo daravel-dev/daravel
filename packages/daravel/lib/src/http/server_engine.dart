@@ -29,6 +29,7 @@ import 'http_exceptions.dart';
 import 'kernel.dart';
 import 'line_door.dart';
 import 'loop_line.dart';
+import 'refusal_line.dart';
 import 'loop_patience.dart';
 import 'multipart.dart';
 import 'request.dart';
@@ -1183,6 +1184,17 @@ final class ServerEngine {
 
   int _inLine() => _line.length;
 
+  static final int zzShare = int.parse(Platform.environment['ZZ_SHARE'] ?? '0');
+  static final bool zzDoor = Platform.environment['ZZ_DOOR'] != '0';
+  late final RefusalLine _refused = RefusalLine(
+    withinUs: switch (options.maxQueueDelay) {
+      final delay? => delay.inMicroseconds * LoopPatience.burst,
+      null => 1500000,
+    },
+    zone: () => _zone,
+    share: zzShare / 100,
+  );
+
   /// Who has waited for too long when their turn comes, by
   /// [ServeOptions.maxQueueDelay]; `null` without it.
   late final LoopPatience? _patience = switch (options.maxQueueDelay) {
@@ -1859,7 +1871,8 @@ final class ServerEngine {
   /// [ServeOptions.maxQueueDelay].
   bool _isLineTooLong(int nowUs) {
     final patience = _patience;
-    return patience != null &&
+    return zzDoor &&
+        patience != null &&
         _line.isNotEmpty &&
         patience.isStorm(nowUs - _line.first.since, nowUs) &&
         _line.takesLonger(nowUs, thanUs: patience.limitUs);
@@ -2206,6 +2219,19 @@ final class ServerEngine {
       loopUs: loopUs,
       isAtDoor: isAtDoor,
     );
+    if (_stopping || zzShare == 0) {
+      _tellShed(httpRequest, connection, number, body);
+    } else {
+      _refused.add(() => _tellShed(httpRequest, connection, number, body));
+    }
+  }
+
+  void _tellShed(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+    Object? body,
+  ) {
     if (body != null) {
       unawaited(
         _writeClosing(httpRequest, _refusal(), end: .refused).catchError((
@@ -2590,6 +2616,7 @@ final class ServerEngine {
       wrap: (connection) => RequestFramingSocket(
         connection,
         refusal: _refuseUnread,
+        tells: zzShare == 0 ? null : (tell) => _refused.add(tell),
         refuses: () {
           final nowUs = ServeClock.read();
           return _overloadedAt(nowUs, _currentLagUs(nowUs)) ||
@@ -3040,6 +3067,7 @@ final class ServerEngine {
     // listener's end no longer does it), so also when a step below throws.
     try {
       app.serverStopping(options.shutdownTimeout);
+      _refused.tellAll();
       // Until the last answer who comes is judged as before, by the lag
       // timer, the door and the limit: a stop in a storm has thousands left
       // to answer. Outside of one the requests in line all start now.

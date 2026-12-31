@@ -394,7 +394,7 @@ extension _TransportServing on ServerEngine {
     bool isAtDoor = false,
   }) {
     _countShed(exchange.method, path, loopUs: loopUs, isAtDoor: isAtDoor);
-    _answerEarly(
+    void tell() => _answerEarly(
       exchange,
       HttpStatus.serviceUnavailable,
       'Service Unavailable',
@@ -402,6 +402,11 @@ extension _TransportServing on ServerEngine {
       end: .refused,
       headers: {'retry-after': RetryAfterSpread.next()},
     );
+    if (_stopping || ServerEngine.zzShare == 0) {
+      tell();
+    } else {
+      _refused.add(tell);
+    }
   }
 
   /// A request left [_inFlight].

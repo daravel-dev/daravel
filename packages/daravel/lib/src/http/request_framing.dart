@@ -1281,6 +1281,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     this.stallCheck = defaultStallCheck,
     Duration? sendTimeout,
     this._refusal,
+    this._tells,
     this._refuses,
     this._closes,
     this._onHeard,
@@ -1517,6 +1518,20 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// connection where nothing else is to be answered ([_isAnswered]), and
   /// only while [_mayRefuse].
   final Uint8List? Function(Uint8List request)? _refusal;
+
+  final void Function(void Function() tell)? _tells;
+  Uint8List? _untold;
+
+  void tell() {
+    final answer = _untold;
+    if (answer != null) {
+      _untold = null;
+      _answers++;
+      // Client gone.
+      _inner.done.ignore();
+      _inner.add(answer);
+    }
+  }
 
   /// Whether requests are refused at all just now, or always without it:
   /// asked first, so that a request costs next to nothing more while none
@@ -1855,6 +1870,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
               if (_isRefusedForGood) {
                 return; // Sent before the client read that it was the last.
               }
+              if (_untold != null) {
+                tell();
+              }
               final whole = _framing._whole;
               final refusal = _refusal;
               if (refusal == null || !(_refuses?.call() ?? true)) {
@@ -1875,11 +1893,13 @@ final class RequestFramingSocket extends Stream<Uint8List>
                 if (isAnswered && _mayRefuse) {
                   if (refusal(bytes) case final answer?) {
                     _unseen++;
-                    _answers++;
                     _given++;
-                    // Client gone.
-                    _inner.done.ignore();
-                    _inner.add(answer);
+                    _untold = answer;
+                    if (_tells case final tells? when !closes) {
+                      tells(tell);
+                    } else {
+                      tell();
+                    }
                     if (closes) {
                       _isRefusedForGood = true;
                       owes();
@@ -2008,6 +2028,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   Future<void> close() {
+    tell();
     _ending = _isClosing = true;
     _release();
     return _inner.close();
@@ -2015,6 +2036,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   void destroy() {
+    tell();
     _ending = true;
     if (_isRefusedForGood && _isOwed && !(_connections?.isCuttingOff ?? true)) {
       _isLeft = true;
