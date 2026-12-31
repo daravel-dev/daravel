@@ -429,10 +429,7 @@ final class JsonUtf8Writer {
     required bool dateOnly,
   }) {
     _ensure(_dateRoom);
-    final out = _buffer;
-    final at = _length + 1;
-    final kind = buffer.kindOf(column);
-    if (kind == CellKind.text) {
+    if (buffer.kindOf(column) == CellKind.text) {
       final start = buffer.startOf(row, column);
       final length = buffer.endOf(row, column) - start;
       if (length == 19) {
@@ -442,24 +439,66 @@ final class JsonUtf8Writer {
         return false;
       }
       final bytes = buffer.bytes;
+      final out = _buffer;
+      final at = _length + 1;
       for (var i = 0; i < length; i++) {
         out[at + i] = bytes[start + i];
       }
       return _finishDate(length, dateOnly);
     }
-    var end = buffer.putAscii(row, column, out, at);
-    if (end < 0) {
+    var moment = buffer.momentOf(row, column);
+    if (moment < 0) {
       return false;
     }
-    if (kind == CellKind.pgTimestampTz) {
-      end -= 3; // +00
+    if (dateOnly) {
+      moment &= -1 << 37;
     }
-    if (kind == CellKind.pgTimestamp || kind == CellKind.pgTimestampTz) {
-      // Worked out from a number: no day but one of the calendar.
-      _closeDate(end - at, dateOnly);
-      return true;
-    }
-    return _finishDate(end - at, dateOnly);
+    final year = moment >> 46;
+    final century = year ~/ 100;
+    final micros = moment & 0xFFFFF;
+    final hundredths = micros ~/ 100;
+    final first = hundredths ~/ 100;
+    final at = _length;
+    _words
+      ..setUint8(at, 0x22) // "
+      ..setUint64(
+        at + 1,
+        0x2D00002D00000000 |
+            _digits(century) |
+            _digits(year - 100 * century) << 16 |
+            _digits((moment >> 42) & 0xF) << 40,
+        Endian.little,
+      ) // YYYY-MM-
+      ..setUint64(
+        at + 9,
+        0x00003A0000540000 |
+            _digits((moment >> 37) & 0x1F) |
+            _digits((moment >> 32) & 0x1F) << 24 |
+            _digits((moment >> 26) & 0x3F) << 48,
+        Endian.little,
+      ) // DDTHH:MM
+      ..setUint64(
+        at + 17,
+        0x2E00003A |
+            _digits((moment >> 20) & 0x3F) << 8 |
+            _digits(first) << 32 |
+            _digits(hundredths - 100 * first) << 48,
+        Endian.little,
+      ) // :SS.ffff
+      ..setUint32(
+        at + 25,
+        0x225A0000 | _digits(micros - 100 * hundredths),
+        Endian.little,
+      ); // ffZ"
+    _length = at + 29;
+    return true;
+  }
+
+  /// The two digits of [value], below 100, the first in the lower byte.
+  @pragma('vm:prefer-inline')
+  static int _digits(int value) {
+    final tens = value * 103 >> 10;
+    return 0x3030 + tens + ((value - 10 * tens) << 8);
   }
 
   /// [writeDateCell] for the 19 bytes `Y-m-d H:i:s` (or with `T`) that stand
@@ -496,7 +535,7 @@ final class JsonUtf8Writer {
         (c & 0xF) * 10 + ((c >> 8) & 0xF) > 23 ||
         day > 28 &&
             day >
-                _daysIn(
+                daysInMonth(
                   ((a & 0xF) * 10 + ((a >> 8) & 0xF)) * 100 +
                       ((a >> 16) & 0xF) * 10 +
                       ((a >> 24) & 0xF),
@@ -582,7 +621,7 @@ final class JsonUtf8Writer {
         day < 1 ||
         day > 28 &&
             day >
-                _daysIn(
+                daysInMonth(
                   _readTwo(out, at) * 100 + _readTwo(out, at + 2),
                   month,
                 ) ||
@@ -798,12 +837,6 @@ final class JsonUtf8Writer {
     }
     return count;
   }
-
-  static int _daysIn(int year, int month) => month == 2
-      ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
-      : month == 4 || month == 6 || month == 9 || month == 11
-      ? 30
-      : 31;
 
   /// Writes the instant [micros] microseconds after the epoch as `jsonDate`
   /// writes it. False, with nothing written, outside the years 0 to 9999.

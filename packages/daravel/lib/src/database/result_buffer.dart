@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../foundation/clock.dart';
 import 'column_rows.dart';
 import 'postgres_infinity.dart';
@@ -278,6 +280,33 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     return _putNumber(number, out, at);
   }
 
+  /// A date of PostgreSQL or MySQL as one number: from the lowest bit on the
+  /// microseconds (20 bits), the second and the minute (6 each), the hour and
+  /// the day (5 each), the month (4) and the year. The digits of a second are
+  /// those [putAscii] writes.
+  ///
+  /// Gives -1 for any other cell, and for what is no day of the calendar or
+  /// lies outside the years 1 to 9999 (0 to 9999 for MySQL).
+  @internal
+  int momentOf(int row, int column) {
+    final cell = 2 * (row * columns.names.length + column);
+    final start = cells[cell];
+    if (start < 0) {
+      return -1;
+    }
+    switch (_kinds[column]) {
+      case CellKind.pgTimestamp || CellKind.pgTimestampTz:
+        return _pgMoment(_int64Be(_data, start));
+      case CellKind.pgDate:
+        final days = _data.getInt32(start);
+        return days < _firstDay || days > _lastDay ? -1 : _LastDay.moment(days);
+      case final kind && >= CellKind.mysqlDate:
+        return _mysqlMoment(kind, bytes, _data, start, cells[cell + 1]);
+      default:
+        return -1;
+    }
+  }
+
   /// Writes the moment [micros] since 1970 as [putAscii] writes a timestamp:
   /// in UTC, without a zone.
   static int putDateTime(int micros, Uint8List out, int at) =>
@@ -468,6 +497,52 @@ int _putMysqlDate(
   return at + 20 + (digits == 0 ? 6 : digits);
 }
 
+/// [ResultBuffer.momentOf] for MySQL, whose server may have been told to
+/// keep any day (`ALLOW_INVALID_DATES`).
+int _mysqlMoment(int kind, Uint8List bytes, ByteData data, int start, int end) {
+  final year = data.getUint16(start, Endian.little);
+  final month = bytes[start + 2];
+  final day = bytes[start + 3];
+  if (year > 9999 ||
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 28 && day > daysInMonth(year, month)) {
+    return -1;
+  }
+  final date = year << 46 | month << 42 | day << 37;
+  if (kind == CellKind.mysqlDate || end - start < 7) {
+    return date;
+  }
+  final hour = bytes[start + 4];
+  final minute = bytes[start + 5];
+  final second = bytes[start + 6];
+  if (hour > 23 || minute > 59 || second > 59) {
+    return -1;
+  }
+  final moment = date | hour << 32 | minute << 26 | second << 20;
+  if (end - start < 11) {
+    return moment;
+  }
+  final micros = data.getUint32(start + 7, Endian.little);
+  if (micros > 999999) {
+    return -1;
+  }
+  return moment | micros - micros % _unit[kind - CellKind.mysqlDateTime];
+}
+
+/// The microseconds in the last digit of a `DATETIME` that keeps as many as
+/// the index says; one that does not say has all six.
+const List<int> _unit = [1, 100000, 10000, 1000, 100, 10, 1];
+
+/// How many days [month] has in [year].
+@internal
+int daysInMonth(int year, int month) => month == 2
+    ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
+    : month == 4 || month == 6 || month == 9 || month == 11
+    ? 30
+    : 31;
+
 const _utf8 = Utf8Decoder(allowMalformed: true);
 
 /// Where a value's text is written before it becomes a string.
@@ -516,6 +591,17 @@ abstract final class _LastDay {
   /// Its century, the year in that, the month and the day, a byte each.
   static int _date = 20 << 24 | 1 << 8 | 1;
 
+  /// The day as [ResultBuffer.momentOf] has it.
+  static int _moment = 2000 << 46 | 1 << 42 | 1 << 37;
+
+  @pragma('vm:prefer-inline')
+  static int moment(int days) {
+    if (days != _days) {
+      of(days);
+    }
+    return _moment;
+  }
+
   static int of(int days) {
     // Days since 0000-03-01, in eras of 400 years, so that the leap day is
     // the last of a year (Howard Hinnant, "chrono-Compatible Low-Level Date
@@ -536,6 +622,7 @@ abstract final class _LastDay {
     final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
     final day = dayOfYear - (153 * shifted + 2) ~/ 5 + 1;
     _days = days;
+    _moment = year << 46 | month << 42 | day << 37;
     return _date = year ~/ 100 << 24 | year % 100 << 16 | month << 8 | day;
   }
 }
@@ -577,6 +664,23 @@ int _putPgTimestamp(int micros, bool zoned, Uint8List out, int at) {
     end += 3;
   }
   return end;
+}
+
+/// [ResultBuffer.momentOf] for [micros] since 2000-01-01.
+int _pgMoment(int micros) {
+  if (micros < _firstDay * _microsPerDay ||
+      micros >= (_lastDay + 1) * _microsPerDay) {
+    return -1;
+  }
+  final time = micros % _microsPerDay;
+  final seconds = time ~/ 1000000;
+  final minutes = seconds ~/ 60;
+  final hours = minutes ~/ 60;
+  return _LastDay.moment((micros - time) ~/ _microsPerDay) |
+      hours << 32 |
+      (minutes - 60 * hours) << 26 |
+      (seconds - 60 * minutes) << 20 |
+      time - 1000000 * seconds;
 }
 
 /// Writes [number] in decimal digits.
