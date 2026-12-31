@@ -440,7 +440,10 @@ is waited for, on the ports it has, for the same time as another program.
 Once it listens no more, the new one starts; `serve:swap` finds that one when
 the last requests of the other have ended. A server with another `APP_PORT` runs
 beside it from the same `storage/`; one that has a port of this one is waited for
-like another program, and named. The ports are not looked at again: a program that
+like another program, and named. Two containers that share `storage/` and were
+given the same host name count as one machine, unless the server is the same pid
+in both, such as 1: give each a host name or an `APP_PORT` of its own. The ports
+are not looked at again: a program that
 takes a port between this look and the moment the process listens is taken for
 the process, until that one exits because its port is taken.
 A database that is down is no reason to stop: the processes listen without

@@ -141,6 +141,10 @@ final url = DaravelUri.of('https://shop.test/orders?page=1')
 return url.redirect();
 ```
 
+Key dengan titik menunjuk nilai di dalam nilai lain, pada keduanya:
+`withoutQuery('filter.status')` mengeluarkan `status` dari
+`filter[status]=open&filter[by]=me` dan membiarkan `by`.
+
 ## Proses
 
 `package:daravel/process.dart` menjalankan program lain. Library ini terpisah,

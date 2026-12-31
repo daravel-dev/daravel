@@ -300,7 +300,9 @@ one handlers see.
   error, for a JWT a 503. A request without the
   header is a 400, with an expired one a 404 (the client starts again).
   While the store cannot be reached (Redis is down) it is a 503: the session
-  is still there, and the client tries again later.
+  is still there, and the client tries again later. In a batch, when a
+  `logging/setLevel` cannot be saved, that call gets an error and the others their
+  results: send only the failed one again.
   `GET` opens the session's stream of server messages, `DELETE` ends it.
 - **Stateless** (`stateless: true`): nothing is kept, `GET` and `DELETE`
   are 405. For public read-only servers behind a CDN or on several

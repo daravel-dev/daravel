@@ -68,7 +68,7 @@ tersebut dalam UTC, seperti Laravel menulis `created_at` yang diformat
 ISO-8601 UTC (`Carbon::toJSON()`).
 
 ## Apa yang dibagi, dan bagaimana
-<!-- sha256:fcf60968fccb -->
+<!-- sha256:d84abf00df70 -->
 
 | Area | Kontrak |
 | :-- | :-- |
@@ -105,9 +105,12 @@ milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu
 tetap tercatat. Bila sebuah tabel hilang padahal salah satunya menambahkan kolom
 ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
 menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
-Migrasi yang dikenal keduanya dengan nama yang sama
-(`0001_01_01_000002_create_jobs_table`) adalah satu migrasi untuk keduanya:
-rollback di sini juga menghapus tabel-tabelnya, kecuali yang berisi baris.
+
+Migrasi yang dikenal keduanya dengan nama yang sama adalah satu migrasi untuk
+keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users`,
+`personal_access_tokens`, dan `features` terhapus bersama semua barisnya**; tabel
+cache, queue, dan tabel lain yang [mungkin milik
+Laravel](database.md#migrasi) tetap ada selama berisi baris.
 
 ## Perbedaan yang disengaja
 <!-- sha256:4530ace2be11 -->

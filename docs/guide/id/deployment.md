@@ -435,7 +435,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:8711838e9295 -->
+<!-- sha256:7edaf3474b16 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -476,7 +476,10 @@ Begitu server itu tidak lagi listen, server yang baru dijalankan; `serve:swap`
 menemukannya setelah request terakhir server yang lama selesai. Server dengan
 `APP_PORT` lain berjalan di sampingnya dari `storage/` yang sama; server seperti itu
 yang memakai port milik server ini ditunggu seperti program lain, dan disebut di
-galatnya. Pemeriksaan port ini tidak diulang:
+galatnya. Dua container yang berbagi `storage/` dan diberi host name yang sama
+dianggap satu mesin, kecuali bila pid server-nya sama di keduanya, misalnya 1:
+beri masing-masing host name atau `APP_PORT` sendiri.
+Pemeriksaan port ini tidak diulang:
 program yang mengambil sebuah port di antara pemeriksaan ini dan saat
 prosesnya listen dikira proses itu, sampai proses itu berhenti karena port-nya terpakai.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen

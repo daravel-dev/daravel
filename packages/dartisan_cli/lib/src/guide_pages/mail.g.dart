@@ -35,7 +35,9 @@ MAIL_FROM_NAME="${APP_NAME}"
   name (the host of `APP_URL` by default) and `MAIL_TIMEOUT` the timeout
   of each SMTP step (30s).
 - `MAIL_SCHEME` knows `smtp` and `smtps`. Another value, such as `tls`, counts
-  as `smtp`, and a warning at boot says so.
+  as `smtp`: the mail goes out without TLS when the server offers none. A warning
+  at boot and in `dartisan doctor` says so, also for a `MAIL_ENCRYPTION` other
+  than `ssl` and `tls`.
 
 SMTP is built in (pure Dart): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`, one
 connection per message. As in Laravel, it signs in only when the server

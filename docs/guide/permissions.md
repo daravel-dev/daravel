@@ -96,6 +96,13 @@ and `checkPermissionTo` answers `false` instead, as both do with wildcards on. `
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
 given (`GuardDoesNotMatch`); the messages are Spatie's.
 
+A model that you have deleted is given nothing: `assignRole`,
+`givePermissionTo`, `syncRoles` and `syncPermissions` throw a
+`ModelNotFoundException`, a `404` in a request. The two syncs ask the database
+for the row. The other two do not: a model that was read before something else
+deleted its row still gets the role, so read it again first where that can
+happen.
+
 ### Keys that are texts
 
 `CreatePermissionTables` makes `model_id` a whole number, as Spatie's migration

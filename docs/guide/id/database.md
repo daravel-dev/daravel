@@ -1681,7 +1681,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:bab03ced9005 -->
+<!-- sha256:d677025f5e1d -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1714,6 +1714,27 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrations`-nya, kecuali migrasi itu meng-override
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
+
+`migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
+terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
+dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
+barisnya, termasuk `users`, `personal_access_tokens`, dan `features`. Dua hal
+tetap ada:
+
+- **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
+  milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr
+  (`Migration not found`) lalu melanjutkan ke migrasi berikutnya.
+- **Tabel yang mungkin milik Laravel**: `cache`, `cache_locks`, `jobs`,
+  `job_batches`, `failed_jobs`, `notifications`, `sessions`, `activity_log`, dan
+  `media`. Tabel ini dihapus hanya bila kosong dan `migrations` tidak mencatat
+  migrasi lain yang, menurut namanya, membuat tabel itu, seperti
+  `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila
+  tidak dihapus, keluarannya menyebut perintah untuk menghapusnya. `sessions`
+  juga tetap ada di project buatan `dartisan new`, sebab `create_users_table` di
+  sana bernama sama dengan migrasi yang membuat `sessions` di Laravel. `migrate`
+  berikutnya memakai tabel itu apa adanya.
+
+`migrate:fresh` menghapus semua tabel.
 
 Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
 dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan

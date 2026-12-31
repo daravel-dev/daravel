@@ -105,7 +105,8 @@ workers share the one of their process. Against `memory`, what changes:
   the same rule holds. A value that cannot be sent between isolates (a closure, a socket)
   fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
-  whole server, the least recently used going first.
+  whole server. When it is full, expired ones make room; when there is none,
+  the least recently used goes.
 
 Locks, tags, `increment`, `remember`, `flexible`, the JWT denylist and
 sessions of the `cache` driver work on it as on `memory`; sessions read
@@ -349,6 +350,12 @@ fire until the loop ends.
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with
   `MaxAttemptsExceededException` without running, and the jobs behind it
   keep running (Laravel's increment fails there on MySQL).
+- A job that calls `ctx.release(delay)` and then throws, or runs out of time,
+  waits for that `delay` and not for its `backoff`, as in Laravel. On its last
+  try it fails.
+- `queue:retry all` leaves a job in `failed_jobs` that it cannot push back, such
+  as one on a queue connection that this application does not have, names it on
+  stderr and goes on with the others. It ends with exit code 1 then.
 - While the store of the `WithoutOverlapping` locks is down, its jobs do not
   run. Each try then waits 5 seconds before the next, later up to a minute (or
   the job's `backoff`, when that is longer), and does not count towards
@@ -606,13 +613,13 @@ does not stop:
   long as it takes jobs. A dispatch that is skipped
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
-- `queue:clear` gives back the unique locks of the jobs
-  that waited, which Laravel's does not; a job that a worker has reserved keeps
-  its lock until it is done. One that is pushed meanwhile stays, with its lock,
-  on the `database` queue; on Redis it stays, or goes and gives its lock back. A reservation older than
-  `retry_after` counts as a job that waits: a worker that blocks its isolate for
-  that long may be running it still, and the same id can then be dispatched
-  beside it.
+- `queue:clear` gives back the unique locks of the jobs that waited, which
+  Laravel's does not; a job that a worker has reserved keeps its lock until it
+  is done. One that is pushed meanwhile stays, with its lock, on the `database`
+  queue; on Redis it stays, or goes and gives its lock back. A reservation older
+  than `retry_after` counts as a job that waits: a worker that blocks its
+  isolate for that long may be running it still, and the same id can then be
+  dispatched beside it.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the

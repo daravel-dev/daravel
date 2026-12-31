@@ -1,30 +1,27 @@
-# Upgrading to 1.37
+# Upgrading to 1.38
 
-This page is for an application that runs on Daravel 1.36.x and moves to
-1.37. It names what needs a hand first, and what can surprise. Each item begins
+This page is for an application that runs on Daravel 1.37.x and moves to
+1.38. It names what needs a hand first, and what can surprise. Each item begins
 with what to do or what is so now, and concerns you only when you use what it
 names. The complete list is under "Upgrading can change what an application sees"
 in the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md);
-read there the notes of the add-on packages that you use. 1.37 requires Dart 3.14
-or later, as 1.36 does. An application still on 1.36.0 reads the notes of 1.36.1
-there too, and one on 1.35 does [Upgrading to 1.36](#upgrading-to-136) below first;
-you can then move to 1.37 in one step.
+read there the notes of the add-on packages that you use. 1.38 requires Dart 3.14
+or later, as 1.37 does. An application still on 1.36 does
+[Upgrading to 1.37](#upgrading-to-137) below first; you can then move to 1.38 in
+one step.
 
 Look at these first. No compiler and no start reports them:
 
-- **`dartisan migrate:rollback --step=N` in a script.** It takes back N migrations,
-  as in Laravel, and no longer N batches
-  ([below](#137-what-gives-another-result-without-an-error)).
-- **`truncate()` on PostgreSQL.** It is refused for a table that a foreign key refers
-  to; it emptied the tables that refer to it as well
-  ([below](#137-what-fails-while-it-runs)).
-- **Routes with `throttle` and `auth` or `can`, and routes that can answer the same
-  path.** The middleware run in Laravel's order, and another route may answer
-  ([below](#137-what-gives-another-result-without-an-error)).
-- **Stripe payments in UGX, BHD, JOD, KWD, OMR or TND.** They were charged too little
-  ([below](#137-what-gives-another-result-without-an-error)).
+- **Queued mailables that name a `queue` or `connection` of their own.** They go there
+  from `queue(...)` and `later(...)` too, and are not sent where no worker takes that queue
+  ([below](#138-what-gives-another-result-without-an-error)).
+- **`dartisan down` in a deploy script.** It holds the queue workers and the scheduler as
+  well ([below](#138-what-gives-another-result-without-an-error)).
+- **A script that starts the new server before it stops the old one**, with `APP_PROCESSES`
+  above 1 or `SERVER_SWAP=true`. The new one ends
+  ([below](#138-what-can-stop-the-start)).
 
-1.37 has no setting that you must change, and `dart fix` has nothing to do for it.
+1.38 has no setting that you must change, and `dart fix` has nothing to do for it.
 
 ## The steps
 
@@ -40,18 +37,19 @@ Look at these first. No compiler and no start reports them:
    dartisan doctor
    ```
 
-   By hand, name `^1.37.0` in `pubspec.yaml` for `daravel` and for every other
+   By hand, name `^1.38.0` in `pubspec.yaml` for `daravel` and for every other
    Daravel package, all of them together, and run `dart pub upgrade`.
 2. Repair what these commands name. `doctor` makes every singleton of the
    application, so run it where the database and Redis of your `.env` answer.
 3. Go through the lists below. The searches are `git grep`, which works the same
-   in every shell and looks at the files git tracks. A search that finds nothing
-   means the item does not concern you, unless the item says otherwise.
+   in every shell and looks at the files git tracks, so not at `.env`. A search that
+   finds nothing means the item does not concern you, unless the item says otherwise.
 4. If your project has an `AGENTS.md` made by Daravel, run
    `dartisan mcp:install` again: the file names the version the project uses.
 5. Run `dartisan doctor --production` with the settings of the server before the
-   deploy. 1.37 has no migration of its own.
-6. Restart the server with the first deploy of 1.37, also where a deploy swaps it
+   deploy: on the server, or with a copy of its `.env`. With `APP_ENV=local` it always
+   fails, since it leaves out most of what it is for. 1.38 has no migration of its own.
+6. Restart the server with the first deploy of 1.38, also where a deploy swaps it
    otherwise (`serve:swap`, `SIGHUP`, `systemctl reload`):
 
    ```bash
@@ -60,12 +58,150 @@ Look at these first. No compiler and no start reports them:
    ```
 
    A swap replaces the processes of the server and not their supervisor, which has
-   mends of its own in 1.37. With `CACHE_STORE=file`, stop all processes of 1.36
-   before those of 1.37 start: the two do not wait for each other's locks, so for
-   as long as both run, two of them can take one lock, or count one hit for two.
+   mends of its own in 1.38.
 
+## What changes in 1.38
 
-## What changes in 1.37
+### 1.38: what can stop the start
+
+- **Stop the old server before you start the new one, or use `serve:swap`**, with
+  `APP_PROCESSES` above 1 or `SERVER_SWAP=true`. A start beside a server of the same
+  application on this machine, with the same `APP_PORT` and `storage/`, fails after 2 seconds
+  and names the pid of the other one. It waited 12 seconds for the port and failed then, or
+  came up beside it. One that is stopping is waited for as before, so
+  `systemctl restart` needs nothing.
+- **Give two containers that share `storage/` a host name each, or an `APP_PORT` each**,
+  where they run such a server and were given the same host name. They count as one machine,
+  and the second does not start, unless the server has the same pid in both, such as 1.
+- **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
+  member named `parameters`. Rename yours; `dart analyze` names it.
+
+### 1.38: what fails while it runs
+
+- **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
+  `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
+  and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
+  ends too, and no longer the name.
+- **Catch a `ConnectionException` where a call with `Http` looks at the status only.** A gzip
+  answer that ends in the middle throws one, also with `sink` and `sinkToFile`, which then leave no
+  file. It was a successful response with half a body ([HTTP client](http-client.md)).
+- **`daravel_permission`: a role or a permission for a model that you have deleted** is a
+  `ModelNotFoundException`, a `404` in a request. Rows were written that nobody saw
+  ([Permissions](permissions.md#the-model)).
+- **`dartisan mcp:app --user=<id>` ends when nobody has that id** (`daravel_mcp`). It served every
+  message as a guest. Look at the settings of the desktop clients that start it.
+
+### 1.38: what gives another result, without an error
+
+- **See that a worker takes the queue that a mailable names**
+  (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` for one with
+  `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
+  `connection`, and `queue` by its `delay` too, as `send` did already; they used the default queue at
+  once. A name in the call itself goes before it: `queue(mail, queue: 'default')` keeps the old way.
+- **Look at what runs while the application is down**
+  (`git grep -nE "dartisan(\.dart)? +(down|up)\b|command\('(down|up)\b"`). After `dartisan down` a queue
+  worker finishes its job and takes no new one, and a scheduled task that is due is skipped and not
+  made up for, as in Laravel. So in a deploy script a `queue:work --stop-when-empty` after `down` ends
+  without a job: run it before, or with `--force`. For what has to go on, there are:
+  - `queue:work --force`, and `force: true` in a `SupervisorPlan` of Horizon. The embedded worker has
+    no such setting: run `queue:work --force` beside the server;
+  - `evenInMaintenanceMode()` on a task, such as a backup. A task that ends the maintenance itself,
+    `schedule.command('up')`, needs it, or the application stays down.
+
+  `down` does not wait for the jobs that run. What must not meet one still needs the workers stopped
+  ([Maintenance mode](deployment.md#maintenance-mode)).
+- **Look at `HTTP_MAX_QUEUE_DELAY` if you set it yourself, and at alerts on its warning**
+  (`git grep -nE "HTTP_MAX_QUEUE_DELAY|event loop .*behind"`). Nobody is refused in a burst that
+  is over within three times the limit, 1.5 seconds with the default. For refusals as early as before,
+  set a third of what a burst may take. In a storm there are more `503` than before, where clients ran
+  into their timeouts. The warning says `a request has waited 612ms for the event loop` or
+  `one more request would wait 512ms for the event loop, behind 480 others`; it said
+  `event loop 612ms behind` ([A burst and a storm](deployment.md#a-burst-and-a-storm)).
+- **Send the alias of a range, or take the `.alias()` out**
+  (`git grep -nE "Filter\.(range|dateRange)\("`, `daravel_teorion`). `Filter.range().alias('v')` reads
+  `v_min` and `v_max` now, and no longer `views_min` and `views_max`: a client that sends those gets the
+  listing without that filter. The `.withDefault(...)` of both filters had no effect either, and has
+  one now ([Filters](query-filters.md#filters)).
+- **Look at the output of `migrate:rollback` and `migrate:reset` in a script**
+  (`git grep -nE "migrate:(rollback|reset)"`). Two things are said on stderr where the command stopped,
+  or dropped a table:
+  - It passes over a migration that is recorded and not in `withMigrations()`, one of Laravel's say.
+  - `cache`, `cache_locks`, `jobs`, `job_batches` and `failed_jobs` stay while they have rows, or while a
+    migration of Laravel's that makes them is recorded; so do `notifications`, `sessions`, `activity_log`
+    and `media`. An empty one that stays can be in the way of a later migration of Laravel's that makes
+    it: drop it first ([Database](database.md#migrations)).
+- **Fake in each test, or in a `setUp`, what the test must not send**
+  (`git grep -nE "(Mail|Notifications|Broadcast|Storage)\.fake\(" -- test`). `refreshDatabase` takes these
+  fakes out after the test that made them; they stayed for the rest of the file. Those of a `setUpAll` are
+  there for each test.
+- **A job that calls `ctx.release(delay)` and then throws waits for that `delay`**
+  (`git grep -n "ctx.release("`), as in Laravel. It waited for its `backoff`, so without one it ran again
+  at once.
+- **JSON:API: find a shared object of a many-to-many relation once in `included`**
+  (`git grep -n "JsonApiRelationship"`), in the clients too; it was there once for each parent. The
+  `relationships` of each parent name it as before. And a relation that only `?include=` loaded is no
+  longer among the attributes of a resource whose `toArray` is `resource.toJson()`.
+- **A `MAIL_SCHEME` other than `smtp` and `smtps` gets a warning** at boot and from `dartisan doctor`. It
+  counts as `smtp`, as before: `MAIL_SCHEME=tls` does not require TLS ([Mail](mail.md#configuration)).
+
+### 1.38: new names
+
+- **`ClearedLocksQueueDriver` and `ForeignJobException`** are new in `package:daravel`. Rename yours, or hide
+  the package's name in the import, where `dart analyze` reports a clash. `QueueManager.retryFailed` throws
+  the second for a failed job of Laravel's whose connection is not a `jobs` table here.
+- **`isDownForMaintenance`** is a new parameter of `QueueManager` and `Scheduler`. Give it to one that you
+  make yourself; without it `dartisan down` does not hold that one.
+
+## Back to 1.37
+
+Your code goes back together with the packages: `evenInMaintenanceMode()`, `force:` in a `SupervisorPlan`,
+`keysFromEnv:` and the new names do not compile with 1.37.
+
+- **On the server**, point `current` at the previous release and restart the server, the workers and
+  the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)), not with a swap: the
+  supervisor would stay the one of 1.38.
+- **In the project**, put back the revision from before the upgrade, with its `pubspec.yaml` and
+  `pubspec.lock`, and run `dart pub get --enforce-lockfile`. A bundle built with 1.38 must not be
+  deployed any more: build again.
+- **In scripts and unit files**, take `--force` out of `queue:work`, which 1.37 does not know. `dartisan down`
+  stops requests only again: stop the workers and the scheduler yourself.
+
+1.38 has no migration of its own, so there is none to roll back, and no new setting for `.env`. Servers and
+workers of both versions can run side by side on one database and one Redis while you change over, and while
+you go back; as long as they do, `dartisan down` holds only the workers of 1.38.
+
+## Upgrading to 1.37
+
+This part is for an application that runs on Daravel 1.36.x, whether it stops at
+1.37 or goes on to a later one. Each item begins with what to do or what is so now,
+and concerns you only when you use what it names. 1.37 requires Dart 3.14 or later,
+as 1.36 does. An application still on 1.36.0 reads the notes of 1.36.1 in the
+[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md) too, and
+one on 1.35 does [Upgrading to 1.36](#upgrading-to-136) below first.
+
+The steps are [those above](#the-steps). To stop at 1.37, name
+`">=1.37.0 <1.38.0"` for every Daravel package by hand and run `dart pub upgrade`:
+`^1.37.0` takes the later ones too. 1.37 has no migration of its own, and no setting
+that you must change.
+
+Restart the server with the first deploy, and do not swap it: the supervisor has mends
+of its own in 1.37. With `CACHE_STORE=file`, stop all processes of 1.36 before those of
+the new version start: the two do not wait for each other's locks, so for as long as
+both run, two of them can take one lock, or count one hit for two.
+
+Look at these first. No compiler and no start reports them:
+
+- **`dartisan migrate:rollback --step=N` in a script.** It takes back N migrations,
+  as in Laravel, and no longer N batches
+  ([below](#137-what-gives-another-result-without-an-error)).
+- **`truncate()` on PostgreSQL.** It is refused for a table that a foreign key refers
+  to; it emptied the tables that refer to it as well
+  ([below](#137-what-fails-while-it-runs)).
+- **Routes with `throttle` and `auth` or `can`, and routes that can answer the same
+  path.** The middleware run in Laravel's order, and another route may answer
+  ([below](#137-what-gives-another-result-without-an-error)).
+- **Stripe payments in UGX, BHD, JOD, KWD, OMR or TND.** They were charged too little
+  ([below](#137-what-gives-another-result-without-an-error)).
 
 ### 1.37: what can stop the start
 
@@ -75,14 +211,14 @@ Look at these first. No compiler and no start reports them:
 - **Give two migrations of one `name` a name each**: that of its file for the one that
   has not run. `migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` stop
   before they do anything; the second one never ran until now.
-- **Do not say one key twice in old migrations**: `table.unique(['email'])` after
+- **Do not define one key twice in old migrations**: `table.unique(['email'])` after
   `.unique().change()`, or an `ADD PRIMARY KEY` after `table.primary([...])`. The first of
   the two makes the key now, so the second fails on a new database (CI, `migrate:fresh`).
   Take one of them out.
 - **Use the `database` or `redis` queue with an embedded scheduler.** `--embed-scheduler`
   (`SERVER_EMBED_SCHEDULER=true`) does not start with `QUEUE_CONNECTION=memory` or
   `QUEUE_UNIQUE_LOCK_STORE=memory`: the jobs of the schedule were lost there.
-- **Give a queued listener once.** The same one in two calls of `withEvents` stops the start
+- **Register a queued listener once.** The same one in two calls of `withEvents` stops the start
   (`Queued listener [...] is registered twice.`); only the last call counted.
 - **Put what the route bindings follow before `can` in `m.priority([...])`**
   (`git grep -n "priority(\["`). The other way round the policy got the id in place of the
@@ -121,7 +257,7 @@ Look at these first. No compiler and no start reports them:
   `StateError`. They wrote every row that the query matched.
 - **A `save()` with another primary key whose row is gone** throws a
   `ModelNotFoundException`; it returned `true`.
-- **A `catch` around a query that waits for a `QueryException` of your own `DB.listen`
+- **A `catch` around a query that expects a `QueryException` of your own `DB.listen`
   listener** no longer gets one: what the listener throws comes out as it is.
 - **Give a call to a coordinator service of your own the `timeout` that it needs.** With one
   isolate it ends after a second too, as with several; it waited.
@@ -164,7 +300,7 @@ Look at these first. No compiler and no start reports them:
 - **Leave out a second `withEvents`, `withSchedule`, `withRateLimits` or `withJobs`** where it was
   there to replace the first (`git grep -nE "\.with(Events|Schedule|RateLimits|Jobs)\("`). All of
   them count, so the same listeners given twice run twice.
-- **Say `.unique().change()`, `.index().change()` and `table.primary([...])` of old migrations again**
+- **Repeat the `.unique().change()`, `.index().change()` and `table.primary([...])` of old migrations**
   in a new one (`git grep -nE "(unique|index|primary)\(\)\.change\(|\.primary\(\["`). They made no key
   on most databases, without a word, and a migration that has run is not run again.
   `dartisan schema:diff` names the keys that a database lacks. On a new database the old migration
@@ -220,7 +356,7 @@ Look at these first. No compiler and no start reports them:
   and `ProfileCommand` in `package:dartisan_cli`. Rename yours, or hide the package's name in the
   import, where `dart analyze` reports a clash.
 
-## Back to 1.36
+### Back to 1.36
 
 Your code goes back together with the packages: `truncate(cascade: true)`, `listDirectory` and the
 other new names do not compile with 1.36.
