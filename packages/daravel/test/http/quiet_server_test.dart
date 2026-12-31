@@ -210,10 +210,13 @@ void main() {
     await serve();
     await openStream();
     // One write is some 20 ms of it: looked for every so often it can be missed.
-    while (!engine.lagTimerActive) {
+    final waited = Stopwatch()..start();
+    do {
       events.add('data: 1\n\n'.codeUnits);
       await Future<void>.delayed(Duration.zero);
-    }
+    } while (!engine.lagTimerActive &&
+        waited.elapsed < const Duration(seconds: 5));
+    expect(engine.lagTimerActive, isTrue);
     _block(_limit * 2);
     expect(engine.queueDelay, greaterThan(_limit));
     expect(await status('/fast'), anyOf(200, 503));

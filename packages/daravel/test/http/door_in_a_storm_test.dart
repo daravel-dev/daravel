@@ -332,7 +332,9 @@ void main() {
           isResting = true;
           clock.reset();
           final burst = [for (var n = 0; n < 100; n++) get(clock)];
-          while (engine.inFlight + engine.shedRequests < 100) {
+          // One that the system refused never comes: then once more.
+          while (engine.inFlight + engine.shedRequests < 100 &&
+              clock.elapsedMilliseconds < 5 * limitMs) {
             await Future<void>.delayed(const Duration(milliseconds: 1));
           }
           final took = clock.elapsedMilliseconds;

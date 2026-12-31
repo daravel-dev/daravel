@@ -167,12 +167,18 @@ void main() {
         // All are here before the first is done: of who came one after the
         // other a slow machine made a storm.
         held = Completer<void>();
+        final before = engine.shedRequests;
+        final asked = [ask('/held')];
+        // Before any other, which would be done with before the last is here.
+        await inFlight(1);
         clock
           ..reset()
           ..start();
-        final before = engine.shedRequests;
-        final asked = [ask('/held'), for (var i = 0; i < 59; i++) get(1)];
+        asked.addAll([for (var i = 0; i < 59; i++) get(1)]);
         while (engine.inFlight + engine.shedRequests - before < 60) {
+          if (clock.elapsed > const Duration(seconds: 10)) {
+            fail('${engine.inFlight} in flight, not 60');
+          }
           await Future<void>.delayed(const Duration(milliseconds: 1));
         }
         clock.stop();
