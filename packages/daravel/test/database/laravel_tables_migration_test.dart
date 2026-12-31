@@ -85,6 +85,22 @@ void main() {
     expect(await found(), ['jobs', 'job_batches', 'failed_jobs']);
   });
 
+  test('a rollback leaves the empty notifications that a migration of Laravel '
+      'made', () async {
+    final migrator = Migrator(db, const [CreateNotificationsTable()]);
+    await migrator.install();
+    await schema.create('notifications', (table) => table.uuid('id').primary());
+    await db.table('migrations').insert({
+      'migration': '2024_05_06_000000_create_notifications_table',
+      'batch': 1,
+    });
+    await migrator.run();
+
+    expect(await migrator.rollback(), hasLength(1));
+
+    expect(await schema.hasTable('notifications'), isTrue);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();
