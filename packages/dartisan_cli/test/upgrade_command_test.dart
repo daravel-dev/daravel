@@ -1050,6 +1050,37 @@ final class Report {
   String? get queue => 'mail';
 }
 ''');
+      for (final (index, field) in [
+        "final queue = 'mail';",
+        "var queue = 'mail';",
+        "String? queue = 'mail';",
+        "late final queue = 'mail';",
+        'late String connection;',
+        "final QueueName queue = QueueName('mail');",
+        "@override final queue = 'mail';",
+        'final delay = const Duration(minutes: 1);',
+      ].indexed) {
+        final text =
+            'class Mail$index extends Mailable with ShouldQueue {\n'
+            '  $field\n'
+            '}\n';
+        write('lib/mail/field.dart', text);
+        expect(
+          upgradeNotes(project.path, from: '1.37.2', to: '1.38.0').single,
+          startsWith('${of('lib/mail/field.dart')}, '),
+          reason: field,
+        );
+      }
+      // Of a method, and of the class: not what the mail is queued by.
+      write('lib/mail/field.dart', '''
+class PlainMail extends Mailable with ShouldQueue {
+  static const queue = 'mail';
+  Content content() {
+    final queue = 'none';
+    return Content(queue);
+  }
+}
+''');
       write(
         'test/mail_test.dart',
         'final class A extends Mailable with ShouldQueue {\n'
@@ -1107,6 +1138,29 @@ final class Report {
           ),
           contains('serve:swap'),
         ),
+      ]);
+    });
+
+    test('an .env that is a link to a shared one is read for that', () {
+      final outside = Directory.systemTemp.createTempSync('upgrade_shared');
+      addTearDown(() => outside.deleteSync(recursive: true));
+      File(p.join(outside.path, 'app.env'))
+          .writeAsStringSync('APP_PROCESSES=4\n');
+      File(p.join(outside.path, 'deploy.sh'))
+          .writeAsStringSync('dartisan down\n');
+      try {
+        Link(p.join(project.path, '.env'))
+            .createSync(p.join(outside.path, 'app.env'));
+      } on FileSystemException {
+        // Windows without the privilege to create links.
+        markTestSkipped('links cannot be created here');
+        return;
+      }
+      // Any other link is not followed.
+      Link(p.join(project.path, 'deploy.sh'))
+          .createSync(p.join(outside.path, 'deploy.sh'));
+      expect(upgradeNotes(project.path, from: '1.37.0', to: '1.38.0'), [
+        startsWith('.env: a server with APP_PROCESSES'),
       ]);
     });
 

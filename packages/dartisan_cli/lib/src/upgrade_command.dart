@@ -836,8 +836,14 @@ final RegExp _queuedClass = RegExp(
   r'\bclass\s+\w+[^{};]*?\bextends\s+(?!Notification\b)[^{]*\bShouldQueue\b'
   r'[^{]*\{',
 );
+
+/// A getter, or a field: one with less than the indent of a method's body.
 final RegExp _ownQueue = RegExp(
-  r'\b(?:get|final\s+(?:String|Duration)\??)\s+(?:queue|connection|delay)\b',
+  r'\b(?:get|final\s+(?:String|Duration)\??)\s+(?:queue|connection|delay)\b|'
+  r'^[ \t]{0,3}(?:@\w+\s+)*(?:late\s+)?(?:(?:final|var)\s+)?'
+  r'(?!(?:static|const|return)\b)(?:[\w.<>]+\??\s+)?'
+  r'(?:queue|connection|delay)\s*[=;]',
+  multiLine: true,
 );
 
 /// `migrate:rollback` with a number of steps.
@@ -966,7 +972,8 @@ final RegExp _scriptName = RegExp(
 );
 
 /// The files under [path] whose name [takes] takes, as [_dartFiles] walks
-/// them; the [hidden] directories are entered too.
+/// them; the [hidden] directories are entered too. An `.env` that is a link is
+/// read: a deploy often shares one.
 List<File> _files(
   String path,
   bool Function(String name) takes, {
@@ -995,13 +1002,14 @@ List<File> _files(
             name != 'node_modules') {
           directories.add(entry);
         }
-      } else if (entry is File &&
+      } else if ((entry is File ||
+              entry is Link && p.basename(entry.path).startsWith('.env')) &&
           takes(p.basename(entry.path)) &&
           // Listed as a File too, a named pipe or a socket would block
           // the read of the file.
-          FileSystemEntity.typeSync(entry.path, followLinks: false) ==
+          FileSystemEntity.typeSync(entry.path, followLinks: entry is Link) ==
               FileSystemEntityType.file) {
-        files.add(entry);
+        files.add(File(entry.path));
       }
     }
   }
