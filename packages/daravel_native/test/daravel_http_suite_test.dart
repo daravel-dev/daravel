@@ -74,6 +74,8 @@ import '../../daravel/test/http/json_stream_test.dart' as http_json_stream;
 import '../../daravel/test/http/kernel_test.dart' as http_kernel;
 import '../../daravel/test/http/late_body_read_socket_test.dart'
     as http_late_body_read_socket;
+import '../../daravel/test/http/line_before_handlers_test.dart'
+    as http_line_before_handlers;
 import '../../daravel/test/http/maintenance_cache_driver_test.dart'
     as http_maintenance_cache_driver;
 import '../../daravel/test/http/maintenance_mode_test.dart'
@@ -321,6 +323,7 @@ void main() {
     'http/late_body_read_socket_test.dart',
     http_late_body_read_socket.main,
   );
+  group('http/line_before_handlers_test.dart', http_line_before_handlers.main);
   group(
     'http/maintenance_cache_driver_test.dart',
     http_maintenance_cache_driver.main,
