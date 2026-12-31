@@ -7,6 +7,8 @@ import 'package:daravel_reverb/daravel_reverb.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/http/support/engine.dart';
+
 final String secretA = 'a' * 32;
 final String secretB = 'b' * 32;
 
@@ -516,7 +518,7 @@ void main() {
     final stats = (await TestClient(dashboard).get('/reverb/api/stats'))
         .jsonMap;
     expect(((stats['apps']! as Map)['42']! as Map)['connections'], 1);
-  });
+  }, skip: dartIoOnly('relic_native serves no WebSocket'));
 
   test('REVERB_METRICS_URL that does not answer: 503 "Metrics unreachable" '
       'within the timeout, the token and the URL never shown', () async {
@@ -622,20 +624,24 @@ void main() {
   test('REVERB_METRICS_URL with a body that does not end: 503, and no '
       'more of it is read than metrics can be', () async {
     var sent = 0;
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
+    // A plain socket: a HttpServer goes on taking what is written to a
+    // connection that its client has closed, and nothing would tell it.
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
     final line = utf8.encode('reverb_connections{app="42"} 1\n' * 32768);
-    server.listen((r) async {
+    server.listen((socket) async {
+      socket.listen((_) {}, onError: (Object _) {});
       try {
-        r.response.bufferOutput = false;
+        socket.write('HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n');
         while (sent < 256 << 20) {
-          r.response.add(line);
-          await r.response.flush();
+          socket.add(line);
+          await socket.flush();
           sent += line.length;
         }
-        await r.response.close();
       } on Object {
         // The dashboard closed the connection.
+      } finally {
+        socket.destroy();
       }
     });
     final app = await booted(

@@ -4,7 +4,8 @@
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. The files of packages/daravel_session that send
-// requests run too: what a browser gets of a session is headers. Left out:
+// requests run too: what a browser gets of a session is headers. So do the
+// dashboards of Horizon, Pulse and Reverb. Left out:
 // the WebSocket and realtime files (core_websocket_suite_test.dart, on the
 // backend that serves them), the framing filter in front of dart:io's parser, the HTTP
 // client's own files, and those that start a server process of their own
@@ -243,6 +244,31 @@ import '../../daravel_session/test/user_id_outage_test.dart'
 import '../../daravel_session/test/validation_redirect_test.dart'
     as session_validation_redirect;
 import '../../daravel_session/test/web_routes_test.dart' as session_web_routes;
+import '../../daravel_session/test/csrf_except_test.dart'
+    as session_csrf_except;
+import '../../daravel_session/test/database_gc_refresh_test.dart'
+    as session_database_gc_refresh;
+import '../../daravel_session/test/database_outage_test.dart'
+    as session_database_outage;
+import '../../daravel_session/test/error_page_outage_test.dart'
+    as session_error_page_outage;
+import '../../daravel_session/test/malformed_cookie_test.dart'
+    as session_malformed_cookie;
+import '../../daravel_session/test/previous_url_test.dart'
+    as session_previous_url;
+import '../../daravel_session/test/sweep_failure_test.dart'
+    as session_sweep_failure;
+import '../../daravel_session/test/sweep_transaction_test.dart'
+    as session_sweep_transaction;
+import '../../daravel_session/test/text_key_remember_test.dart'
+    as session_text_key_remember;
+import '../../daravel_horizon/test/dashboard_gate_test.dart'
+    as horizon_dashboard_gate;
+import '../../daravel_horizon/test/maintenance_unknown_test.dart'
+    as horizon_maintenance_unknown;
+import '../../daravel_horizon/test/routes_test.dart' as horizon_routes;
+import '../../daravel_pulse/test/pulse_test.dart' as pulse_pulse;
+import '../../daravel_reverb/test/dashboard_test.dart' as reverb_dashboard;
 import 'support/backend.dart';
 
 void main() {
@@ -496,4 +522,24 @@ void main() {
     session_validation_redirect.main,
   );
   group('session/web_routes_test.dart', session_web_routes.main);
+  group('session/csrf_except_test.dart', session_csrf_except.main);
+  group(
+    'session/database_gc_refresh_test.dart',
+    session_database_gc_refresh.main,
+  );
+  group('session/database_outage_test.dart', session_database_outage.main);
+  group('session/error_page_outage_test.dart', session_error_page_outage.main);
+  group('session/malformed_cookie_test.dart', session_malformed_cookie.main);
+  group('session/previous_url_test.dart', session_previous_url.main);
+  group('session/sweep_failure_test.dart', session_sweep_failure.main);
+  group('session/sweep_transaction_test.dart', session_sweep_transaction.main);
+  group('session/text_key_remember_test.dart', session_text_key_remember.main);
+  group('horizon/dashboard_gate_test.dart', horizon_dashboard_gate.main);
+  group(
+    'horizon/maintenance_unknown_test.dart',
+    horizon_maintenance_unknown.main,
+  );
+  group('horizon/routes_test.dart', horizon_routes.main);
+  group('pulse/pulse_test.dart', pulse_pulse.main);
+  group('reverb/dashboard_test.dart', reverb_dashboard.main);
 }
