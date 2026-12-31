@@ -189,6 +189,16 @@ final class Headers implements Loggable {
     _values[name] = <String>[value];
   }
 
+  /// [setOwn] where [name] is not there yet: whether it was not.
+  @internal
+  bool setOwnIfAbsent(String name, String value) {
+    if (_values[name] != null) {
+      return false;
+    }
+    setOwn(name, value);
+    return true;
+  }
+
   /// [set] for a constant [name] in lower case: only [value] is checked.
   @internal
   void setChecked(String name, String value) {

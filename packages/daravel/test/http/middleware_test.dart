@@ -302,6 +302,27 @@ void main() {
       expect(json.headers.has('x-frame-options'), isFalse);
       expect(json.headers.has('strict-transport-security'), isFalse);
     });
+
+    test('leaves a response alone that the application keeps', () async {
+      const middleware = SecurityHeadersMiddleware();
+      final kept = Response.html('<p>kept</p>');
+      final before = kept.headers.toSingleValueMap();
+      final secure = Request.fake(headers: {'authorization': 'Bearer x'})
+        ..applyForwarded(scheme: 'https');
+      final first = await _run(middleware, secure, kept);
+      expect(first.headers['strict-transport-security'], isNotNull);
+      expect(first.headers['cache-control'], 'no-store');
+      expect(kept.headers.toSingleValueMap(), before);
+
+      // The next request with it gets nothing of the one before.
+      final second = await _run(middleware, Request.fake(), kept);
+      expect(second.headers.has('strict-transport-security'), isFalse);
+      expect(second.headers.has('cache-control'), isFalse);
+      expect(second.headers['x-frame-options'], 'DENY');
+
+      // One that lacks nothing is given on as it is.
+      expect(await _run(middleware, Request.fake(), second), same(second));
+    });
   });
 
   group('input normalization', () {
