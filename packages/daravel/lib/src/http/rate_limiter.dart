@@ -1712,6 +1712,9 @@ final class ThrottleMiddleware
       return response;
     }
     throttledOf[request] = counted.outer;
+    if (counted.limit == null) {
+      return response;
+    }
     final own = response.isOwn
         ? response
         : response.withOwnHeaders(response.headers.copy());
@@ -1766,14 +1769,12 @@ final class ThrottleMiddleware
       }
       least = _stricter(least, result);
     }
-    if (least != null) {
-      throttledOf[request] = Throttled(
-        this,
-        least.limit,
-        least.remaining,
-        throttledOf[request],
-      );
-    }
+    throttledOf[request] = Throttled(
+      this,
+      least?.limit,
+      least?.remaining,
+      throttledOf[request],
+    );
     return null;
   }
 

@@ -1,5 +1,7 @@
 /// What a `throttle` middleware has counted for a request: kept beside the
-/// request until its response comes by ([throttledOf]).
+/// request until its response comes by ([throttledOf]). Each that lets the
+/// request go on keeps one, also when no limit was there to count under, so
+/// that each takes its own when the response comes back.
 final class Throttled {
   /// Counted by the middleware [by], in front of what [outer] is of.
   const Throttled(this.by, this.limit, this.remaining, this.outer);
@@ -7,11 +9,11 @@ final class Throttled {
   /// The middleware, which alone reads this.
   final Object by;
 
-  /// The attempts allowed under its strictest limit.
-  final int limit;
+  /// The attempts allowed under its strictest limit; null for no limit.
+  final int? limit;
 
   /// Those left.
-  final int remaining;
+  final int? remaining;
 
   /// What the middleware around it have counted.
   final Throttled? outer;

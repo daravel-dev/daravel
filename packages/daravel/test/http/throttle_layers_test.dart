@@ -25,6 +25,7 @@ void main() {
   }
 
   setUp(() async {
+    var wavered = false;
     Response busy(Request request, Map<String, String> headers) =>
         Response.text('busy', status: 503, headers: headers);
     app = Application.configure()
@@ -46,6 +47,11 @@ void main() {
               ],
             )
             ..define('none', (_) => null)
+            // One limit for every other time that it is asked.
+            ..define(
+              'wavering',
+              (_) => (wavered = !wavered) ? Limit.perMinute(100).by(8) : null,
+            )
             ..define('failing', (_) => throw StateError('$shared'))
             ..define(
               'busy',
@@ -67,6 +73,8 @@ void main() {
             route('/inside', ['throttle:wide', 'throttle:failing']);
             const twice = ThrottleMiddleware(limiterName: 'wide');
             route('/twice', [twice, const _Again(twice)]);
+            const wavering = ThrottleMiddleware(limiterName: 'wavering');
+            route('/wavering', const [wavering, _Fresh(), _Again(wavering)]);
             route('/seen', ['throttle:narrow', const _Seen(), 'throttle:wide']);
             r
                 .get('/throws', (_) => throw const HttpException(418, 'tea'))
@@ -180,6 +188,13 @@ void main() {
     ]);
   });
 
+  test('nor does one that counted nothing tell the count of another', () async {
+    expect(await get('/wavering'), [
+      200,
+      {'limit': '100', 'remaining': '99'},
+    ]);
+  });
+
   test('a count in this isolate is made without a future', () async {
     await app.run(() async {
       const layer = ThrottleMiddleware(limiterName: 'wide');
@@ -205,6 +220,17 @@ final class _Seen implements Middleware {
       '${headers.first('x-ratelimit-remaining')} of '
           '${headers.first('x-ratelimit-limit')}',
     );
+  }
+}
+
+/// Answers for itself, once what stands behind it has.
+final class _Fresh implements Middleware {
+  const _Fresh();
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    await next(request);
+    return Response.text('fresh');
   }
 }
 
