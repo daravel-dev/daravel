@@ -15,8 +15,14 @@ final class _Mark extends Job {
   @override
   Map<String, Object?> toJson() => const {};
   @override
-  Future<void> handle(JobContext ctx) async =>
-      File(p.join(_base, 'ran-${ctx.queue}')).writeAsStringSync('');
+  Future<void> handle(JobContext ctx) async {
+    // The jobs of this queue stay until the test has seen its workers.
+    while (ctx.queue == 'scaled' &&
+        !File(p.join(_base, 'enough')).existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    File(p.join(_base, 'ran-${ctx.queue}')).writeAsStringSync('');
+  }
 }
 
 /// Top-level, so worker isolates can build it.
@@ -74,6 +80,7 @@ void main() {
       }
       await Queue.push(const _Mark(), queue: 'forced');
     });
+    var evaluated = 0;
     final master = HorizonMaster(
       downApp,
       const HorizonConfig(
@@ -113,11 +120,17 @@ void main() {
       isDownForMaintenance: app.container
           .make<QueueManager>()
           .isDownForMaintenance,
+      onEvent: (name, data) {
+        if (name == 'SupervisorLooped' && data['plan'] == 'scaled') {
+          evaluated++;
+        }
+      },
     );
     addTearDown(() => master.stop(timeout: const Duration(seconds: 20)));
     await master.start();
     await until(() => ran('forced'), 'the job of the forced supervisor');
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    final before = evaluated;
+    await until(() => evaluated >= before + 2, 'an evaluation from its start');
     expect(ran('held'), isFalse, reason: 'the application is down');
     int workers(String plan) =>
         ((master.status()['supervisors']! as Map)[plan] as List).length;
@@ -125,7 +138,9 @@ void main() {
 
     await app.maintenanceMode.deactivate();
     await until(() => ran('held'), 'the held job after `up`');
-    await until(() => ran('scaled'), 'a job of the third after `up`');
+    await until(() => workers('scaled') > 1, 'more workers after `up`');
+    File(p.join(_base, 'enough')).writeAsStringSync('');
+    await until(() => ran('scaled'), 'a job of theirs');
     await master.stop(timeout: const Duration(seconds: 20));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
