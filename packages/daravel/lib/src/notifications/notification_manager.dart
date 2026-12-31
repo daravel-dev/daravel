@@ -219,12 +219,15 @@ final class DatabaseNotification {
     : id = '${row['id']}',
       type = '${row['type']}',
       data = switch (row['data']) {
-        final String text => (jsonDecode(text) as Map).cast<String, Object?>(),
-        final Map<Object?, Object?> map => map.cast<String, Object?>(),
-        _ => const <String, Object?>{},
+        final String text => _data(jsonDecode(text)),
+        final value => _data(value),
       },
       readAt = _date(row['read_at']),
       createdAt = _date(row['created_at']);
+
+  /// Laravel writes an empty array as `[]`.
+  static Map<String, Object?> _data(Object? value) =>
+      value is Map ? value.cast<String, Object?>() : const <String, Object?>{};
 
   /// The notification's UUID.
   final String id;

@@ -34,6 +34,16 @@ void main() {
     );
   });
 
+  test("the data that Laravel writes for an empty array is no data", () {
+    final row = {'id': 'x', 'type': 'y', 'read_at': null, 'created_at': null};
+    for (final data in ['[]', 'null', <Object?>[]]) {
+      expect(
+        DatabaseNotification.fromRow({...row, 'data': data}).data,
+        isEmpty,
+      );
+    }
+  });
+
   test('null, a DateTime and text that is not a date', () {
     final date = DateTime.utc(2026, 10, 26, 8);
     expect(_row(null).createdAt, isNull);
