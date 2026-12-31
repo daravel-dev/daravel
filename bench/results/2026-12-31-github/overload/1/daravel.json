@@ -1,0 +1,168 @@
+{
+  "meta": {
+    "engine": "io",
+    "date": "2026-12-31T04:21:16.548115Z",
+    "dart": "3.14.5",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ],
+    "database": "sqlite"
+  },
+  "startup": [
+    {
+      "isolates": 1,
+      "startup_ms": 8.883,
+      "startup_quartiles_ms": [
+        8.767,
+        8.943
+      ],
+      "starts": 31,
+      "rss_idle_kb": 21668
+    }
+  ],
+  "zone": {
+    "bare_zone_ns": 95,
+    "scope_ns": 517,
+    "scope_plus_facade_ns": 588,
+    "zone_overhead_ns": 422
+  },
+  "results": [
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 202395,
+      "errors": 0,
+      "rps": 40461,
+      "p50_us": 1565,
+      "p95_us": 1671,
+      "p99_us": 1718,
+      "server_cores": 1.0,
+      "client_cores": 1.01,
+      "client_limit": 3
+    },
+    {
+      "scenario": "11-overload-unlimited",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 0,
+      "max_queue_delay_ms": 0,
+      "requests": 117656,
+      "errors": 0,
+      "rps": 23429,
+      "p50_us": 21887,
+      "p95_us": 22260,
+      "p99_us": 22487,
+      "client_cores": 0.47,
+      "client_limit": 3
+    },
+    {
+      "scenario": "11-overload-default",
+      "isolates": 1,
+      "connections": 512,
+      "requests": 116662,
+      "errors": 0,
+      "rps": 23231,
+      "p50_us": 22074,
+      "p95_us": 22381,
+      "p99_us": 23015,
+      "client_cores": 0.47,
+      "client_limit": 3
+    },
+    {
+      "scenario": "11-overload-in-flight",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 0,
+      "requests": 117459,
+      "errors": 0,
+      "rps": 23390,
+      "p50_us": 21922,
+      "p95_us": 22285,
+      "p99_us": 22613,
+      "client_cores": 0.46,
+      "client_limit": 3
+    },
+    {
+      "scenario": "11-overload-queue-delay",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 50,
+      "requests": 116575,
+      "errors": 0,
+      "rps": 23212,
+      "p50_us": 22078,
+      "p95_us": 22497,
+      "p99_us": 22981,
+      "client_cores": 0.46,
+      "client_limit": 3
+    },
+    {
+      "scenario": "12-open-loop-unlimited",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 24833,
+      "offered_rps": 37250,
+      "max_in_flight": 0,
+      "max_queue_delay_ms": 0,
+      "requests": 167588,
+      "errors": 18658,
+      "rps": 33518,
+      "p50_us": 1230010,
+      "p95_us": 2359939,
+      "p99_us": 2466210
+    },
+    {
+      "scenario": "12-open-loop-default",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 24833,
+      "offered_rps": 37250,
+      "requests": 169656,
+      "errors": 16590,
+      "rps": 33931,
+      "p50_us": 1141700,
+      "p95_us": 2305442,
+      "p99_us": 2418952
+    },
+    {
+      "scenario": "12-open-loop-in-flight",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 24833,
+      "offered_rps": 37250,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 0,
+      "requests": 172737,
+      "errors": 13509,
+      "rps": 34547,
+      "p50_us": 1095088,
+      "p95_us": 2212114,
+      "p99_us": 2336280
+    },
+    {
+      "scenario": "12-open-loop-queue-delay",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 24833,
+      "offered_rps": 37250,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 50,
+      "requests": 169806,
+      "errors": 16440,
+      "rps": 33961,
+      "p50_us": 1136449,
+      "p95_us": 2291526,
+      "p99_us": 2414537
+    }
+  ],
+  "targets": {
+    "overload_p99_isolates_1": "22487 → 22981 µs with HTTP_MAX_QUEUE_DELAY=50ms (target ≤ 50% of unlimited; goodput 99%, target ≥ 90%)",
+    "open_loop_isolates_1": "37250 req/s offered (capacity 24833); default: p99 2466210 → 2418952 µs, goodput 101%; in-flight: p99 2466210 → 2336280 µs, goodput 103%; queue-delay: p99 2466210 → 2414537 µs, goodput 101% (targets: p99 ≤ 50% of unlimited, goodput ≥ 90%)"
+  }
+}

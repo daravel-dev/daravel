@@ -1,0 +1,76 @@
+{
+  "start": "2026-12-31T04:49:51.097Z",
+  "end": "2026-12-31T04:54:51.395Z",
+  "window": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": true,
+    "p50_ms": 1.8058239999999999,
+    "p95_ms": 2.1668038,
+    "p99_ms": 2.5540245599999998
+  },
+  "window_successful_only": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": false,
+    "p50_ms": 1.8058239999999999,
+    "p95_ms": 2.1668038,
+    "p99_ms": 2.5540245599999998
+  },
+  "totals": {
+    "successful": 14997,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "passed_checks": 29994,
+    "dropped_iterations": 0.0,
+    "failures_by_status": {},
+    "failures_by_error_code": {},
+    "full_windows": 30
+  },
+  "resources": {
+    "app": {
+      "samples": 290,
+      "max_cpu_percent": 3.180096153846154,
+      "mean_cpu_percent": 2.5496607919523973,
+      "max_memory_mib": 18.2421875,
+      "max_anon_mib": 16.84765625
+    },
+    "mysql": {
+      "samples": 290,
+      "max_cpu_percent": 3.5685878962536024,
+      "mean_cpu_percent": 2.6645567129282197,
+      "max_memory_mib": 442.80078125,
+      "max_anon_mib": 436.92578125
+    },
+    "proxy": {
+      "samples": 290,
+      "max_cpu_percent": 4.232949087415946,
+      "mean_cpu_percent": 2.939057158199835,
+      "max_memory_mib": 37.24609375,
+      "max_anon_mib": 34.8359375
+    },
+    "k6": {
+      "samples": 290,
+      "max_cpu_percent": 12.284311838306063,
+      "mean_cpu_percent": 6.233370578523423,
+      "max_memory_mib": 106.19921875,
+      "max_anon_mib": 103.94140625
+    }
+  },
+  "window_cpu_percent": {
+    "app": 2.529988218913998,
+    "mysql": 2.6651778063410454,
+    "proxy": 2.9856255355612684,
+    "k6": 5.855912596401028
+  }
+}

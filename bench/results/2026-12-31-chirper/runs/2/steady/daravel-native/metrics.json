@@ -1,0 +1,76 @@
+{
+  "start": "2026-12-31T04:26:57.533Z",
+  "end": "2026-12-31T04:31:57.716Z",
+  "window": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": true,
+    "p50_ms": 0.641141,
+    "p95_ms": 1.0710150000000003,
+    "p99_ms": 1.3548880999999995
+  },
+  "window_successful_only": {
+    "start_s": 10,
+    "successful_rps": 50.0,
+    "successful": 500,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "dropped_iterations": 0.0,
+    "latency_samples": 500,
+    "latency_includes_failures": false,
+    "p50_ms": 0.641141,
+    "p95_ms": 1.0710150000000003,
+    "p99_ms": 1.3548880999999995
+  },
+  "totals": {
+    "successful": 14996,
+    "http_failures": 0,
+    "failed_checks": 0,
+    "passed_checks": 29992,
+    "dropped_iterations": 0.0,
+    "failures_by_status": {},
+    "failures_by_error_code": {},
+    "full_windows": 30
+  },
+  "resources": {
+    "app": {
+      "samples": 294,
+      "max_cpu_percent": 1.226711668273867,
+      "mean_cpu_percent": 0.8248471710383698,
+      "max_memory_mib": 18.33203125,
+      "max_anon_mib": 16.88671875
+    },
+    "mysql": {
+      "samples": 294,
+      "max_cpu_percent": 1.9236434108527132,
+      "mean_cpu_percent": 1.0097951261160008,
+      "max_memory_mib": 443.4375,
+      "max_anon_mib": 437.546875
+    },
+    "proxy": {
+      "samples": 294,
+      "max_cpu_percent": 2.412621359223301,
+      "mean_cpu_percent": 1.2036712546232529,
+      "max_memory_mib": 36.5078125,
+      "max_anon_mib": 33.984375
+    },
+    "k6": {
+      "samples": 294,
+      "max_cpu_percent": 13.226874391431354,
+      "mean_cpu_percent": 3.8614562384730573,
+      "max_memory_mib": 106.265625,
+      "max_anon_mib": 104.0078125
+    }
+  },
+  "window_cpu_percent": {
+    "app": 0.81246335902725,
+    "mysql": 0.996319617848225,
+    "proxy": 1.2098577787428075,
+    "k6": 3.8469872977961135
+  }
+}

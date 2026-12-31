@@ -1,0 +1,180 @@
+{
+  "meta": {
+    "engine": "native",
+    "date": "2026-12-31T04:27:06.166950Z",
+    "dart": "3.14.5",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ],
+    "database": "sqlite"
+  },
+  "startup": [
+    {
+      "isolates": 1,
+      "startup_ms": 8.667,
+      "startup_quartiles_ms": [
+        8.612,
+        8.817
+      ],
+      "starts": 31,
+      "rss_idle_kb": 20912
+    }
+  ],
+  "zone": {
+    "bare_zone_ns": 96,
+    "scope_ns": 519,
+    "scope_plus_facade_ns": 587,
+    "zone_overhead_ns": 423
+  },
+  "results": [
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 198730,
+      "errors": 0,
+      "rps": 39728,
+      "p50_us": 1596,
+      "p95_us": 1693,
+      "p99_us": 1728,
+      "server_cores": 1.0,
+      "client_cores": 0.98,
+      "client_limit": 3
+    },
+    {
+      "scenario": "11-overload-unlimited",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 0,
+      "max_queue_delay_ms": 0,
+      "requests": 262783,
+      "errors": 0,
+      "rps": 52476,
+      "p50_us": 8514,
+      "p95_us": 14268,
+      "p99_us": 15212,
+      "client_cores": 0.63,
+      "client_limit": 3,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "11-overload-default",
+      "isolates": 1,
+      "connections": 512,
+      "requests": 259874,
+      "errors": 0,
+      "rps": 51854,
+      "p50_us": 8595,
+      "p95_us": 14340,
+      "p99_us": 15301,
+      "client_cores": 0.64,
+      "client_limit": 3,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "11-overload-in-flight",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 0,
+      "requests": 55244,
+      "errors": 0,
+      "rps": 11034,
+      "p50_us": 6257,
+      "p95_us": 7053,
+      "p99_us": 8186,
+      "shed": 594323,
+      "client_cores": 1.58,
+      "client_limit": 3,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "11-overload-queue-delay",
+      "isolates": 1,
+      "connections": 512,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 50,
+      "requests": 54739,
+      "errors": 0,
+      "rps": 10936,
+      "p50_us": 6305,
+      "p95_us": 7074,
+      "p99_us": 7905,
+      "shed": 593063,
+      "client_cores": 1.57,
+      "client_limit": 3,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "12-open-loop-unlimited",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 52878,
+      "offered_rps": 79317,
+      "max_in_flight": 0,
+      "max_queue_delay_ms": 0,
+      "requests": 370293,
+      "errors": 26292,
+      "rps": 74059,
+      "p50_us": 1245589,
+      "p95_us": 2223384,
+      "p99_us": 2315941,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "12-open-loop-default",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 52878,
+      "offered_rps": 79317,
+      "requests": 373563,
+      "errors": 23022,
+      "rps": 74713,
+      "p50_us": 1124704,
+      "p95_us": 2165827,
+      "p99_us": 2264634,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "12-open-loop-in-flight",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 52878,
+      "offered_rps": 79317,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 0,
+      "requests": 199360,
+      "errors": 0,
+      "rps": 39872,
+      "p50_us": 2126,
+      "p95_us": 4291,
+      "p99_us": 5144,
+      "shed": 197225,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "12-open-loop-queue-delay",
+      "isolates": 1,
+      "connections": 512,
+      "capacity_rps": 52878,
+      "offered_rps": 79317,
+      "max_in_flight": 32,
+      "max_queue_delay_ms": 50,
+      "requests": 195206,
+      "errors": 0,
+      "rps": 39041,
+      "p50_us": 2157,
+      "p95_us": 4354,
+      "p99_us": 5230,
+      "shed": 201379,
+      "target": "daravel-native"
+    }
+  ],
+  "targets": {
+    "overload_p99_isolates_1": "15212 → 7905 µs with HTTP_MAX_QUEUE_DELAY=50ms (target ≤ 50% of unlimited; goodput 21%, target ≥ 90%)",
+    "open_loop_isolates_1": "79317 req/s offered (capacity 52878); default: p99 2315941 → 2264634 µs, goodput 101%; in-flight: p99 2315941 → 5144 µs, goodput 54%; queue-delay: p99 2315941 → 5230 µs, goodput 53% (targets: p99 ≤ 50% of unlimited, goodput ≥ 90%)"
+  }
+}

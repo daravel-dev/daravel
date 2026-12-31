@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "engine": "io",
+    "date": "2026-12-31T03:07:23.189123Z",
+    "dart": "3.14.5",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ],
+    "database": "sqlite"
+  },
+  "startup": [
+    {
+      "isolates": 1,
+      "startup_ms": 8.799,
+      "startup_quartiles_ms": [
+        8.73,
+        8.861
+      ],
+      "starts": 31,
+      "rss_idle_kb": 20836
+    }
+  ],
+  "zone": {
+    "bare_zone_ns": 96,
+    "scope_ns": 517,
+    "scope_plus_facade_ns": 589,
+    "zone_overhead_ns": 421
+  },
+  "results": [
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 201452,
+      "errors": 0,
+      "rps": 40265,
+      "p50_us": 1563,
+      "p95_us": 1704,
+      "p99_us": 1771,
+      "server_cores": 1.0,
+      "client_cores": 1.0,
+      "client_limit": 3
+    },
+    {
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 204170,
+      "errors": 0,
+      "rps": 40813,
+      "p50_us": 1539,
+      "p95_us": 1814,
+      "p99_us": 1901,
+      "server_cores": 1.0,
+      "client_cores": 0.77,
+      "client_limit": 3,
+      "relative_to_dartio": 1.0136
+    },
+    {
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 124585,
+      "errors": 0,
+      "rps": 24903,
+      "p50_us": 2540,
+      "p95_us": 2841,
+      "p99_us": 2906,
+      "server_cores": 1.0,
+      "client_cores": 0.48,
+      "client_limit": 3,
+      "relative_to_dartio": 0.6185
+    }
+  ],
+  "targets": {
+    "ping_overhead_vs_dartio": "-1.4% (target ≤ 25%)"
+  }
+}
