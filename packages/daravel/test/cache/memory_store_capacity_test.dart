@@ -83,6 +83,51 @@ void main() {
     });
   });
 
+  test('one put looks at 64 deadlines at most, the next ones at the '
+      'rest', () async {
+    final store = storeOf(1000);
+    for (var i = 0; i < 1000; i++) {
+      await store.put('key-$i', 1, ttl: second * (i < 998 ? 60 : 61));
+    }
+    await store.put('full', 1);
+    expect(dropped, ['key-0']);
+    // The deadlines before the last two have moved.
+    for (var i = 1; i < 998; i++) {
+      await store.touch('key-$i', const Duration(hours: 1));
+    }
+    await store.get('key-998');
+    await store.get('key-999');
+    dropped.clear();
+    now = now.add(const Duration(minutes: 2));
+    var puts = 0;
+    while (store.size == 1000 && puts < 100) {
+      await store.put('new-${puts++}', 1);
+    }
+    // 998 deadlines come first: 15 times 64, and the rest in the 16th put.
+    expect(puts, 16);
+    expect(dropped, ['full', for (var i = 1; i < 15; i++) 'key-$i']);
+    expect(await store.get('key-998'), isNull);
+  });
+
+  test('an expired one that is the least recently used goes unfound, and '
+      'does not count as live', () async {
+    final store = storeOf(1000);
+    await store.put('gone', 1);
+    await store.put('late', 1, ttl: const Duration(seconds: 61));
+    for (var i = 0; i < 999; i++) {
+      await store.put('key-$i', 1, ttl: const Duration(minutes: 1));
+    }
+    expect(dropped, ['gone']);
+    for (var i = 0; i < 999; i++) {
+      await store.touch('key-$i', const Duration(hours: 1));
+    }
+    now = now.add(const Duration(minutes: 2));
+    await store.put('new', 1);
+    expect(store.size, 1000);
+    expect(dropped, ['gone']);
+    expect(store.liveEvictions, 1);
+  });
+
   test('whatever happens to it, a live value goes only when no expired one is '
       'left', () async {
     final random = Random(38);

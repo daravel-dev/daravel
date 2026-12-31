@@ -43,8 +43,9 @@ final class _Entry {
 /// Bounded LRU store in this isolate's memory (scope `isolate`).
 ///
 /// At capacity, expired entries go first, and only when there is none the
-/// least recently used. Locks are apart from the values: [flush] keeps them,
-/// [flushLocks] releases them.
+/// least recently used; also when none is among the 64 deadlines that one
+/// put looks at, after many were given more time. Locks are apart from the
+/// values: [flush] keeps them, [flushLocks] releases them.
 final class MemoryStore
     implements
         TouchableCacheStore,
@@ -152,7 +153,10 @@ final class MemoryStore
     _removeDue();
     while (_entries.length > maxEntries) {
       final key = _leastRecentlyUsed();
-      _entries.remove(key);
+      final exp = _entries.remove(key)?.expiresAt;
+      if (exp != null && exp <= _now) {
+        continue; // Past the deadlines that [_removeDue] looked at.
+      }
       _liveEvictions++;
       onLiveEviction?.call(key);
     }
@@ -205,14 +209,21 @@ final class MemoryStore
   }
 
   /// Removes expired entries until there is room, or none is left; a few more
-  /// than that, but never all at once when many have expired together.
+  /// than that, but never all at once when many have expired together. It
+  /// looks at 64 deadlines at most, those that have moved among them: with
+  /// all entries given more time, one put moved every one of them.
   void _removeDue() {
     final dues = _dues ??= _allDues();
     final now = _now;
     var removed = 0;
-    while (dues.isNotEmpty &&
-        dues.first.at <= now &&
-        (_entries.length > maxEntries || removed < 16)) {
+    for (
+      var looked = 0;
+      looked < 64 &&
+          dues.isNotEmpty &&
+          dues.first.at <= now &&
+          (_entries.length > maxEntries || removed < 16);
+      looked++
+    ) {
       final (:at, :key) = dues.removeFirst();
       final entry = _entries[key];
       if (entry == null || entry.dueAt != at) {
