@@ -48,9 +48,21 @@ void main() {
     DatabaseNotification of(Object? data) =>
         DatabaseNotification.fromRow({'id': '1', 'type': 't', 'data': data});
     expect(of('["invoice-7",8]').data, {'0': 'invoice-7', '1': 8});
-    // No data of a notification: it is not taken for none.
-    expect(() => of('"text"'), throwsA(isA<TypeError>()));
   });
+
+  test(
+    'a scalar is no data, and keeps nobody from the other notifications',
+    () {
+      for (final data in ['"text"', '42', 'false']) {
+        expect(
+          DatabaseNotification.fromRow({'id': '1', 'type': 't', 'data': data})
+              .data,
+          isEmpty,
+          reason: data,
+        );
+      }
+    },
+  );
 
   test('null, a DateTime and text that is not a date', () {
     final date = DateTime.utc(2026, 10, 26, 8);
