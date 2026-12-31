@@ -460,7 +460,8 @@ final class McpHttpEndpoint {
 
     // Saves the session before the client is told, and asks again. What could
     // not be saved has failed; the calls beside it have run, and a client that
-    // is told 503 sends them again: that is only for when there are none.
+    // is told 503 sends them again: that is only for when none was asked, for
+    // one that was cancelled has run and has no answer.
     Future<List<Map<String, Object?>>> settle(
       List<Map<String, Object?>> responses, {
       required bool streamed,
@@ -469,23 +470,26 @@ final class McpHttpEndpoint {
         await finish();
         return responses;
       } on Object catch (error, stackTrace) {
-        final unsaved = {
-          for (final message in payload is List<Object?> ? payload : [payload])
-            if (message case {
-              'method': 'initialize' || 'logging/setLevel',
-              'id': final id,
-            })
-              id,
-        };
-        if (!streamed && responses.every((r) => unsaved.contains(r['id']))) {
+        final unsaved = <Object?>{};
+        var othersRan = false;
+        for (final message in payload is List<Object?> ? payload : [payload]) {
+          switch (message) {
+            case {'method': 'initialize' || 'logging/setLevel', 'id': final id}:
+              unsaved.add(id);
+            case {'method': _, 'id': _}:
+              othersRan = true;
+          }
+        }
+        // What has failed already has not changed the session.
+        bool failsNow(Map<String, Object?> response) =>
+            response.containsKey('result') && unsaved.contains(response['id']);
+        if (!streamed && !othersRan && responses.every(failsNow)) {
           rethrow;
         }
         logFailure(server, error, stackTrace);
         return [
           for (final response in responses)
-            unsaved.contains(response['id'])
-                ? failureOf(response['id'])
-                : response,
+            failsNow(response) ? failureOf(response['id']) : response,
         ];
       }
     }

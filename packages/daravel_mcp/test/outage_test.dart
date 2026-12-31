@@ -118,6 +118,41 @@ void main() {
     // Nothing else has run: the client may send all of it again.
     expect((await mcp.post(level)).status, 503);
     expect((await mcp.post([level])).status, 503);
+
+    // An error that the save has nothing to do with stays what it is.
+    final wrong = McpTestClient.jsonRpcRequest(3, 'logging/setLevel', {
+      'level': 'bogus',
+    });
+    for (final others in [
+      [McpTestClient.jsonRpcRequest(4, 'ping')],
+      const <Object?>[],
+    ]) {
+      final mixed = await mcp.post([level, wrong, ...others]);
+      expect(mixed.status, 200);
+      final [first, second, ...] = mixed.json! as List<Object?>;
+      expect(first, containsPair('error', containsPair('code', -32603)));
+      expect(second, containsPair('error', containsPair('code', -32602)));
+    }
+  });
+
+  test('nor is a batch sent again whose other call has run and was '
+      'cancelled', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final answer = mcp.post([
+      McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {'level': 'error'}),
+      McpTestClient.jsonRpcRequest(2, 'tools/call', {
+        'name': 'slow',
+        'arguments': <String, Object?>{},
+      }),
+    ]);
+    await slowStarted.future;
+    await mcp.notify('notifications/cancelled', {'requestId': 2});
+    final batch = await answer;
+    expect(batch.status, 200);
+    expect(batch.json, [allOf(containsPair('id', 1), contains('error'))]);
   });
 
   test('a damaged session has ended: 404, on which the client starts a new '
