@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/cache/cache.dart' show CacheEventSink;
 import 'package:test/test.dart';
@@ -109,13 +111,31 @@ void main() {
     final listened = CacheRepository.wired(cache.store, events: heard);
     await listened.put('n', 1);
     final reading = listened.get<int>('n');
-    // Told before the read has waited for anything.
+    expect(heard.events.whereType<CacheHit>(), isEmpty);
+    // In the next microtask: the read has waited for nothing else.
+    await null;
     expect(heard.events.whereType<CacheHit>(), hasLength(1));
     expect(await reading, 1);
     expect(await listened.get<int>('none'), isNull);
     expect(heard.events.whereType<CacheMissed>(), hasLength(1));
     expect([listened.stats.hits, listened.stats.misses], [1, 1]);
   });
+
+  for (final (name, read) in <(String, Future<int?> Function(CacheRepository))>[
+    ('get', (cache) => cache.get('n')),
+    ('remember', (cache) => cache.remember('n', null, computed)),
+  ]) {
+    test('$name: a listener finds the read that it hears of begun', () async {
+      late final CacheRepository listened;
+      Future<int?>? kept;
+      Future<int?> setting() => kept ??= read(listened);
+      final heard = _Heard(setting);
+      listened = CacheRepository.wired(cache.store, events: heard);
+      await listened.put('n', 1);
+      expect(await setting(), 1);
+      expect(heard.events.whereType<CacheHit>(), hasLength(1));
+    });
+  }
 
   test('a hit and a miss are counted as such', () async {
     await cache.put('n', 1);
@@ -128,6 +148,10 @@ void main() {
 
 /// Listens to every read, and keeps what it hears.
 final class _Heard implements CacheEventSink {
+  _Heard([this.reads]);
+
+  /// What it asks the cache for at each read.
+  final Future<int?> Function()? reads;
   final List<CacheEvent> events = [];
 
   @override
@@ -140,5 +164,10 @@ final class _Heard implements CacheEventSink {
   bool get missesListened => true;
 
   @override
-  Future<void> dispatch(CacheEvent event) async => events.add(event);
+  Future<void> dispatch(CacheEvent event) async {
+    events.add(event);
+    if (event is CacheHit) {
+      unawaited(reads?.call());
+    }
+  }
 }

@@ -828,11 +828,16 @@ final class CacheRepository {
     return _hitListened;
   }
 
-  Future<void> _dispatchRead(String key, Object? value) => events!.dispatch(
-    value == null
-        ? CacheMissed(name, key, tags: _tagNames)
-        : CacheHit(name, key, value, tags: _tagNames),
-  );
+  /// Tells [events] of a read, not before the call that reads has given its
+  /// future, wherever the value was: a listener may want that very read.
+  Future<void> _dispatchRead(String key, Object? value) async {
+    await null;
+    await events!.dispatch(
+      value == null
+          ? CacheMissed(name, key, tags: _tagNames)
+          : CacheHit(name, key, value, tags: _tagNames),
+    );
+  }
 
   /// A read of the repository's own (a re-check under a lock), not counted.
   Future<T?> _recheck<T>(String key) async {
