@@ -620,13 +620,19 @@ void main() {
   test('a file whose name is that of no port is no report', () async {
     await launcher();
     final framework = p.join(base.path, 'storage', 'framework');
-    for (final name in ['0', '65536', '9' * 30]) {
-      File(p.join(framework, 'server-$name.json')).writeAsStringSync('{}');
-      File(p.join(framework, 'server-$name.lock')).writeAsStringSync('');
-    }
+    File(p.join(framework, 'server-${'9' * 30}.json')).writeAsStringSync('{}');
     expect((await runningServers(base.path)).single.appPort, 8000);
     final answer = await ask(refused: 'not now');
     expect(answer, (code: 1, message: 'Swap refused: not now.'));
+  });
+
+  test('the first and the last port have a report, and the numbers beside them '
+      'have none', () async {
+    for (final port in [0, 1, 65535, 65536]) {
+      await launcher(port: port);
+    }
+    final running = await runningServers(base.path);
+    expect(running.map((one) => one.appPort), unorderedEquals([1, 65535]));
   });
 
   test('the servers that run here tell of themselves, each for its '
