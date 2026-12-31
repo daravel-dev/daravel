@@ -605,7 +605,7 @@ abstract class QueryGrammar {
   /// written, numbered per parent by the names they have, those of each
   /// parent numbered past the group's offset and up to its offset + limit
   /// kept, in the order of their number (Laravel's `compileGroupLimit`).
-  /// The query's own limit and offset are the group's (`getPerParent`
+  /// The query's own limit and offset are the group's (`readPerParent`
   /// moves them there), so it has none of its own left.
   ///
   /// Numbered over the rows rather than beside the selection: a window
@@ -1102,16 +1102,18 @@ abstract class QueryGrammar {
     if (rows.isEmpty) {
       throw ArgumentError('insert() requires at least one row.');
     }
-    if (_texts case final texts?
-        when !ignore && rows.length == 1 && WriteTexts.haveNoSql(rows.first)) {
-      final sql = texts.insert(
-        table,
-        rows.first,
-        null,
-        () => _compileInsert(table, rows, ignore: false).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...rows.first.values]);
+    if (_texts case final texts? when !ignore && rows.length == 1) {
+      final row = rows.first;
+      if (WriteTexts.bindingsOf(row) case final bindings?) {
+        final sql = texts.insert(
+          table,
+          row,
+          null,
+          () => _compileInsert(table, rows, ignore: false).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
     return _compileInsert(table, rows, ignore: ignore);
@@ -1152,24 +1154,31 @@ abstract class QueryGrammar {
     Map<String, Object?> row,
     String idColumn,
   ) {
-    if (_texts case final texts?
-        when supportsReturning && WriteTexts.haveNoSql(row)) {
-      final sql = texts.insert(
-        table,
-        row,
-        idColumn,
-        () => _returning(
-          _compileInsert(table, [row], ignore: false),
+    if (_texts case final texts? when supportsReturning) {
+      if (WriteTexts.bindingsOf(row) case final bindings?) {
+        final sql = texts.insert(
           table,
+          row,
           idColumn,
-        ).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...row.values]);
+          () => _returning(
+            _compileInsert(table, [row], ignore: false),
+            table,
+            idColumn,
+          ).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
-    final base = compileInsert(table, [row]);
-    return supportsReturning ? _returning(base, table, idColumn) : base;
+    // Not through its kept text, which was asked for just now.
+    return supportsReturning
+        ? _returning(
+            _compileInsert(table, [row], ignore: false),
+            table,
+            idColumn,
+          )
+        : compileInsert(table, [row]);
   }
 
   CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
@@ -1207,17 +1216,20 @@ abstract class QueryGrammar {
   ) {
     final texts = _texts;
     final key = texts == null || locked != null ? null : KeyCondition.of(query);
-    final sql = key == null || values.isEmpty || !WriteTexts.haveNoSql(values)
+    final bindings = key == null || values.isEmpty
+        ? null
+        : WriteTexts.bindingsOf(values, key);
+    final sql = bindings == null
         ? null
         : texts!.update(
             query.table,
             values,
-            key,
+            key!,
             () => _compileUpdateOf(null, query, values).sql,
           );
     return sql == null
         ? _compileUpdateOf(locked, query, values)
-        : CompiledQuery(sql, [...values.values, key!.value]);
+        : CompiledQuery(sql, bindings!);
   }
 
   CompiledQuery _compileUpdateOf(
@@ -1328,7 +1340,7 @@ abstract class QueryGrammar {
   /// the lock keeps its address until the transaction ends.
   @internal
   CompiledQuery? compileWriteLock(QueryAst query, {required bool delete}) {
-    if (dialect != SqlDialect.postgres || !_narrowed(query)) {
+    if (dialect != SqlDialect.postgres || !isNarrowed(query)) {
       return null;
     }
     _refuseUnwritable(query);
@@ -1534,13 +1546,14 @@ abstract class QueryGrammar {
   };
 
   /// Whether an update or a delete of [query] needs more than its wheres.
-  static bool _narrowed(QueryAst query) =>
+  @internal
+  static bool isNarrowed(QueryAst query) =>
       query.joins.isNotEmpty || query.limit != null || query.offset != null;
 
   /// The table an update or a delete of [query] writes; on MySQL with its
   /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
   String _writeTable(QueryAst query, Compilation c) {
-    if (!_narrowed(query)) {
+    if (!isNarrowed(query)) {
       return wrap(query.table);
     }
     return c._taken(() {
@@ -1561,7 +1574,7 @@ abstract class QueryGrammar {
     String lock,
     List<Object?>? locked,
   ) {
-    if (_narrowed(query) && !dialect.isMySqlFamily) {
+    if (isNarrowed(query) && !dialect.isMySqlFamily) {
       final address = _address(query).map(wrap).join(', ');
       if (locked case [final tables, final rows]) {
         return ' WHERE ($address) IN (SELECT * FROM unnest('
@@ -1623,7 +1636,7 @@ abstract class QueryGrammar {
   /// name before the address does. Null for any other write.
   @internal
   CompiledQuery? compileAddressColumns(QueryAst query) {
-    if (dialect != SqlDialect.sqlite || !_narrowed(query)) {
+    if (dialect != SqlDialect.sqlite || !isNarrowed(query)) {
       return null;
     }
     final names = query.table

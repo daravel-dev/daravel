@@ -356,6 +356,29 @@ void main() {
         {'b': '\x00\x00\x00\x07'},
       ]);
     });
+
+    test('has other columns when any byte that describes them is another', () {
+      // Of every length from one word to the next.
+      for (final name in ['a', 'ab', 'abc', 'abcd', 'abcde', 'a_longer_name']) {
+        final body = Uint8List.fromList([
+          0, 1, // One column.
+          ...utf8.encode(name), 0, //
+          0, 0, 64, 1, 0, 2, 0, 0, 0, 20, 0, 8, 255, 255, 255, 255, 0, 1,
+        ]);
+        final columns = PgColumns.read(body, 0, body.length);
+        final around = Uint8List.fromList([9, 9, 9, ...body, 9]);
+        final data = ByteData.sublistView(around);
+        final end = 3 + body.length;
+        expect(columns.isSame(data, 3, end), isTrue);
+        expect(columns.isSame(data, 3, end - 1), isFalse);
+        expect(columns.isSame(data, 3, end + 1), isFalse);
+        for (var at = 3; at < end; at++) {
+          around[at] ^= 1;
+          expect(columns.isSame(data, 3, end), isFalse, reason: '$name $at');
+          around[at] ^= 1;
+        }
+      }
+    });
   });
 
   group('An error', () {

@@ -3702,6 +3702,21 @@ final class _MySqlExecutor
 
   static int _affected(my.IResultSet result) => result.affectedRows.toInt();
 
+  /// Texts sent with bindings that hold no NUL and do not change how the
+  /// server splits text ([changesSplitting]): both follow from the text
+  /// alone, and an application sends the same few again and again. As many
+  /// and as long as those a connection remembers ([_single]).
+  static final Set<String> _plain = {};
+
+  static void _keepPlain(String sql) {
+    if (sql.length <= MySqlDriver.singleStatementMaxLength) {
+      if (_plain.length >= MySqlDriver.singleStatementCacheSize) {
+        _plain.clear();
+      }
+      _plain.add(sql);
+    }
+  }
+
   /// What [read] makes of the result of [sql]. A statement whose text is
   /// known is sent before this returns, with one future of its own.
   Future<T> _run<T>(
@@ -3716,7 +3731,8 @@ final class _MySqlExecutor
     // a NUL and junk answered as SELECT 1, and two INSERTs split by a NUL
     // passed the prepare check, ran the first and then failed. Refused
     // before anything is sent, on every path.
-    if (sql.contains(String.fromCharCode(0))) {
+    final isPlain = bindings.isNotEmpty && _plain.contains(sql);
+    if (!isPlain && sql.contains(String.fromCharCode(0))) {
       return _refuse(
         const NulInSqlException('MySQL refused SQL holding a NUL character.'),
         StackTrace.current,
@@ -3726,7 +3742,10 @@ final class _MySqlExecutor
       _note(sql, script: !checked);
     }
     final seen = _single[_connection] ??= _SingleStatements();
-    final changes = !checked || changesSplitting(sql);
+    final changes = !checked || (!isPlain && changesSplitting(sql));
+    if (!isPlain && !changes && bindings.isNotEmpty) {
+      _keepPlain(sql);
+    }
     // Before it is sent: a cancel may come before its answer.
     if (inTransaction && _usesDatabase(sql, script: !checked)) {
       _connection.closeOnRelease = true;

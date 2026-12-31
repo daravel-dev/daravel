@@ -891,17 +891,43 @@ abstract base class Model extends _ModelHooks {
 
   /// What a save has to write: the attributes that differ from the row, or
   /// that it may not hold ([_unsure]), with a copy of each list and map.
-  Map<String, Object?> _changesToRow() {
+  Map<String, Object?> _changesToRow() => _changesAndRow().$1;
+
+  /// [_changesToRow], and the attributes when the row will be they with the
+  /// changes written, each value the very same; else null. The map is lent
+  /// then: what is set while the save runs goes to another.
+  (Map<String, Object?>, Map<String, Object?>?) _changesAndRow() {
     final row = _row;
     if (_unsure.isEmpty && identical(_attributes, row)) {
-      return const {};
+      return (const {}, null);
     }
     final definition = modelDefinition;
-    return {
-      for (final entry in _attributes.entries)
-        if (_unsure.contains(entry.key) || _differs(definition, entry.key, row))
-          entry.key: _copied(entry.value),
-    };
+    final unsure = _unsure;
+    final changes = <String, Object?>{};
+    var known = 0;
+    var isWhole = true;
+    // Not by its entries, each of which would be an object.
+    _attributes.forEach((key, value) {
+      final before = row[key];
+      final isKnown = before != null || row.containsKey(key);
+      if (isKnown) {
+        known++;
+      }
+      final isSame = isKnown && identical(value, before);
+      if (unsure.contains(key) || (!isSame && _differs(definition, key, row))) {
+        final copy = changes[key] = _copied(value);
+        if (!identical(copy, value)) {
+          isWhole = false;
+        }
+      } else if (!isSame) {
+        isWhole = false;
+      }
+    });
+    if (!isWhole || known != row.length) {
+      return (changes, null);
+    }
+    _attributesShared = true;
+    return (changes, _attributes);
   }
 
   /// [copies] of attributes for a statement: with the list or map the
@@ -941,8 +967,13 @@ abstract base class Model extends _ModelHooks {
     if (original == null && !state.containsKey(key)) {
       return false;
     }
+    // The deep equality asks for four kinds of collection first, and nearly
+    // every column holds none.
     if (identical(attribute, original) ||
-        const DeepCollectionEquality().equals(attribute, original)) {
+        switch (attribute) {
+          String() || num() || bool() || DateTime() => attribute == original,
+          _ => const DeepCollectionEquality().equals(attribute, original),
+        }) {
       return true;
     }
     if (attribute == null || original == null) {
@@ -960,6 +991,14 @@ abstract base class Model extends _ModelHooks {
           final format = definition.dateFormat;
           if (cast == null && format == null) {
             return a.isAtSameMomentAs(b);
+          }
+          // Its text is that of a second: not made to tell two apart.
+          if (cast is DateTimeCast && format == null) {
+            final (x, y) = (a.microsecondsSinceEpoch, b.microsecondsSinceEpoch);
+            if (x >= 0 && y >= 0) {
+              return x ~/ Duration.microsecondsPerSecond ==
+                  y ~/ Duration.microsecondsPerSecond;
+            }
           }
           // fromDateTime(): both as the cast writes them.
           return format == null
@@ -1144,6 +1183,9 @@ abstract base class Model extends _ModelHooks {
   /// a change.)
   void _takeAsOriginal(Map<String, Object?> row) {
     _original = row;
+    if (identical(row, _attributes)) {
+      return;
+    }
     // Not by its entries, each of which would be an object.
     row.forEach((key, value) {
       if (_isMutable(value) && _isTwin(_attributes[key], value)) {
@@ -1157,6 +1199,16 @@ abstract base class Model extends _ModelHooks {
   // ---------------------------------------------------------------------------
 
   ModelQuery<Model> _query() => modelDefinition.query(db: _db);
+
+  /// A query on the model's table for one statement of a save: it asks for no
+  /// scope, so it needs no [ModelQuery].
+  QueryBuilder _table() {
+    final definition = modelDefinition;
+    return database.table(definition.table, connection: definition.connection);
+  }
+
+  Future<int> _updateRow(Object? key, Map<String, Object?> values) =>
+      _table().where(modelDefinition.qualifiedKey, key).updateHeld(values);
 
   /// The key a model that exists finds its row by (Laravel's
   /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
@@ -1183,13 +1235,15 @@ abstract base class Model extends _ModelHooks {
 
   /// Refuses a model that was read without its key: nothing tells its row.
   void _requireKey() {
-    if (_wasRead && _unsureKeys == null) {
-      final primaryKey = modelDefinition.primaryKey;
-      if (_row[primaryKey] == null) {
-        throw MissingAttributeException(primaryKey, table);
-      }
+    if (_lacksKey) {
+      throw MissingAttributeException(modelDefinition.primaryKey, table);
     }
   }
+
+  bool get _lacksKey =>
+      _wasRead &&
+      _unsureKeys == null &&
+      _row[modelDefinition.primaryKey] == null;
 
   /// Finds the row of a model whose save changed the key and then threw
   /// ([_unsureKeys]), so [keyForSaveQuery] names it; false when it is gone.
@@ -1316,7 +1370,7 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
-    if (exists && _hasUnsaved) {
+    if (exists && _lacksKey && _hasUnsaved) {
       _requireKey();
     }
     if (_unheard) {
@@ -1328,8 +1382,39 @@ abstract base class Model extends _ModelHooks {
       if (restoring) {
         return false;
       }
-      if (await _insert() case final saved?) {
-        return saved;
+      // Before the event, as Laravel's performInsert() does.
+      _setGeneratedKey();
+      if (modelDefinition.uniqueIds.isNotEmpty) {
+        _setUniqueIds();
+      }
+      if (_unheard) {
+        await null;
+      } else if (!await _fire(ModelEvent.creating)) {
+        return false;
+      }
+      if (_inserting != null) {
+        await _awaitInsert();
+      }
+      if (!exists) {
+        // Waited for here and not in a method of its own, which would be a
+        // future more for every model that is created.
+        final answer = _sendInsert();
+        final insert = _inserting!;
+        final Object? id;
+        try {
+          id = await answer;
+        } on Object catch (error, stack) {
+          if (error is! QueryException) {
+            insert.failure = (error, stack);
+          }
+          rethrow;
+        } finally {
+          if (identical(_inserting, insert)) {
+            _inserting = null;
+          }
+          insert.waited?.complete();
+        }
+        return _inserted(insert, id);
       }
       // Another save() made the row: the rest is an update of it.
     }
@@ -1347,14 +1432,15 @@ abstract base class Model extends _ModelHooks {
             !identical(Zone.current[_untouched], this)) {
           setAttr(modelDefinition.updatedAt, _now());
         }
-        final changes = _changesToRow();
+        final before = _row;
+        final (changes, row) = _changesAndRow();
         final written = _forDriver(changes);
         var key = keyForSaveQuery;
-        var affected = await _query().whereKey(key).builder.update(written);
+        var affected = await _updateRow(key, written);
         // Another save of this model has given the row its new key meanwhile.
         while (affected == 0 && '$key' != '$keyForSaveQuery') {
           key = keyForSaveQuery;
-          affected = await _query().whereKey(key).builder.update(written);
+          affected = await _updateRow(key, written);
         }
         if (changes[modelDefinition.primaryKey] case final newKey?) {
           // The new key is this model's once its row has it: the row that
@@ -1365,7 +1451,12 @@ abstract base class Model extends _ModelHooks {
           _keysWritten = {..._keysWritten, key, newKey};
         }
         _changes = changes;
-        return _afterWrite(changes, ModelEvent.updated);
+        return _afterWrite(
+          changes,
+          ModelEvent.updated,
+          // Not when another save has changed the row since it was compared.
+          isWhole: identical(row, _attributes) && identical(before, _row),
+        );
       }
     }
     // Nothing dirty: nothing written, and the changes stay those of the
@@ -1426,7 +1517,7 @@ abstract base class Model extends _ModelHooks {
       if (own != null && !identical(own, running.transaction)) {
         return;
       }
-      await running.done.future;
+      await (running.waited ??= Completer<void>()).future;
       // When it was refused, this one tries for itself. Any other error, such
       // as that of a listener, may stand beside a row that was made.
       if (running.failure case (final error, final stack)?) {
@@ -1435,26 +1526,10 @@ abstract base class Model extends _ModelHooks {
     }
   }
 
-  /// The insert of [save]; null when another save of this instance made the
-  /// row since it was called.
-  Future<bool?> _insert() async {
-    // Before the event, as Laravel's performInsert() does.
-    _setGeneratedKey();
-    if (modelDefinition.uniqueIds.isNotEmpty) {
-      _setUniqueIds();
-    }
-    if (_unheard) {
-      await null;
-    } else if (!await _fire(ModelEvent.creating)) {
-      return false;
-    }
-    if (_inserting != null) {
-      await _awaitInsert();
-    }
-    if (exists) {
-      return null;
-    }
-    // No turn from here until the insert is sent.
+  /// Sends the insert of [save], within its own call, and notes it as
+  /// [_inserting]: the key the database makes, or the rows inserted when it
+  /// makes none. Only that save has the answer, which may be an error.
+  Future<Object?> _sendInsert() {
     if (modelDefinition.timestamps) {
       // Each column the model did not set, as Laravel's
       // updateTimestamps() stamps it: one set, even to null, is kept.
@@ -1474,43 +1549,49 @@ abstract base class Model extends _ModelHooks {
         'not generated: set it before saving.',
       );
     }
-    final values = _withoutGenerated(_attributes);
     // Text, numbers and dates only, as in nearly every row.
     var isPlain = true;
-    values.forEach((key, value) {
+    _attributes.forEach((_, value) {
       if (_isMutable(value)) {
         isPlain = false;
-        values[key] = _copied(value);
       }
     });
+    final Map<String, Object?> values;
+    if (isPlain && modelDefinition.generated.isEmpty) {
+      // Lent: what is set while the insert runs goes to another map.
+      values = _attributes;
+      _attributesShared = true;
+    } else {
+      values = _withoutGenerated(_attributes);
+      if (!isPlain) {
+        values.updateAll((_, value) => _copied(value));
+      }
+    }
     final row = isPlain ? _forWrite(values) : _forDriver(values);
     final isCounted = modelDefinition.keyType == .autoInt;
-    final insert = isCounted
-        ? _query().builder.insertGetId(
-            row,
-            idColumn: modelDefinition.primaryKey,
-          )
-        : _query().builder.insert(row);
-    final running = _inserting = _PendingInsert(
+    final answer = isCounted
+        ? _table().insertGetId(row, idColumn: modelDefinition.primaryKey)
+        : _table().insert(row);
+    _inserting = _PendingInsert(
       database.transactionOn(modelDefinition.connection),
+      values,
     );
-    final Object? id;
-    try {
-      id = await insert;
-    } on Object catch (error, stack) {
-      if (error is! QueryException) {
-        running.failure = (error, stack);
-      }
-      rethrow;
-    } finally {
-      if (identical(_inserting, running)) {
-        _inserting = null;
-      }
-      running.done.complete();
-    }
-    if (isCounted && id != null) {
+    return answer;
+  }
+
+  /// The rest of a [save] whose [insert] gave [id].
+  FutureOr<bool> _inserted(_PendingInsert insert, Object? id) {
+    var values = insert.values;
+    // Lent by [_sendInsert], and nothing was set since.
+    final isWhole =
+        identical(values, _attributes) &&
+        _row.keys.every(_attributes.containsKey);
+    if (id != null && modelDefinition.keyType == .autoInt) {
       _writableAttributes[modelDefinition.primaryKey] = id;
-      values[modelDefinition.primaryKey] = id;
+      // Left out where nobody asks for it: a larger map.
+      if (!isWhole || _writing > 0 || _unsure.isNotEmpty) {
+        values = {...values, modelDefinition.primaryKey: id};
+      }
     }
     exists = true;
     _wasRead = false;
@@ -1520,15 +1601,26 @@ abstract base class Model extends _ModelHooks {
     // The changes stay as they were, as Laravel's insert leaves them (none
     // for a new model): getChanges() reports updates; wasRecentlyCreated
     // tells an insert.
-    return _afterWrite(values, ModelEvent.created);
+    return _afterWrite(values, ModelEvent.created, isWhole: isWhole);
   }
 
   /// The rest of a save that wrote [written]: [event], then [_finishSave]; at
-  /// once when nobody hears of it.
-  FutureOr<bool> _afterWrite(Map<String, Object?> written, ModelEvent event) {
+  /// once when nobody hears of it. With [isWhole] the attributes are the row
+  /// now, each value the very same, and stay it as those of a row read do,
+  /// until the next write to them.
+  FutureOr<bool> _afterWrite(
+    Map<String, Object?> written,
+    ModelEvent event, {
+    required bool isWhole,
+  }) {
     // Not null in a save inside an observer of another.
     final before = _written;
-    _written = _row.isEmpty ? written : {..._row, ...written};
+    if (isWhole) {
+      _written = _attributes;
+      _attributesShared = true;
+    } else {
+      _written = _row.isEmpty ? written : {..._row, ...written};
+    }
     _settle(written.keys);
     _noteInner(written.keys);
     _dropUnwrittenGenerated();
@@ -1597,8 +1689,18 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Whether a save has something to write ([_changesToRow]).
-  bool get _hasUnsaved =>
-      _unsure.any(_attributes.containsKey) || _attributes.keys.any(_isUnsaved);
+  bool get _hasUnsaved {
+    final unsure = _unsure;
+    if (unsure.isNotEmpty && unsure.any(_attributes.containsKey)) {
+      return true;
+    }
+    final row = _row;
+    if (identical(_attributes, row)) {
+      return false;
+    }
+    final definition = modelDefinition;
+    return _attributes.keys.any((key) => _differs(definition, key, row));
+  }
 
   /// Whether the model holds a value for [key] that the row does not.
   bool _isUnsaved(String key) =>
@@ -3175,14 +3277,18 @@ final class _Writes {
 
 /// An insert that a [Model.save] has sent.
 final class _PendingInsert {
-  _PendingInsert(this.transaction);
+  _PendingInsert(this.transaction, this.values);
 
   /// The level it is part of ([DatabaseManager.transactionOn]).
   final Object? transaction;
 
-  /// Completed once it has ended, also when it was refused: its error belongs
-  /// to the save that sent it, and would not reach one in another error zone.
-  final Completer<void> done = Completer<void>();
+  /// What the row holds once it is there, but for the key the database makes.
+  final Map<String, Object?> values;
+
+  /// Made by another save that waits for it, and completed once it has ended,
+  /// also when it was refused: its error belongs to the save that sent it, and
+  /// would not reach one in another error zone.
+  Completer<void>? waited;
 
   /// Its error, unless the database refused it.
   (Object, StackTrace)? failure;

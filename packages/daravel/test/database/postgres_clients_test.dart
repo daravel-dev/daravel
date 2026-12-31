@@ -69,6 +69,44 @@ void main() {
   };
 
   for (final client in PostgresClient.values) {
+    test('the id of an insert is what a select gives for it '
+        '(${client.name})', () async {
+      final driver = await open(client);
+      await driver.execute('DROP TABLE IF EXISTS clients_ids');
+      await driver.execute('DROP TYPE IF EXISTS clients_mood');
+      await driver.execute("CREATE TYPE clients_mood AS ENUM ('happy')");
+      await driver.execute(
+        'CREATE TABLE clients_ids (id bigserial, u uuid, d date, '
+        't timestamp, z timestamptz, a inet, n numeric(8,2), w text, '
+        "m clients_mood DEFAULT 'happy', r int4range DEFAULT '[1,3)', "
+        "b bit(3) DEFAULT '101')",
+      );
+      addTearDown(() async {
+        await driver.execute('DROP TABLE clients_ids');
+        await driver.execute('DROP TYPE clients_mood');
+      });
+      const columns = ['id', 'u', 'd', 't', 'z', 'a', 'n', 'w', 'm', 'r', 'b'];
+      for (final column in columns) {
+        await driver.execute('TRUNCATE clients_ids RESTART IDENTITY');
+        final given = await driver.insertGetId(
+          'INSERT INTO clients_ids (u, d, t, z, a, n, w) VALUES '
+          "('6f1c1f5e-0a54-4a3c-9d53-0d6a4c1f0f11', '2026-12-31', "
+          "'2026-12-31 14:00:00.5', '2026-12-31 14:00:00+00', '10.0.0.1/8', "
+          "1.50, 'x') RETURNING $column",
+        );
+        final row = (await driver.select('SELECT $column FROM clients_ids'))
+            .single;
+        expect(shown(given), shown(row[column]), reason: column);
+      }
+      // A trigger that keeps the row out: no row, and no id.
+      expect(
+        await driver.insertGetId(
+          'INSERT INTO clients_ids (w) SELECT 1 WHERE false RETURNING id',
+        ),
+        isNull,
+      );
+    });
+
     test('a COMMIT without an answer is unknown, and nothing else is '
         '(${client.name})', () async {
       final uri = Uri.parse(url);

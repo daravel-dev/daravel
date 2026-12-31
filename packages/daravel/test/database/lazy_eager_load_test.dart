@@ -31,6 +31,49 @@ final class Book extends Model {
   ModelDefinition<Book> get modelDefinition => definition;
 }
 
+/// A book that never comes without its author.
+final class SignedBook extends Model {
+  static final ModelDefinition<SignedBook> definition =
+      ModelDefinition<SignedBook>(
+        table: 'books',
+        factory: SignedBook.new,
+        guarded: [],
+        timestamps: false,
+        relations: {
+          'author': () => BelongsTo<Author>(() => Author.definition),
+          'siblings': () => HasMany<Book>(
+            () => Book.definition,
+            foreignKey: 'author_id',
+            localKey: 'author_id',
+          ),
+        },
+        globalScopes: [
+          (query) => query.with_(['author']).withExists('siblings'),
+        ],
+      );
+
+  @override
+  ModelDefinition<SignedBook> get modelDefinition => definition;
+}
+
+final class Signer extends Model {
+  static final ModelDefinition<Signer> definition = ModelDefinition<Signer>(
+    table: 'authors',
+    factory: Signer.new,
+    guarded: [],
+    timestamps: false,
+    relations: {
+      'books': () => HasMany<SignedBook>(
+        () => SignedBook.definition,
+        foreignKey: 'author_id',
+      ),
+    },
+  );
+
+  @override
+  ModelDefinition<Signer> get modelDefinition => definition;
+}
+
 void main() {
   late DatabaseManager db;
   late List<String> queries;
@@ -88,4 +131,30 @@ void main() {
     ]);
     expect(queries, hasLength(2));
   });
+
+  test('what a global scope of the related model loads comes along', () async {
+    final signer = await Signer.definition.query(db: db).findOrFail(3);
+    await signer.load('books');
+    final books = signer.relations['books']! as List<SignedBook>;
+    expect(books.map((book) => book.key), [5, 6]);
+    for (final book in books) {
+      expect((book.relations['author']! as Author).key, 3);
+      expect(book.attributes['siblings_exists'], isTrue);
+    }
+  });
+
+  test(
+    'a relation that is not there fails in the future of the load',
+    () async {
+      final author = await Author.definition.query(db: db).findOrFail(1);
+      for (final wanted in ['pens', 'pens.nibs']) {
+        late final Future<void> load;
+        expect(
+          () => load = Author.definition.eagerLoad([author], wanted, db: db),
+          returnsNormally,
+        );
+        await expectLater(load, throwsStateError);
+      }
+    },
+  );
 }

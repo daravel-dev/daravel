@@ -203,7 +203,9 @@ abstract base class _UrlPaginator {
     }
     final start = before.toString();
     final end = after.toString();
-    return (page) => '$start${page < 1 ? 1 : page}$end';
+    // The first, the last and the next page are among the links again.
+    final made = <int, String>{};
+    return (page) => made[page] ??= '$start${page < 1 ? 1 : page}$end';
   }
 }
 

@@ -165,6 +165,22 @@ void main() {
       });
       expect(seen, [1, 3, 5]);
     });
+
+    // A caller that keeps the future and awaits it later, or gives it to
+    // Future.wait, hears of the error there and nowhere before.
+    test('one that cannot be written as SQL fails in its future', () async {
+      final reads = <Future<Object?> Function()>[
+        () => db.table('items').select(['']).get(),
+        () => db.table('items').select(['']).getRows(),
+        () => Item.definition.query(db: db).select(['']).get(),
+        () => Item.definition.query(db: db).select(['']).first(),
+      ];
+      for (final read in reads) {
+        late final Future<Object?> answer;
+        expect(() => answer = read(), returnsNormally);
+        await expectLater(answer, throwsArgumentError);
+      }
+    });
   });
 
   group('a write goes to the table it was called on:', () {

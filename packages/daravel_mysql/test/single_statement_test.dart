@@ -184,6 +184,35 @@ void main() {
     expect(await db.select('SELECT n FROM db1_single'), isEmpty);
   });
 
+  test('what is asked of a text with bindings holds each time it is sent: '
+      'a NUL is refused, and a SET is noticed', () async {
+    final nul = String.fromCharCode(0);
+    await db.execute('DROP TABLE IF EXISTS db1_victim');
+    await db.execute('CREATE TABLE db1_victim (n INT)');
+    addTearDown(() => db.unprepared('DROP TABLE IF EXISTS db1_victim'));
+    const text = r"SELECT 'a\'; DROP TABLE db1_victim; -- ' AS v";
+    for (var time = 0; time < 3; time++) {
+      expect(await db.select('SELECT ? AS n', [time]), [
+        {'n': time},
+      ]);
+      await expectLater(
+        db.select('SELECT ? AS n${nul}junk', [time]),
+        throwsA(isA<NulInSqlException>()),
+      );
+      await db.execute('SET SESSION sql_mode = ?', ['']);
+      await db.select(text);
+      await db.execute('SET SESSION sql_mode = ?', ['NO_BACKSLASH_ESCAPES']);
+      await expectLater(
+        db.select(text),
+        throwsA(isA<MySQLServerException>()),
+        reason: 'time $time',
+      );
+    }
+    expect(await db.select('SELECT COUNT(*) AS c FROM db1_victim'), [
+      {'c': 0},
+    ]);
+  });
+
   test('a SET after an empty executable comment is noticed', () async {
     await db.execute('DROP TABLE IF EXISTS db1_victim');
     await db.execute('CREATE TABLE db1_victim (n INT)');

@@ -158,7 +158,14 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   Object? value(int row, int column) {
     final at = 2 * (row * columns.names.length + column);
     final start = cells[at];
-    return start < 0 ? null : _value(_kinds[column], start, cells[at + 1]);
+    if (start < 0) {
+      return null;
+    }
+    final kind = _kinds[column];
+    // A key of PostgreSQL's, which a load asks each row for.
+    return kind == CellKind.int64Be
+        ? _int64Be(_data, start)
+        : _value(kind, start, cells[at + 1]);
   }
 
   /// The values of a row, in the order of the columns: a new list.
@@ -214,7 +221,7 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     final int number;
     switch (_kinds[column]) {
       case CellKind.int64Be:
-        number = _data.getInt64(start);
+        number = _int64Be(_data, start);
       case CellKind.int64Le:
         number = _data.getInt64(start, Endian.little);
       case CellKind.int32Be:
@@ -229,9 +236,9 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
             ? -1
             : _putDay(days, out, at);
       case CellKind.pgTimestamp:
-        return _putPgTimestamp(_data.getInt64(start), false, out, at);
+        return _putPgTimestamp(_int64Be(_data, start), false, out, at);
       case CellKind.pgTimestampTz:
-        return _putPgTimestamp(_data.getInt64(start), true, out, at);
+        return _putPgTimestamp(_int64Be(_data, start), true, out, at);
       case final kind && >= CellKind.mysqlDate:
         return _putMysqlDate(
           kind,
@@ -293,6 +300,19 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   }
 }
 
+/// `data.getInt64(at)`, whose bytes the SDK turns around in two halves.
+@pragma('vm:prefer-inline')
+int _int64Be(ByteData data, int at) {
+  var value = data.getInt64(at, Endian.little);
+  value =
+      ((value & 0x00FF00FF00FF00FF) << 8) |
+      ((value >>> 8) & 0x00FF00FF00FF00FF);
+  value =
+      ((value & 0x0000FFFF0000FFFF) << 16) |
+      ((value >>> 16) & 0x0000FFFF0000FFFF);
+  return (value << 32) | (value >>> 32);
+}
+
 /// The value of the cell `bytes[start..end)` of the [CellKind] [kind], which
 /// is not [CellKind.boxed]. [data] is a view of [bytes] from its start.
 Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
@@ -300,7 +320,7 @@ Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
     case CellKind.text:
       return _utf8.convert(bytes, start, end);
     case CellKind.int64Be:
-      return data.getInt64(start);
+      return _int64Be(data, start);
     case CellKind.int64Le:
       return data.getInt64(start, Endian.little);
     case CellKind.int32Be:
@@ -379,7 +399,7 @@ Object _digits(Uint8List bytes, int start, int end) {
 
 Object _pgDate(int kind, ByteData data, int start) {
   final isDate = kind == CellKind.pgDate;
-  final value = isDate ? data.getInt32(start) : data.getInt64(start);
+  final value = isDate ? data.getInt32(start) : _int64Be(data, start);
   final int end;
   if (isDate) {
     end = value < _firstDay || value > _lastDay
@@ -474,27 +494,46 @@ void _putTwo(Uint8List out, int at, int value) {
 /// Writes the day that is [days] after 2000-01-01, `2024-01-01`, for one from
 /// [_firstDay] to [_lastDay].
 int _putDay(int days, Uint8List out, int at) {
-  // Days since 0000-03-01, in eras of 400 years, so that the leap day is the
-  // last of a year (Howard Hinnant, "chrono-Compatible Low-Level Date
-  // Algorithms", civil_from_days).
-  final z = days + 730425;
-  final era = z ~/ 146097;
-  final dayOfEra = z - era * 146097;
-  final yearOfEra =
-      (dayOfEra - dayOfEra ~/ 1460 + dayOfEra ~/ 36524 - dayOfEra ~/ 146096) ~/
-      365;
-  final dayOfYear =
-      dayOfEra - (365 * yearOfEra + yearOfEra ~/ 4 - yearOfEra ~/ 100);
-  final shifted = (5 * dayOfYear + 2) ~/ 153;
-  final month = shifted < 10 ? shifted + 3 : shifted - 9;
-  final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
-  _putTwo(out, at, year ~/ 100);
-  _putTwo(out, at + 2, year % 100);
+  final date = days == _LastDay._days ? _LastDay._date : _LastDay.of(days);
+  _putTwo(out, at, date >> 24);
+  _putTwo(out, at + 2, (date >> 16) & 0xff);
   out[at + 4] = _minus;
-  _putTwo(out, at + 5, month);
+  _putTwo(out, at + 5, (date >> 8) & 0xff);
   out[at + 7] = _minus;
-  _putTwo(out, at + 8, dayOfYear - (153 * shifted + 2) ~/ 5 + 1);
+  _putTwo(out, at + 8, date & 0xff);
   return at + 10;
+}
+
+/// The day written last. Often the next one is the same: `created_at` and
+/// `updated_at` of a row, and the rows of a page.
+abstract final class _LastDay {
+  static int _days = 0;
+
+  /// Its century, the year in that, the month and the day, a byte each.
+  static int _date = 20 << 24 | 1 << 8 | 1;
+
+  static int of(int days) {
+    // Days since 0000-03-01, in eras of 400 years, so that the leap day is
+    // the last of a year (Howard Hinnant, "chrono-Compatible Low-Level Date
+    // Algorithms", civil_from_days).
+    final z = days + 730425;
+    final era = z ~/ 146097;
+    final dayOfEra = z - era * 146097;
+    final yearOfEra =
+        (dayOfEra -
+            dayOfEra ~/ 1460 +
+            dayOfEra ~/ 36524 -
+            dayOfEra ~/ 146096) ~/
+        365;
+    final dayOfYear =
+        dayOfEra - (365 * yearOfEra + yearOfEra ~/ 4 - yearOfEra ~/ 100);
+    final shifted = (5 * dayOfYear + 2) ~/ 153;
+    final month = shifted < 10 ? shifted + 3 : shifted - 9;
+    final year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+    final day = dayOfYear - (153 * shifted + 2) ~/ 5 + 1;
+    _days = days;
+    return _date = year ~/ 100 << 24 | year % 100 << 16 | month << 8 | day;
+  }
 }
 
 /// Writes [micros] since 2000-01-01 as PostgreSQL prints a timestamp, the

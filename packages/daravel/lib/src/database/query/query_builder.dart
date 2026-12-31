@@ -1328,10 +1328,33 @@ final class QueryBuilder implements Subquery {
   Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
 
   /// [get] of a builder no caller holds.
-  Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
-    final executor =
-        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
-    // An eager load's limit per parent (ModelQuery.getPerParent).
+  Future<List<Map<String, Object?>>> _get({bool positional = false}) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as nearly every read is.
+    final QueryExecutor? ready;
+    try {
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && _ast.groupLimit == null) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileSelect(_ast);
+        return positional
+            ? ColumnSelect.run(ready, compiled.sql, compiled.bindings)
+            : ready.select(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    return _getInSteps(ready, positional: positional);
+  }
+
+  /// [_get] of a query with a limit per parent, or whose connection has to be
+  /// opened: [ready] is null.
+  Future<List<Map<String, Object?>>> _getInSteps(
+    QueryExecutor? ready, {
+    required bool positional,
+  }) async {
+    final executor = ready ?? await _db.executor(_connection);
+    // An eager load's limit per parent (ModelQuery.readPerParent).
     final grouped = _ast.groupLimit != null;
     if (grouped) {
       await _requireWindowFunctions(executor);
@@ -2486,22 +2509,44 @@ final class QueryBuilder implements Subquery {
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
-  }) async {
-    _refuseConditions('insertGetId');
+  }) {
+    // Without a future of its own on a connection that is open: each model
+    // that is created comes this way.
+    final QueryExecutor? ready;
+    try {
+      _refuseConditions('insertGetId');
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && ready.dialect != SqlDialect.sqlite) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileInsertGetId(_ast.table, row, _ast.ownColumn(idColumn));
+        return ready.insertGetId(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future<Object?>.error(error, stack);
+    }
+    return _insertGetId(ready, row, idColumn);
+  }
+
+  /// [insertGetId] on SQLite, or on a connection that has to be opened:
+  /// [ready] is null.
+  Future<Object?> _insertGetId(
+    QueryExecutor? ready,
+    Map<String, Object?> row,
+    String idColumn,
+  ) async {
     // As they are now: the caller may change both while this waits.
     final table = _ast.table;
     final id = _ast.ownColumn(idColumn);
-    final ready = _db.readyExecutor(_connection);
     // SQLite may be asked a second time.
     final again = ready?.dialect == SqlDialect.sqlite && !row.containsKey(id);
     final written = ready == null || again ? _copyOf(row) : row;
     final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(table, written, id);
-    if (!grammar.supportsReturning) {
+    if (executor.dialect != SqlDialect.sqlite) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
-    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
+    if (written.containsKey(id)) {
       final rows = await executor.select(compiled.sql, compiled.bindings);
       return rows.firstOrNull?.values.first;
     }
@@ -2631,14 +2676,18 @@ final class QueryBuilder implements Subquery {
   /// On PostgreSQL such a write is two statements in a transaction (inside
   /// an open one, a savepoint): the first locks the rows, the second writes
   /// them.
-  Future<int> update(Map<String, Object?> values) {
-    final query = _ast.clone();
-    final written = {...values};
-    return _write(
-      query,
-      (grammar, locked) => grammar.compileUpdateOf(locked, query, written),
-    );
-  }
+  Future<int> update(Map<String, Object?> values) =>
+      _update(_ast.clone(), {...values});
+
+  /// [update] for the models: of a builder and with [values] that nobody else
+  /// holds, so neither is copied.
+  @internal
+  Future<int> updateHeld(Map<String, Object?> values) => _update(_ast, values);
+
+  Future<int> _update(QueryAst query, Map<String, Object?> values) => _write(
+    query,
+    (grammar, locked) => grammar.compileUpdateOf(locked, query, values),
+  );
 
   /// Runs the write of [query] that [compile] gives, after the statement
   /// that locks its rows where there is one. [query] is a copy: the caller's
@@ -2648,9 +2697,32 @@ final class QueryBuilder implements Subquery {
     CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
     compile, {
     bool delete = false,
+  }) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as each save of a model is.
+    final QueryExecutor? ready;
+    try {
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && !QueryGrammar.isNarrowed(query)) {
+        final write = compile(QueryGrammar.forDialect(ready.dialect), null);
+        return ready.execute(write.sql, write.bindings);
+      }
+    } catch (error, stack) {
+      return Future<int>.error(error, stack);
+    }
+    return _writeInSteps(ready, query, compile, delete: delete);
+  }
+
+  /// [_write] of a query that may need more than one statement, or whose
+  /// connection has to be opened: [ready] is null.
+  Future<int> _writeInSteps(
+    QueryExecutor? ready,
+    QueryAst query,
+    CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
+    compile, {
+    required bool delete,
   }) async {
-    final executor =
-        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
+    final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
     final write = compile(grammar, null);

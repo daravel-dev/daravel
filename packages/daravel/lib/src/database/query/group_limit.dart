@@ -13,7 +13,7 @@ import 'query_ast.dart';
 /// rows do not hold is selected too, under a reserved name the rows read
 /// drop.
 ///
-/// Internal to eager loading (`ModelQuery.getPerParent`): it is not
+/// Internal to eager loading (`ModelQuery.readPerParent`): it is not
 /// exported, and the query's own limit and offset are moved here once its
 /// global scopes are applied.
 final class GroupLimit {

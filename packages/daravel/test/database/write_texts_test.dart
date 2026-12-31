@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -26,6 +27,19 @@ QueryAst _where(
   final query = QueryAst(table)..wheres.addAll(wheres);
   change?.call(query);
   return query;
+}
+
+/// A row that counts how often its values are gone through.
+final class _Counted extends MapView<String, Object?> {
+  _Counted(super.map);
+
+  int passes = 0;
+
+  @override
+  void forEach(void Function(String key, Object? value) action) {
+    passes++;
+    super.forEach(action);
+  }
 }
 
 typedef _Write = CompiledQuery Function(QueryGrammar grammar);
@@ -170,6 +184,18 @@ Map<String, _Write> _writes() {
 }
 
 void main() {
+  test('a row with SQL among its values is looked at once for its key', () {
+    final row = _Counted({'a': RawExpression('now()'), 'b': 1});
+    final insert = QueryGrammar.forDialect(.postgres)
+        .compileInsertGetId('t', row, 'id');
+    expect(
+      insert.sql,
+      r'INSERT INTO "t" ("a", "b") VALUES (now(), $1) RETURNING "id"',
+    );
+    expect(insert.bindings, [1]);
+    expect(row.passes, 1);
+  });
+
   setUp(WriteTexts.clear);
 
   final grammars = <String, QueryGrammar>{
