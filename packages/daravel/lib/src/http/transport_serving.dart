@@ -212,6 +212,10 @@ extension _TransportServing on ServerEngine {
           }
         case _HeldExchange(:final exchange, :final headers, :final path):
           try {
+            if (_hasLeft(exchange)) {
+              _abort(exchange);
+              return .refused;
+            }
             if (_mustRefuse(exchange, headers, now, waitedUs, exempt: false)) {
               _refuseExchange(exchange, path, loopUs: waitedUs);
             } else {
@@ -231,6 +235,17 @@ extension _TransportServing on ServerEngine {
         : _inFlight > inFlight
         ? .atWork
         : .done;
+  }
+
+  /// Whether nobody waits for the answer to [exchange], as far as its transport
+  /// tells. One that has been in line has not been begun: nothing is undone.
+  bool _hasLeft(ServerTransportExchange exchange) {
+    final listener = _listener;
+    try {
+      return listener is ServerTransportCounted && listener.hasLeft(exchange);
+    } on Object {
+      return false;
+    }
   }
 
   /// [ServerEngine._handle] for a request a transport read.

@@ -859,6 +859,44 @@ void main() {
       expect(turns, [for (var n = 0; n < 10; n++) '$n']);
     });
 
+    for (final fails in [false, true]) {
+      test(
+        'HTTP_MAX_IN_FLIGHT: whose client left while it waited has no turn, '
+        '${fails ? 'if the transport can say so' : 'nor counts as refused'}',
+        () async {
+          final transport = _FakeTransport('fake')..isCounted = true;
+          final (engine, fake) = await serve(
+            transport: transport,
+            options: limited(maxInFlight: 2),
+          );
+          fake.listener.failHasLeft = fails;
+          final came = [
+            for (var n = 0; n < 6; n++) _FakeExchange('GET', '/turn?n=$n'),
+          ];
+          for (final exchange in came) {
+            unawaited(fake.send(exchange));
+          }
+          // Two have been begun, and four wait.
+          for (final n in [0, 3, 5]) {
+            came[n].hasLeft = true;
+          }
+          await pumpEventQueue();
+          expect(
+            turns,
+            fails ? ['0', '1', '2', '3', '4', '5'] : ['0', '1', '2', '4'],
+          );
+          expect(
+            [for (final one in came) one.aborted],
+            [false, false, false, !fails, false, !fails],
+          );
+          expect(engine.shedRequests, 0);
+          expect(engine.inFlight, 0);
+          // The stop does not wait for them either.
+          await engine.stop().timeout(const Duration(seconds: 10));
+        },
+      );
+    }
+
     test('HTTP_MAX_IN_FLIGHT: who follows a health probe in the same turn is '
         'not refused for that', () async {
       final (engine, fake) = await serve(options: limited(maxInFlight: 1));
@@ -1916,6 +1954,9 @@ final class _FakeTransport implements ServerTransport {
   void Function()? onClose;
   bool forceCloseHangs = false;
 
+  /// Whether its listener is a [ServerTransportCounted].
+  bool isCounted = false;
+
   /// Whether the listener's close waits for the exchanges handed over, as
   /// a real one does.
   bool closeUntilAnswered = false;
@@ -1966,7 +2007,7 @@ final class _FakeTransport implements ServerTransport {
       closing = Completer<void>();
     }
     _onExchange = onExchange;
-    return listener = _FakeListener(
+    return listener = (isCounted ? _CountedListener.new : _FakeListener.new)(
       closing: () {
         onClose?.call();
         return closesWithBound
@@ -1991,10 +2032,13 @@ final class _FakeTransport implements ServerTransport {
   }
 }
 
-final class _FakeListener implements ServerTransportListener {
+class _FakeListener implements ServerTransportListener {
   _FakeListener({required this.closing, required this.forceCloseHangs});
 
   final bool forceCloseHangs;
+
+  /// Whether a [_CountedListener] cannot say who has left.
+  bool failHasLeft = false;
 
   final Future<void> Function() closing;
   bool closed = false;
@@ -2021,6 +2065,20 @@ final class _FakeListener implements ServerTransportListener {
   }
 }
 
+/// One that knows whose client has left.
+final class _CountedListener extends _FakeListener
+    implements ServerTransportCounted {
+  _CountedListener({required super.closing, required super.forceCloseHangs});
+
+  @override
+  bool hasLeft(ServerTransportExchange exchange) => failHasLeft
+      ? throw StateError('nobody knows')
+      : (exchange as _FakeExchange).hasLeft;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final class _FakeExchange implements ServerTransportExchange {
   _FakeExchange(
     this._method,
@@ -2043,6 +2101,7 @@ final class _FakeExchange implements ServerTransportExchange {
   /// Whether a streamed body is written, to its end.
   bool readsBody = false;
   bool aborted = false;
+  bool hasLeft = false;
   final Completer<ServerTransportResponse> response = Completer();
 
   @override

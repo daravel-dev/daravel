@@ -6,8 +6,8 @@ import 'package:meta/meta.dart';
 
 import 'serve_clock.dart';
 
-/// What came of one whose turn it was: it was refused, or let in, and has ended
-/// already or is at work now.
+/// What came of one whose turn it was: it was refused, or nobody waits for it
+/// any more; or it was let in, and has ended already or is at work now.
 @internal
 enum LoopTurn { refused, done, atWork }
 

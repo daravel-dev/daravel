@@ -1178,8 +1178,9 @@ final class ServerEngine {
   /// is refused. Of `dart:io`, those that came while the loop was behind
   /// ([_isBehindLoop]).
   ///
-  /// They are no more than the connections there are, and none of them waits
-  /// for longer than [_patience] has it.
+  /// They are no more than the connections there are, but for those whose client
+  /// has left meanwhile ([_hasLeft]), and none of them waits for longer than
+  /// [_patience] has it.
   late final LoopLine<_Held> _line = LoopLine(
     begin: _begin,
     isLost: (held, atUs) => atUs - held.since > (_patience?.mostUs ?? atUs),
