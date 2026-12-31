@@ -2509,7 +2509,15 @@ final class _Unzipped implements EventSink<List<int>> {
 
   /// One byte, compressed. zlib does not say whether it is at an end; behind a
   /// whole body it reads this as one more part, and only then gives that byte.
-  static final Uint8List _mark = Uint8List.fromList(io.gzip.encode([_marked]));
+  /// In a body cut in its header it reads this as what is left of that one, and
+  /// an extra field as long as the header here would leave just the byte: the
+  /// header has the longest extra field there can be, and so is longer.
+  static final Uint8List _mark = Uint8List.fromList([
+    ...[0x1f, 0x8b, 8, 4], // gzip, deflate, an extra field
+    ...[0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // Read by nobody.
+    ...[0xff, 0xff], ...Uint8List(0xffff),
+    ...io.gzip.encode([_marked]).skip(10),
+  ]);
   static const int _marked = 0x78;
 
   @override
@@ -2540,16 +2548,21 @@ final class _Unzipped implements EventSink<List<int>> {
   }
 
   bool _isWhole() {
-    final rest = BytesBuilder(copy: false);
+    var isMarked = false;
     try {
       _filter.process(_mark, 0, _mark.length);
       List<int>? bytes;
       while ((bytes = _filter.processed(end: true)) != null) {
-        rest.add(bytes!);
+        // Not all of it is read: what was cut in its data can make a lot of
+        // the mark.
+        if (isMarked || bytes!.length != 1 || bytes.single != _marked) {
+          return false;
+        }
+        isMarked = true;
       }
     } on FormatException {
       return false;
     }
-    return rest.length == 1 && rest.takeBytes().single == _marked;
+    return isMarked;
   }
 }

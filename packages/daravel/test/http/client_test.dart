@@ -151,6 +151,7 @@ void main() {
         'and one of several parts or without a body is whole', () async {
       final text = utf8.encode('line of a report\n' * 5000);
       final zipped = gzip.encode(text);
+      List<int> header(int flags) => [31, 139, 8, flags, 0, 0, 0, 0, 0, 3];
       final bodies = <String, List<int>>{
         '/whole': zipped,
         // One after the other, as a log that is compressed bit by bit.
@@ -162,6 +163,18 @@ void main() {
         // All of the text, but not what says that it is all.
         '/end': zipped.sublist(0, zipped.length - 1),
         '/second': [...zipped, ...zipped.sublist(0, 30)],
+        // In the header, whose parts may be longer than what is left: an extra
+        // field, a file name and a comment.
+        for (final length in [1, 10, 23, 0xffff])
+          '/extra$length': [...header(4), length & 0xff, length >> 8],
+        '/second-extra': [...zipped, ...header(4), 10, 0],
+        '/name': [...header(8), 0x61],
+        '/comment': [...header(16), 0x61],
+        '/headed': [
+          ...header(4 + 8 + 16),
+          ...[2, 0, 1, 1, 0x61, 0, 0x62, 0],
+          ...zipped.skip(10),
+        ],
       };
       final cut = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(cut.close);
@@ -196,7 +209,16 @@ void main() {
           expect((await get('/parts')).bodyBytes, [...text, ...text]);
           expect((await get('/empty')).bodyBytes, isEmpty);
           expect((await get('/nothing')).bodyBytes, isEmpty);
-          for (final path in ['/half', '/head', '/end', '/second']) {
+          expect((await get('/headed')).bodyBytes, text);
+          for (final path in [
+            '/half',
+            '/head',
+            '/end',
+            '/second',
+            ...bodies.keys.where((path) => path.contains('extra')),
+            '/name',
+            '/comment',
+          ]) {
             final failed = throwsA(
               isA<ConnectionException>()
                   .having((e) => e.message, 'message', contains('cut short'))
