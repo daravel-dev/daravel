@@ -201,11 +201,10 @@ final class SqliteSelect {
     final kinds = _kinds;
     final count = kinds.length;
     final rows = RowBuffer(_size);
-    var data = ByteData.sublistView(rows.bytes);
     // Where the next cell goes, and up to where one may go without a look at
     // [rows]: most rows come into the room that those of the last run took.
     var size = 0;
-    var room = min(data.lengthInBytes, ResultBuffer.mostBytes);
+    var room = min(rows.bytes.length, ResultBuffer.mostBytes);
     for (; hasRow; hasRow = raw.step()) {
       final cells = rows.roomFor(0, count);
       var at = 2 * rows.length * count;
@@ -240,21 +239,24 @@ final class SqliteSelect {
             );
           }
           rows.roomFor(length, count);
-          data = ByteData.sublistView(rows.bytes);
-          room = min(data.lengthInBytes, ResultBuffer.mostBytes);
+          room = min(rows.bytes.length, ResultBuffer.mostBytes);
         }
         switch (kind) {
           case CellKind.text:
-            if (!_copyAscii(text, length, data, start)) {
+            if (!_copyAscii(text, length, rows, start)) {
               // Refused as ever when it is no UTF-8.
               utf8.decode(
                 Uint8List.sublistView(rows.bytes, start, start + length),
               );
             }
           case CellKind.int64Le:
-            data.setInt64(start, _columnInt64(statement, i), Endian.little);
+            rows.data.setInt64(
+              start,
+              _columnInt64(statement, i),
+              Endian.little,
+            );
           case CellKind.float64Le:
-            data.setFloat64(start, raw.columnDouble(i), Endian.little);
+            rows.data.setFloat64(start, raw.columnDouble(i), Endian.little);
           default:
             raw.columnBlobInto(i, rows.bytes, start);
         }
@@ -337,9 +339,10 @@ final class SqliteSelect {
     };
   }
 
-  /// Copies the [length] bytes at the address [from] behind the first [at] of [to];
+  /// Copies the [length] bytes at the address [from] behind the first [at] of [rows];
   /// whether they are all ASCII.
-  static bool _copyAscii(int from, int length, ByteData to, int at) {
+  static bool _copyAscii(int from, int length, RowBuffer rows, int at) {
+    final to = rows.data;
     var seen = 0;
     var i = 0;
     if (_loadsAnywhere && length >= 8) {

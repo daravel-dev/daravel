@@ -27,6 +27,9 @@ final class RowBuffer {
   /// The copied rows, and where their cells are: see [ResultBuffer.cells].
   Uint8List bytes;
 
+  /// [bytes], for numbers: where the driver writes them itself.
+  late ByteData data = ByteData.sublistView(bytes);
+
   /// See [ResultBuffer.cells].
   Int32List cells;
 
@@ -47,6 +50,7 @@ final class RowBuffer {
     if (size + count > bytes.length) {
       bytes = Uint8List(max(2 * bytes.length, size + count))
         ..setRange(0, size, bytes);
+      data = ByteData.sublistView(bytes);
     }
     final places = 2 * (length + 1) * columns;
     if (places > cells.length) {
