@@ -1,0 +1,64 @@
+# Temporary: is every change of 1.38 seen by a test?
+name: Mutants (temporary)
+on:
+  push:
+    branches: [zz-mutan-138b]
+permissions:
+  contents: read
+jobs:
+  mutants:
+    name: ${{ matrix.kind }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [none]
+        shard: [base, 0, 1, 2, 3, 4, 5, 6, 7]
+        shards: [8]
+        include:
+          - {kind: native, shard: base, shards: 1}
+          - {kind: native, shard: 0, shards: 1}
+          - {kind: redis, shard: base, shards: 1}
+          - {kind: redis, shard: 0, shards: 1}
+          - {kind: mysql, shard: base, shards: 1}
+          - {kind: mysql, shard: 0, shards: 1}
+          - {kind: pg, shard: base, shards: 1}
+          - {kind: pg, shard: 0, shards: 1}
+    env:
+      HTTP_NATIVE_BACKEND: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - name: The native library of these sources
+        if: matrix.kind == 'native'
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' packages/daravel_native/native/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          (cd packages/daravel_native/native && cargo build --release --locked --lib)
+          printf '\nhooks:\n  user_defines:\n    daravel_native:\n      core_lib: "%s"\n' \
+            "$PWD/packages/daravel_native/native/target/release/libdaravel_native.so" >> pubspec.yaml
+          echo "DARAVEL_TEST_NATIVE_CORE=required" >> "$GITHUB_ENV"
+      - name: The server
+        run: |
+          ready() { for i in $(seq 90); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done; echo "not ready"; return 1; }
+          case ${{ matrix.kind }} in
+            redis)
+              docker run -d --name s -p 6379:6379 redis:7
+              ready docker exec s redis-cli ping
+              echo "DARAVEL_TEST_REDIS=redis://127.0.0.1:6379/15" >> "$GITHUB_ENV" ;;
+            pg)
+              docker run -d --name s -p 5432:5432 -e POSTGRES_USER=daravel -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=daravel_test postgres:16
+              ready docker exec s pg_isready -U daravel -h 127.0.0.1
+              echo "DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test" >> "$GITHUB_ENV" ;;
+            mysql)
+              docker run -d --name s -p 3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret mysql:8.4
+              ready docker exec s mysqladmin ping -h 127.0.0.1 -psecret
+              echo "DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV"
+              echo "DARAVEL_TEST_MYSQL_ROOT=mysql://root:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV" ;;
+          esac
+      - run: dart pub get > /dev/null
+      - uses: ./.github/actions/sqlite3-prebuilt
+      - run: bash bench/zz_badai/mutan2.sh bench/zz_badai/mutan138.tsv ${{ matrix.kind }} ${{ matrix.shard }} ${{ matrix.shards }}
