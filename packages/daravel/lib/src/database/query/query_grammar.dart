@@ -1171,8 +1171,14 @@ abstract class QueryGrammar {
         }
       }
     }
-    final base = compileInsert(table, [row]);
-    return supportsReturning ? _returning(base, table, idColumn) : base;
+    // Not through its kept text, which was asked for just now.
+    return supportsReturning
+        ? _returning(
+            _compileInsert(table, [row], ignore: false),
+            table,
+            idColumn,
+          )
+        : compileInsert(table, [row]);
   }
 
   CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
