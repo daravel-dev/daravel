@@ -570,8 +570,7 @@ void main() {
       final warning = log.records.firstWhere(
         (r) => r.message.contains('Load shedding'),
       );
-      expect(warning.message, contains('event loop'));
-      expect(warning.message, contains('ms behind'));
+      expect(warning.message, matches(r'waited \d+ms for the event loop'));
 
       // Recovery: once the loop has caught up, requests are served again.
       await expectServedOnceCaughtUp();
@@ -639,10 +638,11 @@ void main() {
         final warning = log.records.lastWhere(
           (r) => r.message.contains('Load shedding'),
         );
-        final behind = RegExp(r'(\d+)ms behind').firstMatch(warning.message);
-        expect(behind, isNotNull, reason: warning.message);
+        final waited = RegExp(r'waited (\d+)ms for the event loop')
+            .firstMatch(warning.message);
+        expect(waited, isNotNull, reason: warning.message);
         expect(
-          int.parse(behind!.group(1)!),
+          int.parse(waited!.group(1)!),
           lessThan(400),
           reason: 'the idle gap was read as lag: ${warning.message}',
         );
@@ -1436,15 +1436,14 @@ void main() {
       for (final socket in sockets) {
         expect(socket.write(bytes), bytes.length);
       }
-      // 2.4 s of synchronous work with the three requests sent: once it
+      // 6.4 s of synchronous work with the three requests sent: once it
       // ends, the lag tick that fell due during it and the three requests
       // are queued, in an order no test can count on. Each request reads
-      // more than 500 ms either way. Ahead of the tick, the tick is 2.4 s
-      // overdue; behind it, the tick ran 2.4 s late, which weighs a quarter
-      // in the moving average (600 ms), and the next tick runs behind the
-      // requests that arrived during the block.
-      final blocked = Stopwatch()..start();
-      while (blocked.elapsed < const Duration(milliseconds: 2400)) {}
+      // more than a burst may take (1.5 s) either way. Ahead of the tick,
+      // the tick is 6.4 s overdue; behind it, the tick ran 6.4 s late, which
+      // weighs a quarter in the moving average (1.6 s), and the next tick
+      // runs behind the requests that arrived during the block.
+      sleep(const Duration(milliseconds: 6400));
 
       for (final reply in replies) {
         final text = utf8.decode(await reply);

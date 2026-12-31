@@ -248,6 +248,23 @@ void main() {
     expect(await _statuses([...idle, ...fresh, half, used]), {null: 7});
   });
 
+  test('one whose last request was refused before the stop is idle: it has its '
+      'answer', () async {
+    final port = await serve(maxInFlight: 1);
+    final busy = (await _Client.connect(port))..get('/hold');
+    await _until(() => held.length == 1);
+    // One that dart:io never sees, and one that it reads.
+    for (final path in ['/ping', '/pin%67']) {
+      expect(await (await _Client.connect(port)).ask(path), 503);
+    }
+    await settled();
+    final stopping = engine.stop();
+    held.single.complete();
+    await stopping;
+    expect(ends(), {'answered': 1, 'idle_closed': 2});
+    expect(await _statuses([busy]), {200: 1});
+  });
+
   test('keep-alive clients that ask all along lose nothing, and the server '
       'says so', () async {
     final port = await serve();

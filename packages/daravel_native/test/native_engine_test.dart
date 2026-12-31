@@ -1154,8 +1154,9 @@ void main() {
     );
   });
 
-  test('HTTP_MAX_QUEUE_DELAY: a request read while the loop is behind gets '
-      '503 with Retry-After, and the connection is kept', () async {
+  test('HTTP_MAX_QUEUE_DELAY: a request that was read when the loop had been '
+      'behind for too long gets 503 with Retry-After, and the connection is '
+      'kept', () async {
     final (native, _) = await serve(
       'native',
       options: const ServeOptions(
@@ -1174,7 +1175,9 @@ void main() {
     final replies = _Replies(socket);
     socket.write(_get('/hello', const [], false));
     await replies.until('Hello');
-    // The request is sent, and the loop held before it can be read.
+    // The request is sent, and the loop held before it can be read: for longer
+    // than a burst may take, also if a timer comes before it, of which a late
+    // one counts for a quarter.
     final raw = await RawSocket.connect('127.0.0.1', native.port!);
     addTearDown(raw.close);
     final refused = BytesBuilder();
@@ -1182,8 +1185,7 @@ void main() {
       if (event == RawSocketEvent.read) refused.add(raw.read()!);
     });
     raw.write(latin1.encode(_get('/hello', const [], false)));
-    final blocked = Stopwatch()..start();
-    while (blocked.elapsed < const Duration(seconds: 1)) {}
+    sleep(const Duration(seconds: 2));
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     while (refused.isEmpty && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
