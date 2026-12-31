@@ -283,7 +283,7 @@ abstract class QueryGrammar {
     if (text == '*') {
       return text;
     }
-    if (_isIdentifier(text)) {
+    if (isIdentifier(text)) {
       return '$quoteOpen$text$quoteClose';
     }
     final alias = _alias.firstMatch(text);
@@ -430,9 +430,10 @@ abstract class QueryGrammar {
     return buffer.toString();
   }
 
-  // The same ASCII rule for bare names, aliases and qualified parts.
-  // Only the first character excludes digits.
-  static bool _isIdentifier(String text) {
+  /// The same ASCII rule for bare names, aliases and qualified parts.
+  /// Only the first character excludes digits.
+  @internal
+  static bool isIdentifier(String text) {
     if (text.isEmpty) {
       return false;
     }
@@ -451,7 +452,7 @@ abstract class QueryGrammar {
 
   String _quote(String part) {
     final trimmed = part.trim();
-    if (!_isIdentifier(trimmed)) {
+    if (!isIdentifier(trimmed)) {
       throw ArgumentError.value(part, 'identifier', 'Invalid SQL identifier');
     }
     return '$quoteOpen$trimmed$quoteClose';

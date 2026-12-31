@@ -22,6 +22,7 @@ import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
 import 'sql_tokens.dart';
+import 'write_texts.dart';
 
 /// The type of [QueryBuilder.absent].
 final class _Absent {
@@ -1579,6 +1580,39 @@ final class QueryBuilder implements Subquery {
   /// group; [paginate] tells the number of groups.
   Future<int> count([Object column = '*']) async =>
       (_numeric(await _aggregate('count', column)) ?? 0).toInt();
+
+  /// `where(column, value)`, and `where(except, '<>', excepted)` where [except]
+  /// is given, `.count()`: what `exists` and `unique` ask with every request.
+  /// The rows are for [countIn]. The query has no condition of its own, and
+  /// the values are texts or numbers.
+  @internal
+  Future<List<Map<String, Object?>>> countRowsWith(
+    String column,
+    Object value, [
+    String? except,
+    Object? excepted,
+  ]) {
+    Future<List<Map<String, Object?>>> ask(QueryExecutor executor) {
+      final dialect = executor.dialect;
+      final sql = WriteTexts.of(dialect).count(_ast.table, column, except, () {
+        final query = clone()..where(column, value);
+        if (except != null) {
+          query.where(except, '<>', excepted);
+        }
+        query._ast.aggregate = const AggregateClause('count', '*');
+        return QueryGrammar.forDialect(dialect).compileSelect(query._ast).sql;
+      })!;
+      return executor.select(sql, [value, if (except != null) excepted]);
+    }
+
+    final ready = _db.readyExecutor(_connection);
+    return ready == null ? _db.executor(_connection).then(ask) : ask(ready);
+  }
+
+  /// The count in the [rows] of [countRowsWith].
+  @internal
+  static int countIn(List<Map<String, Object?>> rows) =>
+      rows.isEmpty ? 0 : (_numeric(rows.first['aggregate']) ?? 0).toInt();
 
   /// The sum of [column], `0` without rows (Laravel's `sum`: `$result ?: 0`).
   ///

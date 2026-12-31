@@ -12,6 +12,8 @@ import 'query_ast.dart';
 /// own, so the grammar compiles those each time. A kept text is asked for by
 /// all it is made of: the dialect, the table as written, the columns in their
 /// order, the column returned and the columns of the condition.
+///
+/// So is the count that `exists` and `unique` ask for in front of a write.
 @internal
 final class WriteTexts {
   WriteTexts._();
@@ -31,6 +33,7 @@ final class WriteTexts {
   final Map<String, List<_Kept>> _inserts = {};
   final Map<String, List<_Kept>> _updates = {};
   final Map<String, List<_Kept>> _deletes = {};
+  final Map<String, List<_Kept>> _counts = {};
 
   /// Forgets every text of every dialect.
   @visibleForTesting
@@ -40,7 +43,12 @@ final class WriteTexts {
   @visibleForTesting
   static int get length => [
     for (final texts in _of.values)
-      for (final sort in [texts._inserts, texts._updates, texts._deletes])
+      for (final sort in [
+        texts._inserts,
+        texts._updates,
+        texts._deletes,
+        texts._counts,
+      ])
         for (final kept in sort.values) kept.length,
   ].fold(0, (sum, length) => sum + length);
 
@@ -65,6 +73,22 @@ final class WriteTexts {
   /// The delete from [table] where [key].
   String delete(String table, KeyCondition key, String Function() compile) =>
       _text(_deletes, table, const [], key.column, key.isNull, compile)!;
+
+  /// The count of the rows of [table] with a value in [column], but for those
+  /// with another in [except]. No value of either may be null or SQL itself.
+  String? count(
+    String table,
+    String column,
+    String? except,
+    String Function() compile,
+  ) => _text(
+    _counts,
+    table,
+    except == null ? const [] : [except],
+    column,
+    null,
+    compile,
+  );
 
   /// The bindings of a write of [values], with the value of [key] after them;
   /// null when one of them is SQL itself.

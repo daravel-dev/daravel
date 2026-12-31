@@ -8,6 +8,7 @@ import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
 import '../database/run_at_once.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -3913,10 +3914,8 @@ final class ExcludeRule extends Rule {
 // Database
 // ---------------------------------------------------------------------------
 
-final RegExp _identifierPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
-
 String _identifier(String identifier) {
-  if (!_identifierPattern.hasMatch(identifier)) {
+  if (!QueryGrammar.isIdentifier(identifier)) {
     throw ArgumentError.value(
       identifier,
       'identifier',
@@ -3928,7 +3927,9 @@ String _identifier(String identifier) {
 
 /// `table` or `schema.table`, as Laravel's `parseTable` allows.
 String _table(String table) {
-  table.split('.').forEach(_identifier);
+  if (!QueryGrammar.isIdentifier(table)) {
+    table.split('.').forEach(_identifier);
+  }
   return table;
 }
 
@@ -4068,12 +4069,23 @@ final class UniqueRule extends Rule {
     if (value == _noMatch) {
       return null;
     }
-    // The builder quotes identifiers for the connection's dialect.
-    query = query.where(_identifier(col), value);
     final ignoreFrom = this.ignoreFrom;
     final skipped = ignoreFrom != null
         ? _ofField(c, _Reading.key, ignoreFrom, skippedKey)
         : ignored;
+    if (constraints.isEmpty &&
+        _isPlain(value) &&
+        (skipped == null || _isPlain(skipped))) {
+      final rows = await query.countRowsWith(
+        _identifier(col),
+        value!,
+        skipped == null ? null : _identifier(idColumn),
+        skipped,
+      );
+      return QueryBuilder.countIn(rows) > 0 ? 'unique' : null;
+    }
+    // The builder quotes identifiers for the connection's dialect.
+    query = query.where(_identifier(col), value);
     if (skipped != null) {
       query = query.where(_identifier(idColumn), '<>', skipped);
     }
@@ -4102,6 +4114,9 @@ Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
         : '$number',
   _ => value,
 };
+
+/// Whether a query with [value] has the same text as with any other.
+bool _isPlain(Object? value) => value is String || value is num;
 
 bool _isMySql(QueryBuilder query) => query.dialect?.isMySqlFamily ?? false;
 
@@ -4222,8 +4237,13 @@ final class ExistsRule extends Rule {
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
+    final bound = _bindable(value, mysql: mysql);
+    if (constraints.isEmpty && _isPlain(bound)) {
+      final rows = await query.countRowsWith(_identifier(col), bound!);
+      return QueryBuilder.countIn(rows) > 0 ? null : 'exists';
+    }
     final count = await _constrained(
-      query.where(_identifier(col), _bindable(value, mysql: mysql)),
+      query.where(_identifier(col), bound),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';
