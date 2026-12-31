@@ -405,12 +405,7 @@ final class HttpKernel {
       final layers = _routeMiddleware(route, request.routeParams);
       final chain = token == null
           ? _routeChain(route, layers)
-          : _newRouteChain(
-              route,
-              layers,
-              (error, stackTrace, req) =>
-                  _rescueCancellable(token, timeout!, error, stackTrace, req),
-            );
+          : _cancellableChain(route, layers, token, timeout!);
       final response = timeout == null
           ? chain.run(request)
           : _deadlines.guard(chain, timeout, request, token);
@@ -463,6 +458,18 @@ final class HttpKernel {
     route.chain = (kernel: this, layers: layers, chain: chain);
     return chain;
   }
+
+  MiddlewareChain _cancellableChain(
+    RouteEntry route,
+    List<Middleware> layers,
+    CancellationToken token,
+    Duration timeout,
+  ) => _newRouteChain(
+    route,
+    layers,
+    (error, stackTrace, req) =>
+        _rescueCancellable(token, timeout, error, stackTrace, req),
+  );
 
   static MiddlewareChain _newRouteChain(
     RouteEntry route,
@@ -925,6 +932,9 @@ final class _Deadlines {
   /// [chain] with [request], for [timeout] at most. A response it gives at once
   /// came in time: only one that is waited for is watched, and it is
   /// [observed] and never fails.
+  ///
+  /// The functions for what comes later are made in methods of their own: here
+  /// every request would pay for what they hold.
   FutureOr<Response> guard(
     MiddlewareChain chain,
     Duration timeout,
@@ -935,27 +945,11 @@ final class _Deadlines {
     if (!short) {
       // Before the work: one that holds up the isolate past its timeout and
       // waits only then finds the sweep due.
-      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+      _sweeper ??= _startSweeper();
     }
     if (token == null && short) {
       final work = chain.run(request);
-      if (work is Response) {
-        return work;
-      }
-      return rendered(
-        request,
-        work.timeout(
-          timeout,
-          onTimeout: () {
-            final at = ServeClock.read();
-            void ended() => _late(request, at);
-            work.then((_) => ended(), onError: (Object _) => ended());
-            _report(request, timeout);
-            throw _timedOut(timeout);
-          },
-        ),
-        observed: true,
-      );
+      return work is Response ? work : _timed(work, timeout, request);
     }
     final deadline = _Deadline(
       this,
@@ -973,7 +967,41 @@ final class _Deadlines {
       _pending.add(deadline);
       return deadline.result.future;
     }
-    if (short) {
+    return _cancellable(chain, timeout, request, token, deadline);
+  }
+
+  Timer _startSweeper() =>
+      Zone.root.run(() => Timer.periodic(_interval, _sweep));
+
+  /// [work], for a [timeout] too short for the sweep.
+  Future<Response> _timed(
+    Future<Response> work,
+    Duration timeout,
+    Request request,
+  ) => rendered(
+    request,
+    work.timeout(
+      timeout,
+      onTimeout: () {
+        final at = ServeClock.read();
+        void ended() => _late(request, at);
+        work.then((_) => ended(), onError: (Object _) => ended());
+        _report(request, timeout);
+        throw _timedOut(timeout);
+      },
+    ),
+    observed: true,
+  );
+
+  /// [chain] with [request], stopped by [token] at the [deadline].
+  Future<Response> _cancellable(
+    MiddlewareChain chain,
+    Duration timeout,
+    Request request,
+    CancellationToken token,
+    _Deadline deadline,
+  ) {
+    if (timeout < _coarseFrom) {
       deadline.timer = Timer(timeout, () => _expire([deadline]));
     }
     // Pending before the handler starts, whose first query needs to know

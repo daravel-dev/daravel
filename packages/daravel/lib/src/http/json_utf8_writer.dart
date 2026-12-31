@@ -66,12 +66,15 @@ Uint8List encodeJsonUtf8(
   Object? value,
   Object? Function(Object? nonEncodable) toEncodable, {
   bool dates = false,
-}) => _written(toEncodable, (writer) {
-  writer
-    .._writesDates = dates
-    .._writeObject(value);
-  return true;
-})!;
+}) {
+  final writer = JsonUtf8Writer._take(toEncodable).._writesDates = dates;
+  try {
+    writer._writeObject(value);
+    return writer._written;
+  } finally {
+    writer._giveBack();
+  }
+}
 
 /// The bytes of [model]'s JSON as it writes itself, or null when it is one
 /// that cannot, or when something in it failed: its `toJson` is then what
@@ -79,28 +82,12 @@ Uint8List encodeJsonUtf8(
 Uint8List? encodeModelJson(
   Model model,
   Object? Function(Object? nonEncodable) toEncodable,
-) => _written(toEncodable, (writer) {
-  writer._writesDates = true;
-  return writer._writeModel(model);
-});
-
-/// The bytes [write] leaves in a writer, or null when it returns false.
-Uint8List? _written(
-  Object? Function(Object? nonEncodable) toEncodable,
-  bool Function(JsonUtf8Writer writer) write,
 ) {
-  // One scratch buffer per isolate, kept between calls; a nested call (a
-  // `toJson` that encodes JSON itself) gets its own.
-  final writer = JsonUtf8Writer._idle ?? JsonUtf8Writer._();
-  JsonUtf8Writer._idle = null;
-  writer._toEncodable = toEncodable;
+  final writer = JsonUtf8Writer._take(toEncodable).._writesDates = true;
   try {
-    return write(writer) ? writer._buffer.sublist(0, writer._length) : null;
+    return writer._writeModel(model) ? writer._written : null;
   } finally {
-    writer._reset();
-    if (writer._buffer.length <= JsonUtf8Writer._keepBytes) {
-      JsonUtf8Writer._idle = writer;
-    }
+    writer._giveBack();
   }
 }
 
@@ -215,6 +202,27 @@ final class JsonUtf8Writer {
   /// (identity, as `dart:convert`): the first [_depth] of these.
   List<Object?> _seen = List<Object?>.filled(16, null);
   int _depth = 0;
+
+  /// The writer of this isolate, whose buffer is kept between calls, for one
+  /// document and until [_giveBack]; a nested call (a `toJson` that encodes
+  /// JSON itself) gets one of its own.
+  static JsonUtf8Writer _take(
+    Object? Function(Object? nonEncodable) toEncodable,
+  ) {
+    final writer = _idle ?? JsonUtf8Writer._();
+    _idle = null;
+    return writer.._toEncodable = toEncodable;
+  }
+
+  void _giveBack() {
+    _reset();
+    if (_buffer.length <= _keepBytes) {
+      _idle = this;
+    }
+  }
+
+  /// A copy of what was written.
+  Uint8List get _written => _buffer.sublist(0, _length);
 
   void _reset() {
     _length = 0;

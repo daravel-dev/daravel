@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -143,14 +142,24 @@ void main() {
   });
 
   test('what a transport does to its headers leaves the response alone', () {
-    final response = Response.text('hi', headers: {'content-length': '9'});
-    final wire = response.toTransport(head: false, close: false);
-    expect(wire.headers.has('content-length'), isFalse);
-    wire.headers
-      ..add('content-type', 'x')
-      ..set('x-more', '1');
-    expect(response.headers.all('content-type'), ['text/plain; charset=utf-8']);
-    expect(response.headers.has('x-more'), isFalse);
-    expect(response.headers.first('content-length'), '9');
+    // Also where a value is not of ASCII, whose headers are made anew.
+    for (final name in ['a', '\u00e9']) {
+      final response = Response.text(
+        'hi',
+        headers: {'content-length': '9', 'x-name': name},
+      );
+      final wire = response.toTransport(head: false, close: false);
+      expect(wire.headers.has('content-length'), isFalse);
+      expect(wire.headers.names, ['x-name', 'content-type']);
+      wire.headers
+        ..add('content-type', 'x')
+        ..set('x-more', '1');
+      expect(response.headers.all('content-type'), [
+        'text/plain; charset=utf-8',
+      ]);
+      expect(response.headers.has('x-more'), isFalse);
+      expect(response.headers.first('content-length'), '9');
+      expect(response.headers['x-name'], name);
+    }
   });
 }
