@@ -1657,17 +1657,18 @@ void main() {
       final first = ask(driver, 1);
       await until(() => server.asked.length == 1);
       final batch = [for (var i = 10; i < 13; i++) ask(driver, i)];
-      server.release();
-      expect(await first, 1);
-      // Sent, or their time would run out as they wait for the connection.
-      await until(() => server.asked.length == 4);
-      // At their own limit, and not after the one of the cancel too. Timers
-      // run in the order of their times, also when the machine has halted.
+      // At their own limit, and not after the one of the cancel too. It begins
+      // with theirs: timers run in the order of their times, also when the
+      // machine has halted.
       var isLate = false;
       final limit = Timer(
         const Duration(milliseconds: 2250),
         () => isLate = true,
       );
+      server.release();
+      expect(await first, 1);
+      // Sent, or their time would run out as they wait for the connection.
+      await until(() => server.asked.length == 4);
       expect(await all(batch), everyElement(isA<TimeoutException>()));
       expect(isLate, isFalse);
       limit.cancel();
