@@ -295,6 +295,10 @@ final class Headers implements Loggable {
   /// are a client's, so neither their number nor their length is left to it.
   static final List<String> _lowerTokens = List.filled(128, '');
 
+  /// The names kept so far, '' where there is none.
+  @visibleForTesting
+  static List<String> get keptNames => List.unmodifiable(_lowerTokens);
+
   static String _checkName(String name) {
     if (_isLowerToken(name)) {
       return name;
