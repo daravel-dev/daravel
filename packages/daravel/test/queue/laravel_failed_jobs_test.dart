@@ -120,11 +120,35 @@ void main() {
       ];
       expect(first['retryUntil'], now + 600);
       expect(first['attempts'], 0);
+      expect(first['daravel:retryWindow'], 600);
+      const changed = {'retryUntil', 'attempts', 'daravel:retryWindow'};
       expect(
-        {...first}..removeWhere((k, _) => k == 'retryUntil' || k == 'attempts'),
+        {...first}..removeWhere((k, _) => changed.contains(k)),
         {...second, 'uuid': 'l1', 'createdAt': 1000}..remove('retryUntil'),
       );
       expect(second['retryUntil'], 1600);
+    });
+  });
+
+  test('a second retry gives the window of the first', () async {
+    await app.run(() async {
+      addTearDown(Clock.restore);
+      Clock.fake(DateTime.utc(2026, 12, 31));
+      await fail(_laravel('l1', createdAt: 1000, retryUntil: 1600));
+      await manager().retryFailed('l1');
+      final [first] = await payloads('jobs');
+      await DB.table('jobs').delete();
+
+      Clock.fake(DateTime.utc(2027));
+      await fail(first! as String);
+      await manager().retryFailed('l1');
+      final [second] = await payloads('jobs');
+      final job = jsonDecode(second! as String) as Map<String, Object?>;
+      expect(
+        job['retryUntil'],
+        DateTime.utc(2027).millisecondsSinceEpoch ~/ 1000 + 600,
+      );
+      expect(job['createdAt'], 1000);
     });
   });
 

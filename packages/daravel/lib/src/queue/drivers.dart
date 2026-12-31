@@ -75,25 +75,36 @@ final class JobPayload {
        tags = const [],
        context = null;
 
+  /// The seconds a job of Laravel's may be tried in, which [laravelRetry] adds.
+  static const String _retryWindow = 'daravel:retryWindow';
+
   /// A failed job of Laravel's, [raw], to push again: every member stays as
   /// Laravel wrote it, but for what its `queue:retry` changes too
   /// (`RetryCommand`): `attempts` starts again, and so does a retry window
-  /// whose length can be told (`createdAt`, from Laravel 12 on). Throws a
-  /// [FormatException] when [raw] is no JSON object.
+  /// whose length can be told (`createdAt`, from Laravel 12 on). That length
+  /// goes with the job, for the next retry. Throws a [FormatException] when
+  /// [raw] is no JSON object.
   @internal
   factory JobPayload.laravelRetry(String raw) {
     final json = jsonDecode(raw);
     if (json is! Map<String, Object?>) {
       throw const FormatException('The payload is no JSON object.');
     }
+    final window = switch ((
+      json[_retryWindow],
+      json['retryUntil'],
+      json['createdAt'],
+    )) {
+      (final int known, int(), _) => known,
+      (_, final int until, final int created) => until - created,
+      _ => null,
+    };
     final changed = <String, Object?>{
       if (json['attempts'] != null) 'attempts': 0,
-      if ((json['retryUntil'], json['createdAt']) case (
-        final int until,
-        final int created,
-      ))
-        'retryUntil':
-            Clock.now().millisecondsSinceEpoch ~/ 1000 + until - created,
+      if (window != null) ...{
+        'retryUntil': Clock.now().millisecondsSinceEpoch ~/ 1000 + window,
+        _retryWindow: window,
+      },
     };
     return JobPayload._foreign(
       changed.isEmpty ? raw : jsonEncode({...json, ...changed}),
