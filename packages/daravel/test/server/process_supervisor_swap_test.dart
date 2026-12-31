@@ -434,6 +434,15 @@ void main() {
     expect(children.map((c) => c.signals), everyElement([_stopSignal]));
   });
 
+  /// Waits until child [index] has been started and has ended, and the
+  /// supervisor is done with it: only then is its port free for a swap.
+  /// [_FakeChild.exited] is true before that, from the signal on.
+  Future<void> ended(int index) async {
+    await pumpUntil(() => children.length > index && children[index].exited);
+    await children[index].exitCode;
+    await pumpEventQueue();
+  }
+
   group('another program on a port of the first start', () {
     test('is not taken for the child: the start fails and says so', () async {
       await foreign(port + 1);
@@ -481,7 +490,7 @@ void main() {
       expect(manager.generation, 0);
       expect(children, hasLength(3));
       holdStart.complete();
-      await pumpUntil(() => children.length == 4 && children[3].exited);
+      await ended(3);
       expect(children.take(2).map((c) => c.signals), everyElement(isEmpty));
       heldStarts.clear();
       expect(await manager.swap(), isA<Swapped>());
@@ -503,7 +512,7 @@ void main() {
       );
       expect(children, hasLength(3));
       holdStart.complete();
-      await pumpUntil(() => children.length == 4 && children[3].exited);
+      await ended(3);
       expect(await manager.swap(), isA<Swapped>());
     });
 
@@ -523,7 +532,7 @@ void main() {
         ),
       );
       hold.complete();
-      await pumpUntil(() => children.length == 5 && children[4].exited);
+      await ended(4);
       expect(await manager.swap(), isA<Swapped>());
     });
 
@@ -1511,7 +1520,8 @@ void main() {
     await pumpUntil(() => held == 1);
     expect(await manager.swap(), isA<Swapped>());
     hold.complete();
-    await pumpUntil(() => children.length == 5);
+    // It is started, and told to stop only then.
+    await ended(4);
     expect(children[4].environment['DARAVEL_PROCESS_GENERATION'], '0');
     expect(children[4].signals, [_stopSignal]);
     expect(children.sublist(2, 4).map((c) => c.signals), everyElement(isEmpty));
