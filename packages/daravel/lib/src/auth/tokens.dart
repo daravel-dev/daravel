@@ -4,8 +4,6 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
-import 'package:crypto/crypto.dart' as crypto;
-
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
@@ -13,6 +11,7 @@ import '../database/query/query_builder.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/container.dart';
+import '../foundation/hmac_sha256.dart' show sha256Hex;
 import '../http/request.dart';
 import 'bearer.dart';
 import 'contracts.dart';
@@ -503,8 +502,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     });
   }
 
-  static String _hash(String secret) =>
-      crypto.sha256.convert(utf8.encode(secret)).toString();
+  static String _hash(String secret) => sha256Hex(secret);
 
   static DateTime _utcNow() => Clock.now().toUtc();
 }

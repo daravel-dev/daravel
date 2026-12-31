@@ -1,13 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/detached.dart';
 import '../foundation/plain_spelling.dart';
 import '../foundation/process_clock.dart';
+import '../foundation/text_digest.dart';
 import '../foundation/shared_result.dart';
 
 import '../server/coordinator.dart';
@@ -1418,8 +1416,7 @@ final class RateLimiter {
   /// database may find by both.
   static String storeKey(String key) => _hash(plainSpelling(key));
 
-  static String _hash(String text) =>
-      sha1.convert(utf8.encode(text)).toString();
+  static String _hash(String text) => sha1Hex(text);
 
   /// What [store] is given for [key]: its [storeKey], and how it was written
   /// when that is not the plain spelling.
