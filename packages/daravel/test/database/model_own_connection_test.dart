@@ -72,6 +72,16 @@ void main() {
     await read.save();
     await read.increment('n');
     expect(await titles('reporting'), ['changed', 'made']);
+    for (final (connection, n) in [('reporting', 1), ('main', 0)]) {
+      expect(
+        await db
+            .table('reports', connection: connection)
+            .where('id', 1)
+            .value<Object?>('n'),
+        n,
+        reason: connection,
+      );
+    }
 
     await made.delete();
     expect(await titles('reporting'), ['changed']);
