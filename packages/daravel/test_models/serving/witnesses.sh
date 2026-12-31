@@ -18,6 +18,7 @@ while read -r cfg properties; do
       "$(($(grep -c '^State ' "$log") - 1))"
   done
 done <<'CASES'
-Line NotServed NotInPeace NotForLine NotBeside NotAlone NotForced
+Notes NotServed NotInPeace
+Line NotForLine NotBeside NotAlone NotForced
 Gate NotSentAway NotTooLate
 CASES

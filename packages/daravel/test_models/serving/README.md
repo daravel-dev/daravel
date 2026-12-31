@@ -18,7 +18,7 @@ then `dart run tool/models.dart --stamp=serving`.
 ./check.sh                 # every configuration
 ./check.sh Line            # one
 ./check.sh Line Warned     # one property of it, with a shortest trace if broken
-./mutants.sh               # each of 24 mistakes must be found
+./mutants.sh               # each of 29 mistakes must be found
 ./witnesses.sh             # the interesting ends can be reached
 ```
 
@@ -26,18 +26,21 @@ Java 11 or later. `TLA2TOOLS` or `TLA2TOOLS_JAR` names a `tla2tools.jar` you
 have; without it `check.sh` loads release v1.7.4 once into the user's cache.
 `TLC_WORKERS` (2), `TLC_HEAP` (1g), `TLC_TIMEOUT` (175s) and `TLC_FP` (27: with
 which of its 131 functions TLC makes a fingerprint of a state) can be set. On two
-cores of a busy laptop `check.sh` took 2 minutes and 20 seconds, `mutants.sh` two
-minutes, most of that to start Java, and `witnesses.sh` 35 seconds.
+cores of a laptop `check.sh` took 50 seconds, `mutants.sh` a minute, most of that
+to start Java, and `witnesses.sh` 20 seconds; on one that others kept busy five
+times as long.
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `Line` | 474,985 | three requests, no gate; both engines, `HTTP_MAX_IN_FLIGHT` 2 or none, with and without `HTTP_MAX_QUEUE_DELAY` |
-| `Gate` | 322,986 | three requests, one place, `dart:io`, `HTTP_MAX_IN_FLIGHT` 2 or none |
-| `Auto` | 237,265 | three requests, a limit that goes from 1 to 2 and back, handlers that step aside, a transport |
-| `Live` | 19,142 | two requests, one place, both engines; the first may be a health probe; that things go on |
+| `Line` | 347,434 | three requests, no gate; both engines, `HTTP_MAX_IN_FLIGHT` 2 or none, with and without `HTTP_MAX_QUEUE_DELAY` |
+| `Gate` | 221,175 | three requests, one place, `dart:io`, `HTTP_MAX_IN_FLIGHT` 2 or none |
+| `Auto` | 277,372 | three requests, a limit that goes from 1 to 2 and back, handlers that step aside, a transport |
+| `Live` | 13,185 | two requests, one place, both engines; that things go on |
+| `Probe` | 26,221 | three requests, one place, both engines, `HTTP_MAX_IN_FLIGHT` 1; the last is a health probe |
+| `Notes` | 150,940 | three requests, no gate, both engines; notes what only the witnesses ask: who stood in line as accepting ended, and what ends there were |
 
-In the first three one thing may go wrong at any time: a client goes, a request
-fails as it is begun or refused, or a refusal cannot be told.
+In `Line`, `Gate` and `Auto` one thing may go wrong at any time: a client goes, a
+request fails as it is begun or refused, or a refusal cannot be told.
 
 ## Reading the steps
 
@@ -53,10 +56,19 @@ fails as it is begun or refused, or a refusal cannot be told.
   `yes` and `no` (an answer or a refusal of one in flight is being written),
   `after` (it is, and `terminate()` runs), `untold` and `told` (a refusal waits,
   or is being written, with nobody in flight), `gone`.
-- `end` says what the client has: `none`, `given`, or `cut`, which is also one
-  that went by itself.
-- Time is `late` (half of what the stop had left is gone, or one refusal is the
-  first of all) and `over`. Both may come at any moment, `late` first.
+- `end` says what the client has: `none`, its answer (`yes`), its refusal (`no`),
+  or `cut`: the server let go of it, or it went by itself. `had` is one of these
+  for a request with which nothing more happens.
+- A stop is `accepting` first (`SHUTDOWN_DRAIN_DELAY`, and `dart:io`'s last call
+  for those that wait in the kernel), then in its `grace`, then `closing`. As the
+  grace begins, `waited` says whether somebody waited then.
+- Time is `gone` (half of what there is after the grace has gone by) and `over`.
+  Both may come at any moment, `gone` first, in the grace as well: an event loop
+  that is late ends it late. `late` is something else: whether the server refuses
+  now. It does once it sees that the time is gone, or when one refusal is the
+  first of all.
+- A client that has left while its request was in line: on a transport that tells
+  so its turn may pass it over, or not.
 - `Closed` is where the engines differ: a transport is closed once each request
   it handed over has its end; `dart:io` has all told that wait for it, closes, and
   waits for what is being written.
@@ -64,7 +76,8 @@ fails as it is begun or refused, or a refusal cannot be told.
 ## What holds, within those bounds
 
 - `OneEnd`, `NoneLeft`: one end for each request, never two, and nobody without
-  one when the stop has ended.
+  one when the stop has ended. To be cut off is an end too: who may be, and when,
+  say `InTime` and `Warned`.
 - `Counts`, `Bounds`, `Taken`: `inFlight` and the places are the numbers of the
   requests that have them, never more than allowed; a place that is free is taken
   by who waits for one.
@@ -74,7 +87,13 @@ fails as it is begun or refused, or a refusal cannot be told.
   no handler begins.
 - `InTime`: a stop that is not forced cuts off nobody before its time is over,
   and nobody is refused without a reason.
-- `Warned`: before the time is over those in line have begun to be refused.
+- `Warned`: nobody is still in line without a word when the time is over and the
+  connections are closed. This needs the event loop: it has to get through the
+  line, to refuse it, between half of the time and its end. Where it does not,
+  they are cut off, and the model says nothing about that.
+- `Each`: before half of the time is gone the server refuses all only once it had
+  to refuse one, and on `dart:io` only if somebody waited as accepting ended.
+- `Spared`: a health probe waits for nobody and is refused only after the end.
 - `Waited`, `AtOnce`, `Emptied`, `Once`: the stop waits only for somebody who is
   there, not at all once it is forced, leaves nobody at the gate, and completes
   once.
@@ -82,9 +101,11 @@ fails as it is begun or refused, or a refusal cannot be told.
   the event loop leaves it.
 
 `Warned` was broken for the code: on `dart:io` half of the time counted only if
-somebody waited when the last call ended. Who came after that, on a connection
+somebody waited as accepting ended. Who came after that, on a connection
 that was open, was served until the time was over, and the others were cut off
-without an answer. The test is in `test/http/line_before_handlers_test.dart`.
+without an answer. The test is in `test/http/line_before_handlers_test.dart`. That
+the moment is known before the grace, and not put off by an event loop that is
+late, is in `drain_in_flight_test.dart` and `server_transport_test.dart` there.
 
 ## The same rules on the code
 
@@ -94,8 +115,8 @@ and asks after each turn of that loop what is asked here: one end, `inFlight`, t
 places, the order, a stop that ends in its time, at once when nobody is left, and
 begins nothing once it is forced. One of its tests has a course that the model
 showed and chance did not find: the last in line is refused when nobody is at work
-any more. It does not cover `dart:io`, nor half of the time of a stop, which is
-measured by a clock that a test cannot hold.
+any more. It does not cover `dart:io`, nor half of the time of a stop: what it
+sends has come long before.
 
 ## What it leaves out
 
@@ -112,6 +133,5 @@ refusal that its client does not take. That a transport keeps to its word: its
 transport whose `forceClose` hangs, a step of the stop that throws, and several
 servers in one isolate.
 
-On `dart:io` one refusal for `HTTP_MAX_QUEUE_DELAY` is the first of all only if
-somebody waited when the last call ended; otherwise each is still judged for
-itself. On a transport it always is. The model has both, as the code does.
+A second ordinary stop beside the first: it gets the same future, and that is all
+that is said of it here. How long a turn is.

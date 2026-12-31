@@ -59,15 +59,25 @@ mutant 'a handler begins after the end' Gate Shut \
   's/"woken" .* ~Over(s) .* s. = Start/"woken" \/\\ s'"'"' = Start/'
 mutant 'who comes late is let in' Line Shut \
   's/~Full(s) .* ~s.late .* now/~Full(s) \/\\ now/'
-mutant 'half of the time counts only if somebody waited as it began' Line Warned \
-  's/!.half = TRUE/!.half = waited/'
+mutant 'half of the time counts only if somebody waited as accepting ended' Line Warned \
+  's/!.half = TRUE/!.half = waits/'
+mutant 'half of the time is not known before the grace is over' Line Warned \
+  "s/!.half = TRUE/!.half = FALSE/; s/THEN \[s EXCEPT !.phase = \"closing\"\]/THEN [s EXCEPT !.phase = \"closing\", !.half = TRUE]/"
+mutant 'whether somebody waited is asked only as the grace ends' Line Each \
+  's/THEN \[s EXCEPT !.phase = "closing"\]/THEN [s EXCEPT !.phase = "closing", !.rest = @ \\\/ s.line # <<>>]/'
+mutant 'one refusal is the first of all in the grace of a transport' Line Each \
+  's/!.waited = waits, !.rest = waits/!.waited = waits, !.rest = waits \\\/ ~io/'
+mutant 'a health probe is refused where it is full' Probe Spared \
+  's/~Over(s) .* ~Exempt(s, r) .* s.line = <<>>$/~Over(s) \/\\ s.line = <<>>/'
+mutant 'a health probe waits for a handler' Probe Spared \
+  's/^Gated(t, r) == .*/Gated(t, r) == t.places > 0/'
 mutant 'who comes is begun before those in line' Line Order \
   's/~Exempt(s, r) .* s.line = <<>>$/~Exempt(s, r)/'
 mutant 'one of the line is begun where it is full' Line Bounds \
   's/~(Over(t) .* t.late .* Full(t))$/~(Over(t) \\\/ t.late)/'
 mutant 'a stop with force leaves the first one waiting' Line AtOnce \
   's/IF @ = "wait" THEN "done" ELSE @\]$/@]/'
-mutant 'a second stop begins another' Line Once \
+mutant 'a stop that has ended begins again' Line Once \
   "/^Stop ==/,/s' =/s/s.phase = \"open\"/s.phase \\\\in {\"open\",\"ended\"}/"
 mutant 'the end leaves those in line for a handler there' Gate Emptied \
   's/!.dones = @ + 1, !.gate = <<>>,/!.dones = @ + 1,/'

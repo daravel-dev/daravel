@@ -10,11 +10,13 @@ CONSTANTS N,        \* requests; they come in the order of their numbers
           Mosts,    \* with HTTP_MAX_CONCURRENCY=auto its upper bound; 0: fixed
           Caps,     \* HTTP_MAX_IN_FLIGHT; 0: none
           Delays,   \* whether HTTP_MAX_QUEUE_DELAY may refuse somebody
-          Probes,   \* of {TRUE}, {FALSE} or both: may the first be a probe
-          Mishaps   \* clients that go, and requests that fail, at most
+          Probes,   \* of {TRUE}, {FALSE} or both: may the last be a probe
+          Mishaps,  \* clients that go, and requests that fail, at most
+          Notes     \* whether it is noted what only the witnesses ask
 VARIABLE s
 R == 1..N
 Came(t) == {r \in R : t.at[r] # "away"}
+Noted(l) == IF Notes THEN {l[i] : i \in 1..Len(l)} ELSE {}
 
 ----------------------------------------------------------------------------
 \* What the code asks.
@@ -28,8 +30,8 @@ Full(t) == t.cap > 0 /\ t.inFlight >= t.cap
 AtMost(t) == t.most > 0 /\ t.running + t.aside >= t.most
 HasTurn(t) == t.running < t.limit /\ ~AtMost(t)
 \* Who passes the gate: not a probe.
-Gated(t, r) == t.places > 0 /\ ~(r = 1 /\ t.probe)
-Exempt(t, r) == r = 1 /\ t.probe
+Exempt(t, r) == r = N /\ t.probe
+Gated(t, r) == t.places > 0 /\ ~Exempt(t, r)
 
 ----------------------------------------------------------------------------
 \* What it does. Each of these makes another state of one, so that a step may
@@ -37,27 +39,36 @@ Exempt(t, r) == r = 1 /\ t.probe
 
 Wrong(t, what) == [t EXCEPT !.wrong = @ \cup {what}]
 
-\* The client of r gets its answer or its refusal, or it is gone and nobody does.
-Give(t, r) ==
-    IF t.end[r] = "none" THEN [t EXCEPT !.end[r] = "given"]
+\* The client of r gets its answer ("yes") or its refusal ("no"), or it is gone and
+\* nobody does ("cut").
+Give(t, r, what) ==
+    IF t.end[r] = "none" THEN [t EXCEPT !.end[r] = what]
     ELSE IF t.end[r] = "cut" THEN t
     ELSE Wrong(t, "twice")
 
 Mishap(t) == [t EXCEPT !.mishaps = @ - 1]
-\* Nothing more happens with r. How one that is done has ended makes no
-\* difference any more, only that it has.
+\* Nothing more happens with r. Which of them ended how makes no difference any
+\* more, only that this one has [had], and what there was among them [ends].
 Done(t, r) == [t EXCEPT !.at[r] = "gone",
-                        !.end[r] = IF @ = "none" THEN @ ELSE "given"]
+                        !.end[r] = IF @ = "none" THEN @ ELSE "had",
+                        !.ends = IF Notes THEN @ \cup ({t.end[r]} \ {"none"})
+                                  ELSE @]
 \* It fails, and its connection is closed for that.
-LetGo(t, r) == [Mishap(t) EXCEPT !.at[r] = "gone", !.end[r] = "given"]
+LetGo(t, r) == Done([Mishap(t) EXCEPT !.end[r] = "cut"], r)
 
 \* The server lets go of all connections: to be done when the time is over,
 \* when the stop is forced or the transport failed, or when nobody is left.
 CutAll(t) ==
     LET left == {r \in Came(t) : t.end[r] = "none"}
         u == [t EXCEPT !.end = [r \in R |-> IF r \in left THEN "cut" ELSE @[r]]]
-    IN IF left # {} /\ ~(t.forced \/ t.over \/ t.failed)
-       THEN Wrong(u, "cut in time") ELSE u
+    IN IF t.forced \/ t.failed \/ left = {} THEN u
+       ELSE IF ~t.over THEN Wrong(u, "cut in time")
+       ELSE IF ~t.rushed /\ \E r \in left : t.at[r] \in {"line","untold"}
+       THEN Wrong(u, "not told") ELSE u
+
+\* Nobody is let in any more: what the server went by until now makes no difference.
+Judged(t) == [t EXCEPT !.half = FALSE, !.gone = TRUE, !.late = TRUE,
+                       !.rest = FALSE, !.waited = FALSE]
 
 \* ServerEngine._lookIdle
 LookIdle(t) ==
@@ -105,7 +116,8 @@ Counted(t, isAtDoor) ==
 \* ServerEngine._shedRequest, _refuseExchange, RefusalLine.add: told at once,
 \* or when there is time for it. [now] is whether there is.
 Refuse(t, r, isAtDoor, now) ==
-    LET u == Counted(t, isAtDoor)
+    LET v == Counted(t, isAtDoor)
+        u == IF Exempt(t, r) /\ ~Over(t) THEN Wrong(v, "probe") ELSE v
     IN IF Stopping(t) \/ (now /\ t.untold = <<>>)
        THEN [u EXCEPT !.at[r] = "told"]
        ELSE [u EXCEPT !.at[r] = "untold", !.untold = Append(@, r),
@@ -129,7 +141,9 @@ Init ==
               limit |-> p, gate |-> <<>>, running |-> 0, aside |-> 0,
               untold |-> <<>>, tells |-> FALSE,
               inFlight |-> 0,
-              phase |-> "open", rest |-> FALSE, half |-> FALSE, late |-> FALSE, over |-> FALSE,
+              phase |-> "open", waited |-> FALSE, rest |-> FALSE, stood |-> {},
+              half |-> FALSE, gone |-> FALSE, late |-> FALSE,
+              over |-> FALSE, rushed |-> FALSE, ends |-> {},
               forced |-> FALSE, failed |-> FALSE, cutOff |-> FALSE,
               closed |-> FALSE, idle |-> "none", dones |-> 0, mishaps |-> Mishaps,
               wrong |-> {}]
@@ -137,18 +151,23 @@ Init ==
 \* LoopLine.add
 Wait(t, r) == [t EXCEPT !.at[r] = "line", !.line = Append(@, r), !.turn = TRUE]
 
-\* ServerEngine._handle, _handleExchange. Somebody in line means that all wait.
+\* ServerEngine._handle, _handleExchange. Somebody in line means that all wait,
+\* or are refused at the door; on a transport also as who comes with nobody there,
+\* where the server was full as this turn of the loop began, or is behind.
 \* Nobody there: the loop is behind, or a handful has come before in this turn
 \* (then one waits all the same), or not.
 Come(r) ==
     /\ s.at[r] = "away" /\ (r > 1 => s.at[r-1] # "away")
-    /\ ~s.closed /\ s.phase \in {"open","grace","closing"}
+    /\ ~s.closed /\ s.phase \in {"open","accepting","grace","closing"}
     /\ \E now \in BOOLEAN :
          \/ /\ Over(s) /\ s' = Refuse(Overdue(s), r, FALSE, now)
          \/ /\ ~Over(s) /\ Exempt(s, r) /\ now /\ s' = LetIn(s, r)
          \/ /\ ~Over(s) /\ ~Exempt(s, r) /\ now /\ s' = Wait(s, r)
          \/ /\ ~Over(s) /\ ~Exempt(s, r) /\ s.line # <<>> /\ s.delay
             /\ s' = Refuse(s, r, TRUE, now)
+         \/ /\ ~Over(s) /\ ~Exempt(s, r) /\ s.line # <<>>
+            /\ s.engine = "transport" /\ (Full(s) \/ s.delay)
+            /\ s' = Refuse(s, r, FALSE, now)
          \/ /\ ~Over(s) /\ ~Exempt(s, r) /\ s.line = <<>>
             /\ \/ (Full(s) \/ s.late \/ s.delay) /\ s' = Refuse(s, r, FALSE, now)
                \/ ~Full(s) /\ ~s.late /\ now /\ s' = LetIn(s, r)
@@ -162,6 +181,9 @@ Turn ==
            Then(u) == LookIdle([u EXCEPT !.turn = u.line # <<>>])
        IN \/ \* It fails as it is begun or refused, and is let go of.
              s.mishaps > 0 /\ s' = Then(LetGo(t, r))
+          \/ \* Its client has left, and the transport tells so.
+             /\ t.engine = "transport" /\ t.end[r] = "cut"
+             /\ s' = Then(Done(t, r))
           \/ /\ Over(t) \/ t.late \/ Full(t) \/ t.delay
              /\ \E now \in BOOLEAN :
                   s' = Then(Refuse(Overdue(t), r, FALSE, now))
@@ -182,7 +204,7 @@ Tell ==
 \* The refusal is written, by nobody in flight.
 Told(r) ==
     /\ s.at[r] = "told"
-    /\ s' = Done(Give(s, r), r)
+    /\ s' = Done(Give(s, r, "no"), r)
 
 \* What HandlerGate.enter gave has come: a turn, or none. A handler does not
 \* begin once the server has ended meanwhile, and gives its turn back.
@@ -206,8 +228,8 @@ Answers(r) ==
 
 \* What it answered is written, or its refusal; or the client is gone.
 Written(r) ==
-    \/ /\ s.at[r] = "yes" /\ s' = Give([s EXCEPT !.at[r] = "after"], r)
-    \/ /\ s.at[r] = "no" /\ s' = Give([s EXCEPT !.at[r] = "after"], r)
+    \/ /\ s.at[r] = "yes" /\ s' = Give([s EXCEPT !.at[r] = "after"], r, "yes")
+    \/ /\ s.at[r] = "no" /\ s' = Give([s EXCEPT !.at[r] = "after"], r, "no")
 
 \* The work after the answer is done: ServerEngine._released.
 Released(r) ==
@@ -233,25 +255,45 @@ Limit ==
 \* ServerEngine.stop, up to the first wait of _drain.
 Stop ==
     /\ s.phase = "open"
-    /\ s' = [s EXCEPT !.phase = "grace"]
+    /\ s' = [s EXCEPT !.phase = "accepting"]
 \* stop(force: true), the first or beside another.
 Force ==
-    /\ ~s.forced /\ s.phase \in {"open","grace","closing"}
-    /\ s' = [s EXCEPT !.forced = TRUE, !.phase = IF @ = "open" THEN "grace" ELSE @,
-                      !.idle = IF @ = "wait" THEN "done" ELSE @]
-\* SHUTDOWN_DRAIN_DELAY and the grace are over. A transport is asked to close;
-\* on dart:io the last call has ended. From here on it gets late once half of
-\* the time that is left has gone by [half]. That one refusal is the first of all
-\* is so on dart:io only if somebody waited then.
+    /\ ~s.forced /\ s.phase \in {"open","accepting","grace","closing"}
+    /\ s' = [Judged(s) EXCEPT !.forced = TRUE, !.phase = IF @ = "open" THEN "accepting" ELSE @,
+                              !.idle = IF @ = "wait" THEN "done" ELSE @]
+\* The grace begins: SHUTDOWN_DRAIN_DELAY is over, and dart:io accepts nobody else.
+\* What comes from now on is on connections that are there. The moment is known
+\* from which on the server refuses who has not begun [half]. That one refusal is
+\* the first of all [rest] is so on dart:io only if somebody waited now: in line,
+\* or for being read.
+Grace ==
+    /\ s.phase = "accepting" /\ ~s.forced
+    /\ \E unread \in BOOLEAN :
+         LET io == s.engine = "io"
+             waits == io /\ (s.line # <<>> \/ unread)
+         IN /\ unread => io /\ s.line = <<>>
+            /\ s' = LET t == [s EXCEPT !.phase = "grace", !.half = TRUE,
+                                  !.waited = waits, !.rest = waits,
+                                  !.stood = IF io THEN Noted(s.line) ELSE {}]
+                    IN IF s.over THEN Judged(t) ELSE t
+\* It is over. A transport is asked to close, and accepts nobody else.
 Closes ==
     /\ s.phase = "grace" /\ ~s.forced
-    /\ \E waited \in BOOLEAN :
-         /\ waited \/ (s.engine = "io" /\ s.line = <<>>)
-         /\ s' = [s EXCEPT !.phase = "closing", !.half = TRUE, !.rest = waited,
-                           !.late = s.over]
-Late == s.half /\ ~s.late /\ s' = [s EXCEPT !.late = TRUE]
-TimeOver == /\ Stopping(s) /\ s.phase # "ended" /\ ~s.over /\ (s.half => s.late)
-            /\ s' = [s EXCEPT !.over = TRUE]
+    /\ s' = IF s.engine = "io" THEN [s EXCEPT !.phase = "closing"]
+            ELSE [s EXCEPT !.phase = "closing", !.rest = ~s.over,
+                           !.stood = Noted(s.line)]
+\* The clock: half of the time after the grace has gone by, also in a grace that
+\* a late event loop has not ended yet; and all of it has. Neither matters to a
+\* stop that is forced. [rushed]: before the
+\* line had a turn for each since the server refuses, or in the first phase.
+Late == /\ s.phase \in {"grace","closing"} /\ ~s.gone /\ ~s.forced
+        /\ s' = [s EXCEPT !.gone = TRUE, !.late = @ \/ s.half]
+TimeOver ==
+    /\ s.phase \in {"accepting","grace","closing"} /\ ~s.over /\ ~s.forced
+    /\ s.phase \in {"grace","closing"} => s.gone
+    /\ s' = [Judged(s) EXCEPT !.over = TRUE,
+                 !.rushed = s.phase = "accepting"
+                            \/ (s.late /\ (s.line # <<>> \/ s.untold # <<>>))]
 
 \* Nobody else comes. A transport says so once each that it has handed over has
 \* its end; on dart:io HttpServer.close does, before which all are told that
@@ -275,10 +317,10 @@ Waits ==
 \* It lets go of what there is: nobody, or the time is over, or it has to. On
 \* dart:io the refusals that are being written are waited for before.
 Cut ==
-    /\ s.phase \in {"grace","closing"}
+    /\ s.phase \in {"accepting","grace","closing"}
     /\ \/ s.over \/ s.failed \/ (s.forced /\ s.idle # "wait")
        \/ s.idle = "done" /\ (s.engine = "io" => \A r \in R : s.at[r] # "told")
-    /\ s' = [CutAll(s) EXCEPT !.phase = "cut", !.cutOff = TRUE]
+    /\ s' = [CutAll(s) EXCEPT !.phase = "cut", !.cutOff = TRUE, !.rushed = FALSE]
 \* The end of _drain: HandlerGate.sendAllAway, and [done].
 Ended ==
     /\ s.phase = "cut"
@@ -289,7 +331,7 @@ Next ==
     \/ \E r \in R : Come(r) \/ Told(r) \/ Woken(r) \/ Answers(r) \/ Written(r)
                     \/ Released(r) \/ Goes(r) \/ Aside(r)
     \/ Turn \/ Tell \/ SendAway \/ Limit
-    \/ Stop \/ Force \/ Closes \/ Late \/ TimeOver \/ Closed \/ Fails \/ Waits
+    \/ Stop \/ Force \/ Grace \/ Closes \/ Late \/ TimeOver \/ Closed \/ Fails \/ Waits
     \/ Cut \/ Ended
 Spec == Init /\ [][Next]_s
 
@@ -298,7 +340,7 @@ Spec == Init /\ [][Next]_s
 Fair == /\ WF_s(Turn) /\ WF_s(Tell)
         /\ \A r \in R : WF_s(Told(r)) /\ WF_s(Woken(r)) /\ WF_s(Written(r))
                         /\ WF_s(Released(r))
-        /\ WF_s(Closes) /\ WF_s(Late) /\ WF_s(TimeOver) /\ WF_s(Cut) /\ WF_s(Ended)
+        /\ WF_s(Grace) /\ WF_s(Closes) /\ WF_s(Late) /\ WF_s(TimeOver) /\ WF_s(Cut) /\ WF_s(Ended)
 LiveSpec == Spec /\ Fair
 
 ----------------------------------------------------------------------------
@@ -335,9 +377,17 @@ Order ==
 Shut == s.wrong \cap {"let in too late","begun at the end"} = {}
 \* Nobody is cut off or refused whom there was time for.
 InTime == s.wrong \cap {"cut in time","refused in time"} = {}
-\* Before the time of the stop is over it has begun to refuse those in line, and
-\* leaves none of them without a word. (Unless it is over in the grace.)
-Warned == s.phase = "closing" /\ s.over /\ s.line # <<>> => s.late
+\* Nobody is still in line, untold, when the time is over and the connections are
+\* closed: unless that came sooner than a turn for each of them after half of it.
+Warned == "not told" \notin s.wrong
+\* Before that half has gone by the server refuses who has not begun only after it
+\* had to refuse one, and on dart:io only if somebody waited as accepting ended.
+Each == s.late /\ ~s.gone =>
+        s.waited \/ (s.engine = "transport" /\ s.phase # "grace")
+\* A health probe is let in whatever there is, until the end, and waits for nobody.
+Spared == /\ "probe" \notin s.wrong
+          /\ s.probe => s.at[N] \notin {"line","untold","gate","woken","sent"}
+
 \* The stop waits for somebody, or not at all.
 Waited == s.idle = "wait" => s.inFlight > 0 \/ s.line # <<>>
 \* Force ends that wait at once.
@@ -352,10 +402,13 @@ Moves == \A r \in R : s.at[r] \in {"line","untold","told","woken","sent"} ~>
                       s.at[r] \notin {"line","untold","told","woken","sent"}
 
 \* What is to be reached all the same (witnesses.sh): each is broken somewhere.
-\* Somebody is served in the stop who was in line as it began to close.
-NotServed == ~(s.phase = "closing" /\ ~s.late /\ s.at[1] = "work" /\ s.line # <<>>)
-\* A gentle stop ends in time and has answered all three.
-NotInPeace == ~(s.phase = "ended" /\ ~s.over /\ ~s.forced /\ Came(s) = R)
+\* Somebody is begun in the stop who stood in line as accepting ended.
+NotServed == ~(\E r \in s.stood : s.at[r] = "work")
+\* A gentle stop ends in time, and all three have their answer: nobody is
+\* refused, or let go of.
+NotInPeace == ~(/\ s.phase = "ended" /\ ~s.over /\ ~s.forced /\ ~s.failed
+                /\ s.stood # {} /\ s.ends = {"yes"}
+                /\ \A r \in R : s.end[r] \in {"yes","had"})
 \* The stop waits for one in line alone, whose turn ends it.
 NotForLine == ~(s.idle = "wait" /\ s.inFlight = 0)
 \* Those that wait for a handler as the server ends are sent away.
