@@ -2,11 +2,11 @@
 name: Storms and throughput (temporary)
 on:
   push:
-    branches: [zz-badai-138o]
+    branches: [zz-badai-138p]
 permissions:
   contents: read
 env:
-  STATES: B=551d2bc4abcd6735d91c335b831802169df96ae6 F=7164fd245cb6a4a1392136c1ecb6b9d818628ce9 G=4d1067fd98abff5f2e91ff0dc357da503a601eb9
+  STATES: B=551d2bc4abcd6735d91c335b831802169df96ae6 G=4d1067fd98abff5f2e91ff0dc357da503a601eb9 H=8e4d2c88be7fcc1a264b6f0d8720821c7df7c53a
   HARNESS: 1c0865446505800abd715e1e08a213684b87dc93
 jobs:
   mixed:
@@ -25,22 +25,6 @@ jobs:
         with:
           sdk: stable
       - run: bash bench/zz_badai/ci12.sh ${{ matrix.engine }} ${{ matrix.way }} 1000 2 "0:600:0 0:3000:0 0:3000:100 0:3000:300 3:1000:0 2:1000:200 5:0:0 10:0:0" "$STATES"
-  many:
-    runs-on: ${{ matrix.on }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [ubuntu-24.04-arm, ubuntu-24.04]
-        engine: [io, native]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
-        with:
-          sdk: stable
-      - run: bash bench/zz_badai/ci11.sh ${{ matrix.engine }} sqlite 2 "$HARNESS" 11 "4000 10000" "$STATES"
   steady:
     runs-on: ${{ matrix.on }}
     timeout-minutes: 90
@@ -71,4 +55,4 @@ jobs:
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
           sdk: stable
-      - run: bash bench/zz_badai/ci11.sh ${{ matrix.engine }} ${{ matrix.db }} 3 "$HARNESS" 11,12 512 "$STATES"
+      - run: bash bench/zz_badai/ci11.sh ${{ matrix.engine }} ${{ matrix.db }} 3 "$HARNESS" 11 512 "$STATES"
