@@ -286,5 +286,22 @@ void main() {
         'seen': true,
       });
     });
+
+    test('whose accessor loads another relation has what it has then', () {
+      Model model() => notes(
+        accessors: {
+          'body': (model) {
+            model
+              ..setRelation('parent', notes().hydrate({'id': 8}))
+              ..setRelation('next', null);
+            return 'x';
+          },
+        },
+      ).hydrate({...row})..setRelation('parent', notes().hydrate({'id': 7}));
+      final written = jsonDecode(utf8.decode(itself(model())!));
+      expect(written, jsonDecode(Response.encodeJson(model().toJson())));
+      expect(written, containsPair('parent', {'id': 8}));
+      expect(written, containsPair('next', null));
+    });
   });
 }
