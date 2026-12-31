@@ -1,3 +1,7 @@
+### Added
+
+- `dartisan upgrade` names what 1.38 changes and no compiler reports: queued mailables with a `queue`, `connection` or `delay` of their own, scripts and scheduled tasks that run `dartisan down`, and where a server with `APP_PROCESSES` above 1 or `SERVER_SWAP=true` is set up, which must be stopped before the new one starts. For 1.37 it names the scripts with `migrate:rollback --step`. It reads shell scripts, CI and container files, units and `.env` files for that.
+
 ### Upgrade notes
 
 - `bin/server` that cannot start (its port is taken, a server of the application runs already, a setting is wrong, a provider does not reach its database) writes one line, `Error: …`, to stderr and ends with exit code 1, as `dartisan serve` does; it was `Unhandled exception:` with a stack trace and 255. `DARAVEL_DEBUG=true` adds the trace. So does every program that hands its arguments to `Application.serveWith(arguments:)`, an empty list too: the error is no longer thrown there. Without `arguments:` it is.

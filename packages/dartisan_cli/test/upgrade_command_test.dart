@@ -1005,6 +1005,111 @@ await schema.create('role_user', (t) {
       }
     });
 
+    String of(String path) => p.joinAll(path.split('/'));
+
+    test('scripts with `migrate:rollback --step`, from 1.37 on', () {
+      write('deploy.sh', 'bin/dartisan migrate:rollback --force --step=2\n');
+      write(
+        'Makefile',
+        'back:\n\tdart run bin/dartisan.dart migrate:rollback\n',
+      );
+      final notes = upgradeNotes(project.path, from: '1.36.1', to: '1.37.0');
+      expect(notes, [allOf(startsWith('deploy.sh: '), contains('migrations'))]);
+      expect(upgradeNotes(project.path, from: '1.37.0', to: '1.37.1'), isEmpty);
+    });
+
+    test('queued mailables that name their queue or connection, from 1.38 '
+        'on', () {
+      write('lib/mail/invoice.dart', '''
+final class InvoiceMail extends Mailable with ShouldQueue {
+  @override
+  String? get queue => 'mail';
+}
+''');
+      write('lib/mail/receipt.dart', '''
+final class ReceiptMail extends ShopMail
+    with Counted, ShouldQueue {
+  ReceiptMail(this.connection);
+  @override
+  final String? connection;
+}
+''');
+      // None of its own; a notification, which goes by them already; and one
+      // that is not queued.
+      write('lib/mail/others.dart', '''
+final class PlainMail extends Mailable with ShouldQueue {
+  String get subject => 'queue';
+}
+
+final class Paid extends Notification with ShouldQueue {
+  @override
+  String? get queue => 'mail';
+}
+
+final class Report {
+  String? get queue => 'mail';
+}
+''');
+      write(
+        'test/mail_test.dart',
+        'final class A extends Mailable with ShouldQueue {\n'
+            "  String? get queue => 'a';\n}\n",
+      );
+      for (final from in ['1.36.1', '1.37.2', null]) {
+        expect(upgradeNotes(project.path, from: from, to: '1.38.0'), [
+          allOf(
+            startsWith(
+              '${of('lib/mail/invoice.dart')}, '
+              '${of('lib/mail/receipt.dart')}: ',
+            ),
+            contains('queue:work --queue='),
+          ),
+        ], reason: '$from');
+      }
+      for (final (from, to) in [('1.36.0', '1.37.2'), ('1.38.0', '1.38.1')]) {
+        expect(upgradeNotes(project.path, from: from, to: to), isEmpty);
+      }
+    });
+
+    test('what runs `dartisan down`, from 1.38 on', () {
+      write('deploy.sh', '#!/bin/sh\n./dartisan down --retry=60\n');
+      write(
+        '.github/workflows/deploy.yml',
+        'run: |\n  dart run bin/dartisan.dart down\n',
+      );
+      write('bootstrap/schedule.dart', "schedule.command('down').daily();\n");
+      // Something else.
+      write('notes.sh', '# dartisan downloads nothing\ndocker compose down\n');
+      write('.git/hooks/post-merge.sh', 'dartisan down\n');
+      expect(upgradeNotes(project.path, from: '1.37.0', to: '1.38.0'), [
+        allOf(
+          startsWith(
+            '${of('.github/workflows/deploy.yml')}, '
+            '${of('bootstrap/schedule.dart')}, deploy.sh: ',
+          ),
+          contains('queue:work --force'),
+          contains('evenInMaintenanceMode()'),
+        ),
+      ]);
+    });
+
+    test('where a server with a launcher is set up, from 1.38 on', () {
+      write('.env.example', 'APP_ENV=local\nAPP_PROCESSES=4\n');
+      write('.env', '# APP_PROCESSES=4\nAPP_PROCESSES=1\nSERVER_SWAP=false\n');
+      write('deploy/api.service', '[Service]\nEnvironment=SERVER_SWAP=true\n');
+      write('k8s/api.yaml', 'env:\n  - name: APP_PROCESSES\n    value: "2"\n');
+      write('Dockerfile', 'CMD ["bin/dartisan", "serve", "--processes=2"]\n');
+      expect(upgradeNotes(project.path, from: '1.37.0', to: '1.38.0'), [
+        allOf(
+          startsWith(
+            '.env.example, Dockerfile, ${of('deploy/api.service')}, '
+            '${of('k8s/api.yaml')}: ',
+          ),
+          contains('serve:swap'),
+        ),
+      ]);
+    });
+
     test('a version too large for an int still gets the notes', () {
       write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
       expect(

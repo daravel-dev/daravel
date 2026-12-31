@@ -546,8 +546,10 @@ final class UpgradeCommand extends Command<int> {
 /// names an API or a command 1.31 removed when the move crosses 1.31, the
 /// files that register singletons when it crosses 1.33, those whose SQL may end
 /// a transaction when it crosses 1.34, those that empty a table with
-/// `truncate()` and the migrations whose keys were passed over when it crosses
-/// 1.37, and a test under `test/` that names [from] beside `daravelVersion`
+/// `truncate()`, the migrations whose keys were passed over and the scripts
+/// with `migrate:rollback --step` when it crosses 1.37, the queued mailables
+/// that name their queue, what runs `dartisan down` and what sets up a server
+/// with a launcher when it crosses 1.38, and a test under `test/` that names [from] beside `daravelVersion`
 /// (it may pin it) when [to] is another version.
 ///
 /// The notes are advice after an upgrade that is done: a file it cannot
@@ -732,6 +734,47 @@ List<String> upgradeNotes(
         'lacks: make them in a new migration.',
       );
     }
+    final steps = _naming(root, _scripts(root), _rollbackSteps.hasMatch);
+    if (steps.isNotEmpty) {
+      notes.add(
+        '${steps.join(', ')}: runs `migrate:rollback --step`. From 1.37 on it '
+        'takes back that many migrations, as in Laravel, and no longer that '
+        'many batches.',
+      );
+    }
+  }
+  if (reaches(to, 38) && (from == null || !reaches(from, 38))) {
+    final mails = _naming(root, _dartFiles(root), _namesItsQueue);
+    if (mails.isNotEmpty) {
+      notes.add(
+        '${mails.join(', ')}: a queued mailable with a queue, a connection or a '
+        'delay of its own. Mail.to(...).queue(mail) and .later(...) go by it '
+        'from 1.38 on, as send did: see that a worker takes that queue '
+        '(`queue:work --queue=default,mail`), or the mail is not sent.',
+      );
+    }
+    final scripts = _scripts(root);
+    final downs = _naming(root, [
+      ..._dartFiles(root),
+      ...scripts,
+    ], _down.hasMatch);
+    if (downs.isNotEmpty) {
+      notes.add(
+        '${downs.join(', ')}: runs `dartisan down`. From 1.38 on it holds the '
+        'queue workers and the scheduler too: a `queue:work '
+        '--stop-when-empty` behind it ends without a job. What has to go on '
+        'needs `queue:work --force`, or evenInMaintenanceMode() on the task.',
+      );
+    }
+    final launchers = _naming(root, scripts, _launcher.hasMatch);
+    if (launchers.isNotEmpty) {
+      notes.add(
+        '${launchers.join(', ')}: a server with APP_PROCESSES above 1 or '
+        'SERVER_SWAP=true. From 1.38 on a second one beside it ends after 2 '
+        'seconds: a script stops the old server before it starts the new one, '
+        'or uses `serve:swap`.',
+      );
+    }
   }
   if (from != null &&
       from != to &&
@@ -757,6 +800,64 @@ List<String> upgradeNotes(
   }
   return notes;
 }
+
+/// Those of [files] outside `test/` whose text [names] it, by their path
+/// from [root]. One of a megabyte or more is a program or data, not a source.
+List<String> _naming(
+  String root,
+  List<File> files,
+  bool Function(String text) names,
+) {
+  final found = <String>[];
+  for (final file in files) {
+    try {
+      if (!p.isWithin(p.join(root, 'test'), file.path) &&
+          file.lengthSync() < 1 << 20 &&
+          names(file.readAsStringSync())) {
+        found.add(p.relative(file.path, from: root));
+      }
+    } on Exception {
+      continue; // Unreadable, or no text.
+    }
+  }
+  return found..sort();
+}
+
+/// Whether [text] declares a mailable that is queued by itself and names its
+/// `queue`, `connection` or `delay`. A notification went by them before.
+bool _namesItsQueue(String text) => _queuedClass.allMatches(text).any((match) {
+  final end = text.indexOf('\n}', match.end);
+  return _ownQueue.hasMatch(
+    text.substring(match.end, end < 0 ? text.length : end),
+  );
+});
+
+final RegExp _queuedClass = RegExp(
+  r'\bclass\s+\w+[^{};]*?\bextends\s+(?!Notification\b)[^{]*\bShouldQueue\b'
+  r'[^{]*\{',
+);
+final RegExp _ownQueue = RegExp(
+  r'\b(?:get|final\s+(?:String|Duration)\??)\s+(?:queue|connection|delay)\b',
+);
+
+/// `migrate:rollback` with a number of steps.
+final RegExp _rollbackSteps = RegExp(r'\bmigrate:rollback\b[^\n;&|]*--step\b');
+
+/// `dartisan down` in a script, or `schedule.command('down')`.
+final RegExp _down = RegExp(
+  r'''\bdartisan(?:\.dart)?["']?[\s,]+["']?down\b|'''
+  r'''\bcommand\(\s*["']down\b''',
+);
+
+/// `APP_PROCESSES` above 1, `SERVER_SWAP=true` or `--processes` above 1, also as
+/// Kubernetes has a variable (`name:` and `value:`); not in a comment.
+final RegExp _launcher = RegExp(
+  r'''^(?!\s*(?:#|//)).*?(?:\bAPP_PROCESSES["']?(?:\s*[=:]|\s+value:)|'''
+  r'''--processes["']?[=,\s])\s*["']?(?:[2-9]|[1-9]\d)|'''
+  r'''^(?!\s*(?:#|//)).*?\bSERVER_SWAP["']?(?:\s*[=:]|\s+value:)\s*["']?true\b''',
+  multiLine: true,
+  caseSensitive: false,
+);
 
 /// A singleton that the project registers.
 final RegExp _singleton = RegExp(r'\.singleton\s*[<(]');
@@ -844,7 +945,33 @@ final List<(RegExp, String)> _removedIn131 = [
 /// The Dart files under [path], by path. Links are not followed, and
 /// hidden directories, `build`, `node_modules` and a pub cache hold no
 /// source of the project.
-List<File> _dartFiles(String path) {
+List<File> _dartFiles(String path) =>
+    _files(path, (name) => name.endsWith('.dart'));
+
+/// What deploys and starts the application at [root], by path: shell scripts,
+/// CI and container files, units and `.env` files.
+List<File> _scripts(String root) => _files(
+  root,
+  (name) =>
+      _scriptName.hasMatch(name) ||
+      name.startsWith('.env') && !name.endsWith('.encrypted'),
+  hidden: const {'.github', '.gitlab', '.gitea', '.forgejo', '.circleci'},
+);
+
+/// Also a name without a dot (`Makefile`, `Procfile`, `deploy`).
+final RegExp _scriptName = RegExp(
+  r'^[^.]+$|\.(?:sh|bash|zsh|ps1|cmd|bat|ya?ml|toml|service|conf|mk)$|'
+  r'^(?:Docker|Container)file\.|\.dockerfile$',
+  caseSensitive: false,
+);
+
+/// The files under [path] whose name [takes] takes, as [_dartFiles] walks
+/// them; the [hidden] directories are entered too.
+List<File> _files(
+  String path,
+  bool Function(String name) takes, {
+  Set<String> hidden = const {},
+}) {
   // Directory by directory, so one it cannot list leaves the others.
   final files = <File>[];
   final directories = [Directory(path)];
@@ -863,13 +990,13 @@ List<File> _dartFiles(String path) {
     for (final entry in entries) {
       if (entry is Directory) {
         final name = p.basename(entry.path);
-        if (!name.startsWith('.') &&
+        if ((!name.startsWith('.') || hidden.contains(name)) &&
             name != 'build' &&
             name != 'node_modules') {
           directories.add(entry);
         }
       } else if (entry is File &&
-          entry.path.endsWith('.dart') &&
+          takes(p.basename(entry.path)) &&
           // Listed as a File too, a named pipe or a socket would block
           // the read of the file.
           FileSystemEntity.typeSync(entry.path, followLinks: false) ==

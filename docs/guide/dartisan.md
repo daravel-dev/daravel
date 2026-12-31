@@ -177,8 +177,10 @@ whose own CLI is older than the commands. Read the
 before moving to a new minor version.
 
 When it is done, `upgrade` lists what to look at in the project before a
-deploy, such as a file that names an API the new version removed, or for 1.37 one that
-calls `truncate()` and a migration whose key was not made. It knows
+deploy, such as a file that names an API the new version removed, for 1.37 one that
+calls `truncate()` and a migration whose key was not made, or for 1.38 a queued mailable
+that names its queue and a deploy script with `dartisan down` (since 1.38.0 it reads shell
+scripts, CI and container files, units and `.env` files too). It knows
 the notes of its own version: run `dartisan self-update` first to get those
 of the latest release. `dart fix --apply` then makes the changes that are
 mechanical, and `dart analyze` finds the rest.
