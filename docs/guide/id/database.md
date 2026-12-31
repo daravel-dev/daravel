@@ -1021,11 +1021,24 @@ database.
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.
-- **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
-  satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
-  target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
-  Hentikan dulu aplikasinya: `dartisan down` menghentikan request, worker queue,
-  dan task terjadwal, tetapi bukan yang sudah sedang berjalan.
+- **Sumber yang sedang dipakai.** Semua tabel dibaca dalam satu transaksi, seperti
+  keadaannya saat penyalinan mulai (sejak 1.38.0), sama dengan `pg_dump` dan
+  `mysqldump --single-transaction`: tidak ada baris yang tiba tanpa baris yang
+  dirujuknya, dan aplikasi tetap bisa menulis. Yang ditulis setelah penyalinan
+  mulai tidak ada di target. Untuk cutover, hentikan dulu aplikasinya:
+  `dartisan down` menghentikan request, worker queue, dan task terjadwal, tetapi
+  bukan yang sudah sedang berjalan. Di MySQL dan MariaDB ini berlaku untuk tabel
+  InnoDB; tabel MyISAM dibaca seperti keadaannya saat itu.
+
+  Penyalinan yang lama membebani sumber sampai selesai. PostgreSQL tidak bisa
+  membersihkan baris yang diubah atau dihapus sejak itu, sehingga tabel yang
+  sibuk membesar; MySQL menyimpan versi lama baris-barisnya, dan SQLite berkas
+  `-wal`-nya, yang membesar sebanyak yang ditulis. Di PostgreSQL dan MySQL,
+  migrasi tabel yang sudah dibaca menunggu sampai penyalinan selesai, dan semua
+  query ke tabel itu ikut menunggu di belakangnya: jangan memigrasi sumber selama
+  itu. Koneksi sumber yang putus mengakhiri penyalinan, dan target tetap seperti
+  semula; `idle_in_transaction_session_timeout` di PostgreSQL harus lebih lama
+  daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover
 <!-- sha256:5bf25fcbc8b8 -->

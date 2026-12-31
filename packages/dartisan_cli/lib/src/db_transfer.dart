@@ -58,6 +58,22 @@ bool isOneDatabase(ConnectionConfig a, ConnectionConfig b) {
       );
 }
 
+/// [from] as the source of a transfer, whose transaction reads all tables as
+/// they were at one moment: MySQL takes the isolation of a transaction from its
+/// session, and `DB_ISOLATION_LEVEL` or the server may have another.
+ConnectionConfig _asSource(ConnectionConfig from) =>
+    from.driver != 'mysql' && from.driver != 'mariadb'
+    ? from
+    : ConnectionConfig(
+        driver: from.driver,
+        database: from.database,
+        host: from.host,
+        port: from.port,
+        username: from.username,
+        password: from.password,
+        options: {...from.options, 'isolation_level': 'REPEATABLE READ'},
+      );
+
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
 final class TransferReport {
   /// An empty report.
@@ -82,6 +98,12 @@ final class TransferReport {
 /// transaction: a failure leaves the target as it was. Values are adapted
 /// to the target's column types, and PostgreSQL sequences continue after
 /// the copied ids.
+///
+/// The source is read in one transaction, as it was at one moment, while the
+/// application goes on writing to it: an order never comes without its
+/// customer. On MySQL and MariaDB that takes tables of InnoDB and a connection
+/// at `REPEATABLE READ`, which is the servers' default (`isolation_level` of
+/// its options; `db:transfer` sees to it).
 final class DatabaseTransfer {
   /// Copies every table of [source] into [target], [chunk] rows at a time,
   /// running [migrations] on the target first when [migrate].
@@ -129,6 +151,49 @@ final class DatabaseTransfer {
     if (migrate && !dryRun) {
       report.migrated.addAll(await Migrator(target, migrations).run());
     }
+    return _atOneMoment(() => _transfer(report, dryRun: dryRun));
+  }
+
+  /// Runs [body], for which all tables of the source stay as they are when it
+  /// reads the first one. A caller's own transaction on the source is used as
+  /// it is.
+  Future<T> _atOneMoment<T>(Future<T> Function() body) async {
+    if (source.inTransaction) {
+      return body();
+    }
+    final dialect = source.dialectOf();
+    if (dialect != SqlDialect.sqlite) {
+      return source.transaction(() async {
+        if (dialect == SqlDialect.postgres) {
+          await (await source.executor()).execute(
+            'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+          );
+        }
+        return body();
+      });
+    }
+    // `transaction` begins with the lock of the one writer, and would keep the
+    // application from writing until the copy has ended.
+    await source.statement('BEGIN');
+    final T result;
+    try {
+      result = await body();
+    } on Object {
+      try {
+        await source.statement('ROLLBACK');
+      } on Object {
+        // SQLite has ended it: the first error says why.
+      }
+      rethrow;
+    }
+    await source.statement('ROLLBACK');
+    return result;
+  }
+
+  Future<TransferReport> _transfer(
+    TransferReport report, {
+    required bool dryRun,
+  }) async {
     final sourceSchema = SchemaBuilder(await source.executor());
     final targetSchema = SchemaBuilder(await target.executor());
     final sourceTables = (await sourceSchema.getTables())
@@ -201,6 +266,9 @@ final class DatabaseTransfer {
           '--truncate to replace them.',
         );
       }
+    }
+    if (source.dialectOf() == SqlDialect.postgres) {
+      await _usePlainTexts(await source.executor());
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
@@ -401,13 +469,7 @@ final class DatabaseTransfer {
         }
         query = query.offset(offset);
       }
-      final page = query.limit(chunk);
-      final rows = written.isEmpty
-          ? await page.get()
-          : await source.transaction(() async {
-              await _usePlainTexts(await source.executor());
-              return page.get();
-            });
+      final rows = await query.limit(chunk).get();
       if (rows.isEmpty) {
         return copied;
       }
@@ -1033,7 +1095,7 @@ final class DbTransferCommand extends DaravelCommand {
       return 64;
     }
     final db = app.container.make<DatabaseManager>();
-    final source = db.forConnection('source', from);
+    final source = db.forConnection('source', _asSource(from));
     final target = db.forConnection('target', to);
     final only = (r['tables'] as List<String>).toSet();
     try {
@@ -1041,6 +1103,12 @@ final class DbTransferCommand extends DaravelCommand {
         '${r['dry-run'] == true ? 'Would copy' : 'Copying'} '
         '${describeConnection(from)} → ${describeConnection(to)}',
       );
+      if (r['dry-run'] != true) {
+        stdout.writeln(
+          '  The source is read as it is at the start: what is written to it '
+          'meanwhile is not copied.',
+        );
+      }
       final report = await DatabaseTransfer(
         source: source,
         target: target,
