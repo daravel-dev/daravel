@@ -533,6 +533,19 @@ void main() {
       expect(children, isEmpty);
     });
 
+    test('is named when it is a server of this application, also behind one '
+        'that is none', () async {
+      await foreign(port);
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other()];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure(['pid 4242 ', 'listens on port ${port + 1}.']),
+      );
+    });
+
     test('is not taken for a server in another container', () async {
       await foreign(port + 1);
       final manager = supervisor(readyTimeout: const Duration(seconds: 1))

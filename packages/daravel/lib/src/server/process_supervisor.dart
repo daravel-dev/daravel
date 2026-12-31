@@ -506,8 +506,11 @@ final class ProcessSupervisor {
         for (final port in asked)
           _accepts(port, within: const Duration(milliseconds: 500)),
       ]);
-      final at = accepts.indexOf(true);
-      if (at < 0) {
+      final taken = [
+        for (final (i, port) in asked.indexed)
+          if (accepts[i]) port,
+      ];
+      if (taken.isEmpty) {
         if (takeReport case final take? when report == null) {
           report = await take();
           if (report == null) {
@@ -523,13 +526,14 @@ final class ProcessSupervisor {
         // as well, at the end of its swap.
         final owner = (await servers?.call() ?? const <RunningServer>[])
             .where(
-              (server) => server.pid != pid && server.ports.contains(asked[at]),
+              (server) => server.pid != pid && server.ports.any(taken.contains),
             )
             .firstOrNull;
+        final port = owner?.ports.firstWhere(taken.contains) ?? taken.first;
         final why =
             '${owner == null ? 'another program' : 'the server of this '
                       'application with pid ${owner.pid} and '
-                      'APP_PORT=${owner.appPort}'} listens on port ${asked[at]}';
+                      'APP_PORT=${owner.appPort}'} listens on port $port';
         if (isLate) {
           throw StateError('The server could not be started: $why.');
         }
