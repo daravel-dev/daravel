@@ -21,6 +21,9 @@ final class Point extends Model {
   ModelDefinition<Point> get modelDefinition => definition;
 }
 
+/// No wait of these tests is longer.
+const _bound = Duration(seconds: 10);
+
 void main() {
   test('a value set back while the save that wrote the other runs is still '
       'to be saved', () async {
@@ -65,21 +68,32 @@ void main() {
       ),
       drivers: {'pgsql': (_, _) => driver},
     );
+    // Before the server stops: what it holds back is let go.
+    addTearDown(() {
+      for (final gate in [x, y]) {
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+      }
+    });
     await driver.connect();
     await db.executor();
 
     final point = Point.definition.hydrate({'id': 1, 'x': 0, 'y': 0}, db: db)
       ..setAttr('x', 1);
     final first = point.save();
-    await sentX.future;
+    await Future.any([
+      sentX.future,
+      first.then((_) => fail('not the update that is held: ${database.seen}')),
+    ]).timeout(_bound);
     point
       ..setAttr('x', 0)
       ..setAttr('y', 1);
     final second = point.save();
     x.complete();
-    await first;
+    await first.timeout(_bound);
     y.complete();
-    await second;
+    await second.timeout(_bound);
 
     expect(point.original, {'id': 1, 'x': 1, 'y': 1});
     expect(point.getDirty(), {'x': 0});
@@ -100,13 +114,20 @@ void main() {
       );
       await db.executor();
       final point = Point.definition.hydrate({...held.row}, db: db);
-      final saves = <Future<bool>>[];
+      final saves = <Future<void>>[];
+      (Object, StackTrace)? failure;
       for (var step = 0; step < 14; step++) {
         switch (random.nextInt(5)) {
           case 0 || 1:
             point.setAttr('xyz'[random.nextInt(3)], random.nextInt(3));
           case 2:
-            saves.add(point.save());
+            saves.add(
+              point.save().then<void>(
+                (_) {},
+                onError: (Object error, StackTrace stack) =>
+                    failure ??= (error, stack),
+              ),
+            );
           case 3 when held.pending.isNotEmpty:
             held.answer(random.nextInt(held.pending.length));
         }
@@ -116,11 +137,17 @@ void main() {
       }
       var isDone = false;
       unawaited(Future.wait(saves).then((_) => isDone = true));
-      while (!isDone) {
+      for (var turn = 0; !isDone; turn++) {
+        if (turn == 1000) {
+          fail('seed $seed: a save does not end');
+        }
         if (held.pending.isNotEmpty) {
           held.answer(random.nextInt(held.pending.length));
         }
         await Future<void>.delayed(Duration.zero);
+      }
+      if (failure case (final error, final stack)?) {
+        fail('seed $seed: $error\n$stack');
       }
       expect(point.original, held.row, reason: 'seed $seed');
       expect(point.getDirty(), {
