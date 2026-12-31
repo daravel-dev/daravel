@@ -213,7 +213,7 @@ const KEPT: usize = 16 * 1024;
 /// Parts that are no more than this together are put into one: a single piece
 /// goes out by `send`, which costs the system less than `writev`. That comes
 /// to the socket by way of the files.
-const JOINED: usize = 2048;
+pub const JOINED: usize = 2048;
 
 /// Bytes the socket has not taken yet.
 #[derive(Default)]
