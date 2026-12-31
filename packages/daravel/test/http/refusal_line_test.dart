@@ -77,8 +77,8 @@ void main() {
       expect(worker.told, [0, 1]);
     });
 
-    test('waits for a second and a half at most, and holds up the others for '
-        '5 ms in a turn', () {
+    test('is told as fast as turns of 5 ms allow once it has waited for a '
+        'second and a half', () {
       // As many are here as before: they were in line until now.
       worker
         ..look(refused: 1, grown: 3000)
@@ -206,6 +206,16 @@ void main() {
       expect(worker.line.share, 1);
     });
 
+    test('is so then as soon as one more is here: who had left before that '
+        'does not come back', () {
+      worker
+        ..look(refused: 100, served: 500)
+        ..look(refused: 100, served: 500)
+        ..look(refused: 1, after: 401)
+        ..look(refused: 1, grown: 1);
+      expect(worker.line.share, 1);
+    });
+
     test('counts those who wait to be told among the ones that are here, and '
         'is looked at in their turns too', () {
       worker
@@ -262,6 +272,17 @@ void main() {
     worker.turn();
     expect(worker.errors, [isStateError]);
     worker.turn();
+    expect(worker.told, _range(0, 30));
+  });
+
+  test('nor does it when all that are left are told', () {
+    worker.refuse(25);
+    worker.line.add(() => throw StateError('gone'));
+    worker.refuse(5);
+    worker.line
+      ..stop()
+      ..tellAll();
+    expect(worker.errors, [isStateError]);
     expect(worker.told, _range(0, 30));
   });
 }
@@ -323,15 +344,20 @@ final class _Worker {
     turns.removeAt(0)();
   }
 
-  /// Looks at how many are here 100 ms after the last time: [refused] more
-  /// have been, which takes no time, and [grown] more are here. [served] were
-  /// answered.
-  void look({required int refused, int grown = 0, int served = 0}) {
+  /// Looks at how many are here 100 ms after the last time, or [after] so many:
+  /// [refused] more have been, which takes no time, and [grown] more are here.
+  /// [served] were answered.
+  void look({
+    required int refused,
+    int grown = 0,
+    int served = 0,
+    int after = 100,
+  }) {
     _served += served;
     final before = cost;
     cost = 0;
     refuse(refused - 1);
-    now = _lookedAt == 0 ? now : _lookedAt + 100 * _ms;
+    now = _lookedAt == 0 ? now : _lookedAt + after * _ms;
     _here += grown;
     _present = _here - line.length;
     refuse(1);

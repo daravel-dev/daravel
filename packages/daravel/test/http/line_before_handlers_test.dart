@@ -12,12 +12,14 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 void main() {
   late ServerEngine engine;
   late MemoryHandler log;
 
-  /// How many handlers have begun.
-  late int begun;
+  /// The work of each handler that has begun, in that order.
+  final begun = <int>[];
 
   /// Called as each of them begins.
   late void Function() onBegun;
@@ -26,7 +28,7 @@ void main() {
   late Duration behind;
 
   setUp(() {
-    begun = 0;
+    begun.clear();
     onBegun = () {};
     behind = Duration.zero;
   });
@@ -45,10 +47,11 @@ void main() {
           api: (router) {
             router
               ..any('/work/{ms}', (request) {
-                begun++;
+                final ms = request.param<int>('ms');
+                begun.add(ms);
                 onBegun();
                 final clock = Stopwatch()..start();
-                while (clock.elapsedMilliseconds < request.param<int>('ms')) {}
+                while (clock.elapsedMilliseconds < ms) {}
                 return 'done';
               })
               ..ws('/ws', (socket, request) {});
@@ -134,30 +137,80 @@ void main() {
     expect(engine.shedRequests, 200 - served.length);
   });
 
-  test('once a line is known for that of a storm, who comes behind too many is '
-      'told at once', () async {
-    await serve(maxQueueDelay: const Duration(milliseconds: 200));
-    // Three times what one worker can do, for two seconds.
+  for (final (path, how) in [
+    ('/work/30', ''),
+    // Only the router knows this one.
+    ('/work/%330', ', also when dart:io has read it'),
+  ]) {
+    test('once a line is known for that of a storm, who comes behind too many '
+        'is told at once$how', () async {
+      await serve(maxQueueDelay: const Duration(milliseconds: 200));
+      // Three times what one worker can do, for two seconds.
+      final answers = await _burst(
+        engine.port!,
+        10,
+        path,
+        then: List.filled(200, path),
+        every: const Duration(milliseconds: 10),
+      );
+      expect({for (final answer in answers) answer.status}, {200, 503});
+      final known = answers.firstWhere((answer) => answer.status == 503).at;
+      expect(known, greaterThan(3 * 200));
+      // Those that were in line by then have waited for one and a half times the
+      // limit, or were served.
+      final waits = [
+        for (final answer in answers)
+          if (answer.status == 503 && answer.sentAt > known + 300)
+            answer.at - answer.sentAt,
+      ]..sort();
+      expect(waits.length, greaterThan(20));
+      expect(waits[waits.length ~/ 2], lessThan(100));
+      expect(engine.shedRequests, greaterThan(waits.length));
+    });
+  }
+
+  test('a limit of less than 50 ms holds in a storm as well', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 20));
+    // Three times what one worker can do, for a second.
     final answers = await _burst(
       engine.port!,
       10,
-      '/work/30',
-      then: List.filled(200, '/work/30'),
-      every: const Duration(milliseconds: 10),
+      '/work/10',
+      then: List.filled(300, '/work/10'),
+      every: const Duration(microseconds: 3333),
     );
     expect({for (final answer in answers) answer.status}, {200, 503});
-    final known = answers.firstWhere((answer) => answer.status == 503).at;
-    expect(known, greaterThan(3 * 200));
-    // Those that were in line by then have waited for one and a half times the
-    // limit, or were served.
     final waits = [
       for (final answer in answers)
-        if (answer.status == 503 && answer.sentAt > known + 300)
-          answer.at - answer.sentAt,
+        if (answer.status == 200) answer.at - answer.sentAt,
     ]..sort();
-    expect(waits.length, greaterThan(20));
-    expect(waits[waits.length ~/ 2], lessThan(100));
-    expect(engine.shedRequests, greaterThan(waits.length));
+    expect(waits[waits.length ~/ 2], lessThan(250));
+  });
+
+  test('what one has waited before it was read counts as well', () async {
+    await serve(maxQueueDelay: const Duration(milliseconds: 100));
+    // They come behind 200 ms of work, and have as much themselves.
+    final answers = await _burst(
+      engine.port!,
+      1,
+      '/work/200',
+      then: List.filled(40, '/work/5'),
+    );
+    expect({for (final answer in answers) answer.status}, {200, 503});
+  });
+
+  test('who comes meanwhile is begun behind all of them', () async {
+    await serve();
+    // 300 ms of work, and another one after 100.
+    final answers = await _burst(
+      engine.port!,
+      60,
+      '/work/5',
+      then: ['/work/1'],
+      every: const Duration(milliseconds: 100),
+    );
+    expect({for (final answer in answers) answer.status}, {200});
+    expect(begun, [...List.filled(60, 5), 1]);
   });
 
   test('the access log counts the wait in line', () async {
@@ -178,12 +231,12 @@ void main() {
     await serve();
     int? atTimer;
     onBegun = () {
-      if (begun == 1) {
-        Timer(const Duration(milliseconds: 20), () => atTimer = begun);
+      if (begun.length == 1) {
+        Timer(const Duration(milliseconds: 20), () => atTimer = begun.length);
       }
     };
     await _burst(engine.port!, 100, '/work/5');
-    expect(begun, 100);
+    expect(begun, hasLength(100));
     expect(atTimer, lessThan(40));
   });
 
@@ -205,7 +258,7 @@ void main() {
     await serve();
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -214,7 +267,7 @@ void main() {
     await stopped;
     expect(answers, hasLength(200));
     expect({for (final answer in answers) answer.status}, {200});
-    expect(begun, 200);
+    expect(begun, hasLength(200));
   });
 
   test('a stop refuses all others once one of those in line has waited for '
@@ -222,7 +275,7 @@ void main() {
     await serve(maxQueueDelay: const Duration(milliseconds: 200));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -231,7 +284,7 @@ void main() {
     await stopped;
     expect(answers, hasLength(400));
     expect({for (final answer in answers) answer.status}, {200, 503});
-    expect(begun, lessThan(100));
+    expect(begun.length, lessThan(100));
   });
 
   test('a stop in a storm refuses who comes behind too many others, and none '
@@ -249,7 +302,7 @@ void main() {
       }
       // Those that came before it was known for one are through by then.
       if (stopped == null && storm.elapsedMilliseconds > 800) {
-        before = begun;
+        before = begun.length;
         stopped = engine.stop();
       }
     };
@@ -263,7 +316,7 @@ void main() {
     await stopped;
     // 400 ms of work stood in line.
     expect(before, greaterThan(0));
-    expect(begun - before, greaterThan(6));
+    expect(begun.length - before, greaterThan(6));
   });
 
   test('a WebSocket handshake that comes in a stop does not wait behind those '
@@ -271,7 +324,7 @@ void main() {
     await serve(drainGrace: const Duration(seconds: 1));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };
@@ -286,8 +339,9 @@ void main() {
     await stopped;
     expect(answers, hasLength(201));
     final at = answers.indexWhere((answer) => answer.path == '/ws');
-    // `501` on a transport that hands on no connection.
-    expect(answers.removeAt(at).status, anyOf(101, 501));
+    // relic_native hands on no connection.
+    final canUpgrade = testEngine == 'io' || onNativeCore;
+    expect(answers.removeAt(at).status, canUpgrade ? 101 : 501);
     expect(at, lessThan(150));
     expect({for (final answer in answers) answer.status}, {200});
   });
@@ -297,7 +351,7 @@ void main() {
     await serve(shutdownTimeout: const Duration(seconds: 3));
     late final Future<void> stopped;
     onBegun = () {
-      if (begun == 3) {
+      if (begun.length == 3) {
         stopped = engine.stop();
       }
     };

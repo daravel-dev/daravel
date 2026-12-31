@@ -13,6 +13,8 @@ import 'package:daravel/src/http/request_framing.dart';
 import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 const int _ms = 1000;
 
 void main() {
@@ -189,13 +191,25 @@ void main() {
     });
 
     test('tells them when it stops, whatever there is for it', () async {
-      await serve(drainGrace: const Duration(milliseconds: 200));
+      await serve(drainGrace: const Duration(seconds: 30));
       useUp();
-      final answers = await refuse();
+      final waiting = await refuse();
       expect(engine.refusals.length, requests.length);
       final stopped = engine.stop();
-      areRefused(await Future.wait(answers));
+      final answers = await Future.wait(waiting)
+          .timeout(const Duration(seconds: 15));
+      areRefused(answers);
+      // The others were put into words before the stop, for dart:io never saw
+      // them.
+      for (final n in testEngine == 'io' ? const [1, 2] : const [0, 1, 2, 3]) {
+        expect(
+          answers[n].toLowerCase(),
+          contains('\r\nconnection: close\r\n'),
+          reason: requests[n],
+        );
+      }
       gate.complete();
+      await engine.stop(force: true);
       await stopped;
     });
 
