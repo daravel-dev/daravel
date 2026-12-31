@@ -23,8 +23,8 @@ import 'package:meta/meta.dart';
 /// well: else a worker that is held up once, for longer than the limit, would
 /// refuse whoever came meanwhile.
 ///
-/// It knows no line and no clock: only those who have [hadTurn], in the order
-/// in which they came.
+/// It knows no line and no clock: only those in line who have [hadTurn], in the
+/// order in which they came. One that does not wait in line begins none.
 @internal
 final class LoopPatience {
   /// One with a limit of [limitUs] microseconds.
@@ -59,8 +59,8 @@ final class LoopPatience {
   bool isStorm(int waitedUs, int nowUs) =>
       _isStorm && _since(waitedUs, nowUs) == _sinceUs;
 
-  /// One that had waited for [waitedUs] has its turn at [nowUs], whatever
-  /// comes of it.
+  /// One in line that had waited for [waitedUs] has its turn at [nowUs],
+  /// whatever comes of it.
   void hadTurn(int waitedUs, int nowUs) {
     final sinceUs = _since(waitedUs, nowUs);
     _isStorm =

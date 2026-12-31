@@ -984,6 +984,29 @@ void main() {
       );
     });
 
+    test('HTTP_MAX_QUEUE_DELAY counts what one has waited before it was handed '
+        'over', () async {
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      final (_, fake) = await serve(
+        options: limited(
+          maxInFlight: 1,
+          maxQueueDelay: const Duration(milliseconds: 60),
+        ),
+      );
+      expect((await fake.send(_FakeExchange('GET', '/ok'))).status, 200);
+      await pumpEventQueue();
+      ServeClock.heldAt = ServeClock.heldAt! + 100000;
+      final statuses = [
+        for (final response in await Future.wait([
+          for (var n = 0; n < 30; n++) fake.send(_FakeExchange('GET', '/work')),
+        ]))
+          response.status,
+      ];
+      // 95 of them: a tick of the lag timer is due after five.
+      expect(statuses, [...List.filled(9, 200), ...List.filled(21, 503)]);
+    });
+
     test('HTTP_MAX_QUEUE_DELAY: who comes when the worker was held up once '
         'is of a burst, not of a storm', () async {
       final (engine, fake) = await serve(
