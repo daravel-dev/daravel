@@ -217,6 +217,11 @@ final class MadeResource extends JsonApiResource<Article> {
       NoteResource.new,
       resolver: (_) => _made(resource),
     ),
+    // The model has no relation of this name.
+    'latest': JsonApiRelationship<Note>(
+      NoteResource.new,
+      resolver: (_) => _made(resource),
+    ),
     'author': JsonApiRelationship<Author>(AuthorResource.new),
   };
 }
@@ -593,6 +598,18 @@ void main() {
       expect(asked, 2, reason: 'once for each article');
     });
 
+    test('when the model has no relation of that name', () async {
+      _made = (article) => article.key == 1 ? note(7, 2) : null;
+      final body = await get('/made?include=latest.author');
+      expect(
+        [
+          for (final object in body['included']! as List)
+            '${(object as Map)['type']}:${object['id']}',
+        ],
+        ['notes:7', 'authors:2'],
+      );
+    });
+
     test('for each resource by its own resolver', () async {
       final notes = {1: note(1, 2), 2: note(2, 1)};
       _made = (article) => NoteResource(notes[article.key]!);
@@ -667,6 +684,19 @@ void main() {
       return queries.length;
     });
     expect(count, 4, reason: 'articles, authors, notes, their authors');
+  });
+
+  test('a relation of the model that the resource does not declare is not '
+      'loaded, whoever asks', () async {
+    for (final include in ['author', 'comments.author']) {
+      await app.run(() async {
+        final (body, queries) = await DB.manager.captureQueries(
+          () => get('/ranked?include=$include'),
+        );
+        expect(queries, hasLength(1), reason: 'the articles');
+        expect(body.containsKey('included'), isFalse);
+      });
+    }
   });
 
   test('an empty relation is an empty list', () async {
