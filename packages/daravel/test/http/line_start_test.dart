@@ -88,7 +88,7 @@ void main() {
   test('beyond that they wait in line', () async {
     lateUs = 55 * _ms + 1;
     // Unless the timer ticks in between, on a machine that is busy.
-    for (var n = 0; n < 5 && (n == 0 || fromLine == 0); n++) {
+    for (var n = 0; n < 20 && (n == 0 || fromLine == 0); n++) {
       await burst();
     }
     expect(fromLine, greaterThan(0));

@@ -12,6 +12,8 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 void main() {
   late ServerEngine engine;
   late MemoryHandler log;
@@ -286,8 +288,9 @@ void main() {
     await stopped;
     expect(answers, hasLength(201));
     final at = answers.indexWhere((answer) => answer.path == '/ws');
-    // `501` on a transport that hands on no connection.
-    expect(answers.removeAt(at).status, anyOf(101, 501));
+    // relic_native hands on no connection.
+    final canUpgrade = testEngine == 'io' || onNativeCore;
+    expect(answers.removeAt(at).status, canUpgrade ? 101 : 501);
     expect(at, lessThan(150));
     expect({for (final answer in answers) answer.status}, {200});
   });
