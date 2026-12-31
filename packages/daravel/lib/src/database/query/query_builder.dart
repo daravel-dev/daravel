@@ -1328,7 +1328,30 @@ final class QueryBuilder implements Subquery {
   Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
 
   /// [get] of a builder no caller holds.
-  Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
+  Future<List<Map<String, Object?>>> _get({bool positional = false}) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as nearly every read is.
+    if (_ast.groupLimit == null) {
+      try {
+        if (_db.readyExecutor(_connection) case final executor?) {
+          final compiled = QueryGrammar.forDialect(executor.dialect)
+              .compileSelect(_ast);
+          return positional
+              ? ColumnSelect.run(executor, compiled.sql, compiled.bindings)
+              : executor.select(compiled.sql, compiled.bindings);
+        }
+      } catch (error, stack) {
+        return Future.error(error, stack);
+      }
+    }
+    return _getInSteps(positional: positional);
+  }
+
+  /// [_get] of a query with a limit per parent, or whose connection has to be
+  /// opened.
+  Future<List<Map<String, Object?>>> _getInSteps({
+    required bool positional,
+  }) async {
     final executor =
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     // An eager load's limit per parent (ModelQuery.getPerParent).

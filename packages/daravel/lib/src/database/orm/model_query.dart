@@ -1397,7 +1397,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
   }
 
-  Future<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
+  FutureOr<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
     // `withExists` columns read as bool, as Laravel casts them.
     final exists = [
       for (final (_, function, _, alias, _) in _aggregates)
@@ -1421,11 +1421,13 @@ final class ModelQuery<T extends Model> implements Subquery {
     return _modelsOf(rows, _with, _autoload);
   }
 
-  Future<ModelCollection<T>> _modelsOf(
+  /// The models of [rows]: at once when nobody hears that they were read and
+  /// no relation of theirs is loaded, else once both are done.
+  FutureOr<ModelCollection<T>> _modelsOf(
     List<Map<String, Object?>> rows,
     Map<String, RelationConstraint?> wants,
     bool groups,
-  ) async {
+  ) {
     final autoload = groups || Model.automaticallyEagerLoad;
     makingModelsOfQueryRows = true;
     final ModelCollection<T> models;
@@ -1434,7 +1436,24 @@ final class ModelQuery<T extends Model> implements Subquery {
     } finally {
       makingModelsOfQueryRows = false;
     }
-    if (Model.anyHearsRetrieved(models)) {
+    final isHeard = Model.anyHearsRetrieved(models);
+    if (isHeard || wants.isNotEmpty && models.isNotEmpty) {
+      return _completed(models, wants, autoload: autoload, isHeard: isHeard);
+    }
+    if (autoload) {
+      Model.groupForAutoloading(models);
+    }
+    return models;
+  }
+
+  /// [models] once their `retrieved` was heard and [wants] are loaded.
+  Future<ModelCollection<T>> _completed(
+    ModelCollection<T> models,
+    Map<String, RelationConstraint?> wants, {
+    required bool autoload,
+    required bool isHeard,
+  }) async {
+    if (isHeard) {
       final allowed = Future<bool>.value(true);
       for (final model in models) {
         final fired = Model.fireRetrieved(model, allowed);
@@ -1632,14 +1651,19 @@ final class ModelQuery<T extends Model> implements Subquery {
           : {..._with};
       final groups = _autoload;
       final rows = await _rowOf(key);
-      return rows.isEmpty ? null : (await _modelsOf(rows, wants, groups)).first;
+      if (rows.isEmpty) {
+        return null;
+      }
+      final models = _modelsOf(rows, wants, groups);
+      return (models is ModelCollection<T> ? models : await models).first;
     }
     final scoped = _applyScopes();
     final rows = await scoped._compiled().limit(1).getRows();
     if (rows.isEmpty) {
       return null;
     }
-    return (await scoped._hydrateAll(rows)).first;
+    final models = scoped._hydrateAll(rows);
+    return (models is ModelCollection<T> ? models : await models).first;
   }
 
   /// The first model; throws [ModelNotFoundException] (a 404) without one.
