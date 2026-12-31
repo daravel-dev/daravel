@@ -347,6 +347,34 @@ void main() {
       // One that lacks nothing is given on as it is.
       expect(await _run(middleware, Request.fake(), second), same(second));
     });
+
+    test('adds the one that such a response lacks, whichever it is', () async {
+      final middleware = SecurityHeadersMiddleware(
+        contentSecurityPolicy: Csp()..scriptSrc(['self']),
+      );
+      final secure = Request.fake(headers: {'authorization': 'Bearer x'})
+        ..applyForwarded(scheme: 'https');
+      final whole = await _run(middleware, secure, Response.html('<p>hi</p>'));
+      final all = whole.headers.toSingleValueMap();
+      for (final name in [
+        'x-content-type-options',
+        'referrer-policy',
+        'x-frame-options',
+        'content-security-policy',
+        'strict-transport-security',
+        'cache-control',
+      ]) {
+        // As an upstream answers that sets the others itself.
+        final kept = Response.html(
+          '<p>hi</p>',
+          headers: {...all}..remove(name),
+        );
+        expect(kept.headers.has(name), isFalse, reason: name);
+        final sent = await _run(middleware, secure, kept);
+        expect(sent.headers.toSingleValueMap(), all, reason: name);
+        expect(kept.headers.has(name), isFalse, reason: name);
+      }
+    });
   });
 
   group('input normalization', () {
