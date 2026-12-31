@@ -49,9 +49,10 @@ base mixin HasRoles on Model {
       (throw StateError('Save the $runtimeType before giving it roles.'));
 
   /// Refuses a model that has been deleted: its rows would be those of the
-  /// next model with its key, which SQLite gives again. Spatie writes none
-  /// for it either (`$model->exists`). One that the application made itself
-  /// for a row that is there was never read, and is taken by its word.
+  /// next model with its key, where one is given again (a key that the
+  /// application sets, a table made without `AUTOINCREMENT`). Spatie writes
+  /// none for it either (`$model->exists`). One that the application made
+  /// itself for a row that is there was never read, and is taken by its word.
   void _requireRow() {
     if (!exists && original[modelDefinition.primaryKey] != null) {
       throw ModelNotFoundException(Relation.morphClassOf(modelDefinition), [
