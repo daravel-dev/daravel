@@ -855,6 +855,7 @@ mod tests {
         };
         pipes.connect(&rec, &mut cx).unwrap();
         let (mut peer, _) = l.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         std::fs::remove_file(&place).unwrap();
         assert!(!pipes.ticks());
         // As a write leaves it.
