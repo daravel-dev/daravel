@@ -328,6 +328,28 @@ final class HttpClientFactory {
     breakers.clear();
   }
 
+  /// Remembers the fake in place, its stubs and [preventStrayRequests]; the
+  /// returned function puts them back. A fake that goes takes the failures
+  /// with it that [PendingRequest.breaker] counted (`refreshDatabase` of
+  /// `daravel_test`).
+  @internal
+  void Function() hold() {
+    final fake = _fake;
+    final stubs = {...?fake?._stubs};
+    final preventStray = _preventStray;
+    return () {
+      if (_fake != null) {
+        breakers.clear();
+      }
+      // A second fake() adds its stubs to the fake that is there.
+      fake?._stubs
+        ?..clear()
+        ..addAll(stubs);
+      _fake = fake;
+      _preventStray = preventStray;
+    };
+  }
+
   final List<({String pattern, Uri to, Object id})> _diversions = [];
 
   /// Sends the requests whose URL matches [pattern] (as in [fake]) to the
