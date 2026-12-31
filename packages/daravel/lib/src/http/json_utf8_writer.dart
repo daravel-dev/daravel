@@ -199,6 +199,19 @@ final class JsonRow {
   };
 }
 
+/// The members of an object whose names Daravel knows beforehand, for an
+/// answer: written as a map of them is, without the map.
+final class JsonMembers {
+  /// The [values] of [keys], in that order; both are as long.
+  const JsonMembers(this.keys, this.values);
+
+  /// The names.
+  final List<JsonKey> keys;
+
+  /// What each of them is.
+  final List<Object?> values;
+}
+
 /// What a writer's caller keeps while one value is written, cleared when
 /// code of the application may have run.
 abstract interface class JsonWriterState {
@@ -1042,6 +1055,17 @@ final class JsonUtf8Writer {
     }
     if (object == null) {
       _writeAscii('null');
+      return true;
+    }
+    if (object is JsonMembers) {
+      final start = _length;
+      final keys = object.keys;
+      final values = object.values;
+      for (var i = 0; i < keys.length; i++) {
+        writeKey(keys[i]);
+        _writeObject(values[i]);
+      }
+      closeObject(start);
       return true;
     }
     // A list before a map: an object that is both is written as a list.
