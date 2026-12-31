@@ -1084,6 +1084,25 @@ void main() {
       await rests();
     });
 
+    test('streams that write nothing are not at work: nobody waits for a turn '
+        'because of them', () async {
+      final (engine, fake) = await serve(options: limited());
+      final events = StreamController<List<int>>.broadcast();
+      addTearDown(events.close);
+      streamed = events.stream;
+      for (var n = 0; n < 20; n++) {
+        await fake.send(_FakeExchange('GET', '/stream')..readsBody = true);
+      }
+      await pumpEventQueue();
+      expect(engine.inFlight, 20);
+      final answer = fake.send(_FakeExchange('GET', '/turn?n=1'));
+      for (var n = 0; n < 200; n++) {
+        await null; // Within this turn.
+      }
+      expect(turns, ['1']);
+      expect((await answer).status, 200);
+    });
+
     test('HTTP_MAX_QUEUE_DELAY: refused once the loop is behind, served '
         'once it has caught up', () async {
       final (engine, fake) = await serve(

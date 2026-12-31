@@ -187,45 +187,25 @@ extension _TransportServing on ServerEngine {
     timer.cancel();
   }
 
-  void _lookAtHeldSoon() {
-    if (_held.isNotEmpty && !_looksAtHeld) {
-      _looksAtHeld = true;
-      // Behind whatever has come by now: a reply that ends one of those in
-      // flight may be in it.
-      _zone.run(() => Timer.run(_takeHeld));
-    }
-  }
-
-  /// Everything that began in the last turn and waits for nothing has ended.
-  /// Where as many are in flight all the same, all that are held are refused.
-  /// Else they are taken until it is as many again: whoever is left has these
-  /// to wait for, and the next turn.
-  void _takeHeld() {
-    _looksAtHeld = false;
-    final isFull = _isFull;
+  /// Begins [held], whose turn has come; whether it is at work now.
+  bool _begin(_Held held, int now) {
+    final inFlight = _inFlight;
     try {
-      while (_held.isNotEmpty && (isFull || !_isFull)) {
-        final held = _held.removeFirst();
-        final now = ServeClock.read();
-        try {
-          _admit(
-            held.exchange,
-            held.headers,
-            held.path,
-            held.target,
-            exempt: false,
-            now: now,
-            heldUs: now - held.since,
-          );
-        } catch (_) {
-          // As for one that fails as a transport hands it over.
-          _abort(held.exchange);
-          rethrow;
-        }
-      }
-    } finally {
-      _lookAtHeldSoon();
+      _admit(
+        held.exchange,
+        held.headers,
+        held.path,
+        held.target,
+        exempt: false,
+        now: now,
+        heldUs: now - held.since,
+      );
+    } catch (_) {
+      // As for one that fails as a transport hands it over.
+      _abort(held.exchange);
+      rethrow;
     }
+    return _inFlight > inFlight;
   }
 
   /// [ServerEngine._handle] for a request a transport read.
@@ -275,18 +255,11 @@ extension _TransportServing on ServerEngine {
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
     if (!exempt &&
-        (_isFull || _held.isNotEmpty) &&
+        _line.holds(_inFlight - _streaming, arrived) &&
         !_isOver &&
         !_isBehindAt(arrived) &&
         !_isLateHandshake(exchange, headers)) {
-      _held.add((
-        exchange: exchange,
-        headers: headers,
-        path: path,
-        target: targetText,
-        since: arrived,
-      ));
-      _lookAtHeldSoon();
+      _line.add(_Held(exchange, headers, path, targetText, arrived));
       return;
     }
     _admit(exchange, headers, path, targetText, exempt: exempt, now: arrived);
@@ -580,15 +553,17 @@ void _abort(ServerTransportExchange exchange) {
   }
 }
 
-/// A request that waits for a turn of the event loop ([ServerEngine._held]),
-/// read as far as the limits ask, once. It came at [since], by [ServeClock].
-typedef _Held = ({
-  ServerTransportExchange exchange,
-  Headers headers,
-  String path,
-  String target,
-  int since,
-});
+/// A request that waits for the event loop ([ServerEngine._line]), read as
+/// far as the limits ask, once. It came at [since], by [ServeClock].
+final class _Held {
+  _Held(this.exchange, this.headers, this.path, this.target, this.since);
+
+  final ServerTransportExchange exchange;
+  final Headers headers;
+  final String path;
+  final String target;
+  final int since;
+}
 
 /// One request on its way through the engine, in its scope: the handler's
 /// turn, the answer, the write, and the work after it. Each step is taken at

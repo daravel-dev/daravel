@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -29,6 +28,7 @@ import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
 import 'line_door.dart';
+import 'loop_line.dart';
 import 'multipart.dart';
 import 'request.dart';
 import 'request_framing.dart';
@@ -1161,20 +1161,20 @@ final class ServerEngine {
   bool _stopping = false;
   int _inFlight = 0;
 
-  /// The requests of a [ServerTransport] that came while as many were in
-  /// flight as [ServeOptions.maxInFlight] lets in, each with when it came.
-  ///
-  /// A transport hands over all it has read in one turn of the event loop,
-  /// where `dart:io` takes a turn for each. A handler that waits for nothing
-  /// ends within its turn, but not before the others of its batch have come:
-  /// so these are looked at in the next, in the order they came. Who then
-  /// finds as many in flight is refused.
+  /// The requests of a [ServerTransport] that came while others were at work,
+  /// or as many in flight as [ServeOptions.maxInFlight] lets in: a handler
+  /// that waits for nothing ends within its turn of the event loop, but not
+  /// before the others of its batch have come. Who still finds as many in
+  /// flight in the next turn is refused.
   ///
   /// They are no more than the connections there are, as those are that
   /// `dart:io` has not looked at yet, and none of them waits for longer than
   /// [ServeOptions.maxQueueDelay].
-  final Queue<_Held> _held = Queue();
-  bool _looksAtHeld = false;
+  late final LoopLine<_Held> _line = LoopLine(
+    begin: _begin,
+    isFull: () => _isFull,
+    zone: () => _zone,
+  );
 
   /// What the drain of [stop] waits on while requests are in flight:
   /// completed when the last of them is released, or by a forced stop.
@@ -1772,7 +1772,7 @@ final class ServerEngine {
   /// request, or one that is never refused. What follows from a refusal is for
   /// [_countShed].
   ///
-  /// [heldUs] is how long a request has waited for a turn ([_held]).
+  /// [heldUs] is how long a request has waited in [_line].
   bool _overloadedAt(int nowUs, [int heldUs = 0]) {
     if (_isOver) {
       _endOverdue();
@@ -2285,7 +2285,7 @@ final class ServerEngine {
   /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] does not: it
   /// says how many are served at once, and not that the server is behind.
   ///
-  /// [heldUs] is how long the request has waited for a turn ([_held]).
+  /// [heldUs] is how long the request has waited in [_line].
   void _countShed(String method, String path, {int heldUs = 0}) {
     _shed++;
     _stir();

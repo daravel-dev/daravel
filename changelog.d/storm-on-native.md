@@ -1,0 +1,3 @@
+### Fixed
+
+- With more requests than a worker can answer, the native engine keeps to `HTTP_MAX_QUEUE_DELAY`. It began every request it had read in one turn of the event loop, and that turn ended only when each of them had done what it can without waiting: with a limit of 500 ms, answers and refusals came after seconds, many clients got none before they gave up, and a health check on the same worker waited as long. Requests that come while others are at work now begin in the order they came, as many in one turn as about 5 ms of work allow, and those that have waited for longer than the limit by then are refused. Timers, the replies of a database and health checks have their turn in between.
