@@ -242,6 +242,23 @@ void main() {
   Future<Object?> json(Response response) async =>
       jsonDecode(await response.bodyText());
 
+  /// Sends what is at work once more: that is a 409. If the handler ran for it
+  /// too, it would not be answered before the first.
+  Future<void> expectTaken(
+    String path, {
+    required String reason,
+    String key = 'key-1',
+  }) async {
+    final before = runs;
+    Response? repeat;
+    unawaited(send(path, key: key).then((response) => repeat = response));
+    while (repeat == null && runs == before) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(runs, before, reason: '$reason: it runs twice');
+    expect(repeat!.status, 409, reason: reason);
+  }
+
   group('the key', () {
     setUp(
       () => boot((r) {
@@ -670,12 +687,15 @@ void main() {
             .post('/orders', create)
             .idempotent(lockFor: const Duration(seconds: 2)),
       );
+      addTearDown(Clock.restore);
+      Clock.freeze();
       gate = Completer();
       final first = send('/orders');
-      for (var i = 0; i < 6; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        expect((await send('/orders')).status, 409, reason: '$i');
-      }
+      await pumpEventQueue();
+      await lockTime(
+        const Duration(seconds: 3),
+        each: (passed) => expectTaken('/orders', reason: '$passed'),
+      );
       gate!.complete();
       expect((await first).status, 201);
       expect(await json(await send('/orders')), {'order': 1});
@@ -692,17 +712,26 @@ void main() {
               lockFor: const Duration(seconds: 2),
             ),
       );
+      addTearDown(Clock.restore);
+      Clock.freeze();
       gate = Completer();
-      store.slowReads[2] = Future.delayed(const Duration(milliseconds: 2500));
+      final read = Completer<void>();
+      store.slowReads[2] = read.future;
       final first = send('/orders');
-      for (var i = 0; i < 10; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        final repeat = await send('/orders').timeout(
-          const Duration(seconds: 1),
-          onTimeout: () => fail('repeat $i runs beside the first'),
-        );
-        expect(repeat.status, 409, reason: '$i');
-      }
+      await pumpEventQueue();
+      expect(store.reads, 2);
+      await lockTime(
+        const Duration(milliseconds: 2500),
+        each: (passed) => expectTaken('/orders', reason: 'read, $passed'),
+      );
+      expect(runs, 0);
+      read.complete();
+      await pumpEventQueue();
+      expect(runs, 1);
+      await lockTime(
+        const Duration(milliseconds: 2500),
+        each: (passed) => expectTaken('/orders', reason: 'handler, $passed'),
+      );
       gate!.complete();
       expect((await first).status, 201);
       expect(runs, 1);
@@ -754,17 +783,11 @@ void main() {
         await pumpEventQueue();
         await lockTime(
           const Duration(seconds: 3),
-          each: (passed) async {
-            Response? repeat;
-            unawaited(
-              send('/orders', key: 'from-$at').then((it) => repeat = it),
-            );
-            while (repeat == null && runs < 2) {
-              await Future<void>.delayed(Duration.zero);
-            }
-            expect(runs, 1, reason: 'from $at, $passed: it runs twice');
-            expect(repeat!.status, 409);
-          },
+          each: (passed) => expectTaken(
+            '/orders',
+            key: 'from-$at',
+            reason: 'from $at, $passed',
+          ),
         );
         gate!.complete();
         expect((await first).status, 201);
