@@ -1131,6 +1131,17 @@ final class ProcessRateLimitStore implements RateLimitStore {
     }
   }
 
+  /// The answer of [pending] within [timeout]. An isolate that stood still for
+  /// that long may have it in its queue, behind the timer: one more turn of
+  /// the event loop takes in what has come.
+  Future<Object?> _inTime(Future<Object?> pending) async {
+    try {
+      return await pending.timeout(timeout);
+    } on TimeoutException {
+      return pending.timeout(Duration.zero);
+    }
+  }
+
   /// Leases hits of [key] from the coordinator: as many as the batch size
   /// or the attempts waiting for them, whichever is larger, up to
   /// [maxLease]. Stores the lease, or the block when none is left, unless
@@ -1157,7 +1168,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     );
     final RateLimitGrant grant;
     try {
-      grant = await pending.timeout(timeout) as RateLimitGrant;
+      grant = await _inTime(pending) as RateLimitGrant;
     } on TimeoutException {
       // The request goes through uncounted (or refused, failing closed).
       // The coordinator grants nothing any more, but it may have done so

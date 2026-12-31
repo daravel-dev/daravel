@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- Supervisor mode: a worker whose event loop stood still for longer than the timeout of a call to the coordinator (another program of the machine starting is enough) no longer gives up an answer that is there already. A rate limit logged `Coordinator service [rateLimiter] did not answer within 50ms.` and let the attempt go uncounted, or refused it where it fails closed; a cache read or a lock of the `process` store failed the same way. Before it gives up, a call takes in what has come meanwhile.
 - `daravel_test`: with `refreshDatabase`, `Mail.fake()`, `Notifications.fake()`, `Broadcast.fake()` and `Storage.fake()` of one test no longer stay for the next tests of the file, which then sent nothing and saw the files of others. What a `setUpAll` has faked is there for each of its tests, also after one that fakes it again.
 - Broadcasting: a presence channel whose callback returns a set, a lazy list, or a map that holds one, a `DateTime`, an enum or a `BigInt` is admitted with it as `user_info` (a list, the date as JSON has it, the name, the number as a string), where `/broadcasting/auth` answered a bare 500. A value without JSON is a 500 still, as in Laravel, and the log names the channel, the type of the value and what a callback may return.
 - `daravel_mcp`: `dartisan mcp:app --user=<id>` with an id nobody has said nothing and served every message as a guest. It names the id and ends; and a message that comes after the user has been deleted is answered with an error, not as a guest's.
