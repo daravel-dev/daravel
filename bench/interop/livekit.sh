@@ -23,8 +23,15 @@ tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
 docker run --rm -v "$WORK/livekit-php:/app" -w /app composer:2 \
   composer require agence104/livekit-server-sdk:^1.3 --no-interaction -q --ignore-platform-reqs
 
+# With bcmath: the SDK reads an event's 64-bit numbers with it, and each event
+# has its time.
+timeout 900 docker build --network=host -q -t daravel-interop-livekit - >/dev/null <<'DOCKER'
+FROM php:8.3-cli
+RUN docker-php-ext-install bcmath >/dev/null
+DOCKER
+
 php() { # code
-  docker run --rm -v "$WORK/livekit-php:/app" -v "$WORK/src/bench/interop:/data" -w /app php:8.3-cli \
+  docker run --rm -v "$WORK/livekit-php:/app" -v "$WORK/src/bench/interop:/data" -w /app daravel-interop-livekit \
     php -r "require 'vendor/autoload.php'; use Agence104\\LiveKit\\{AccessToken, AccessTokenOptions, VideoGrant, WebhookReceiver}; $1" 2>&1
 }
 daravel() { # step args...
