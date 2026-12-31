@@ -25,12 +25,13 @@ const int _limit = 500 * _ms;
 const int _known = LoopPatience.burst * _limit;
 
 /// What it takes the worker to read a request, and to refuse it, as measured:
-/// on connections that stay open, or with many that a proxy opens anew.
-const _Costs _io = ('dart:io', 15, 20);
-const _Costs _ioByProxy = ('dart:io behind a proxy', 35, 18);
-const _Costs _native = ('the native engine', 14, 3);
+/// on connections that stay open, or with many that a proxy opens anew. And
+/// whether it hears of a request before that is read.
+const _Costs _io = ('dart:io', 15, 20, false);
+const _Costs _ioByProxy = ('dart:io behind a proxy', 35, 18, false);
+const _Costs _native = ('the native engine', 14, 3, true);
 
-typedef _Costs = (String, int reading, int refusal);
+typedef _Costs = (String, int reading, int refusal, bool isToldFirst);
 
 void main() {
   // A handler does its work before it waits for anything (0 parts), in one
@@ -213,18 +214,19 @@ void main() {
     expect(storm.requests.length, greaterThan(1100));
   });
 
-  for (final (clients, pause, work, (engine, reading, refusal)) in [
-    (600, 0, _ms, _io),
-    (3000, 300 * _ms, _ms, _io),
-    (5000, 0, 5 * _ms, _io),
-    (600, 0, _ms, _ioByProxy),
-    (3000, 0, _ms, _ioByProxy),
-    (3000, 100 * _ms, _ms, _ioByProxy),
-    (600, 0, _ms, _native),
-    (3000, 0, _ms, _native),
-    (20000, 0, _ms, _native),
-    (20000, 200 * _ms, _ms, _native),
-  ]) {
+  for (final (clients, pause, work, (engine, reading, refusal, isToldFirst))
+      in [
+        (600, 0, _ms, _io),
+        (3000, 300 * _ms, _ms, _io),
+        (5000, 0, 5 * _ms, _io),
+        (600, 0, _ms, _ioByProxy),
+        (3000, 0, _ms, _ioByProxy),
+        (3000, 100 * _ms, _ms, _ioByProxy),
+        (600, 0, _ms, _native),
+        (3000, 0, _ms, _native),
+        (20000, 0, _ms, _native),
+        (20000, 200 * _ms, _ms, _native),
+      ]) {
     test('$clients clients, each of whom comes again '
         '${pause == 0 ? 'as soon as' : 'about ${pause ~/ _ms} ms after'} it is '
         'refused, leave most of the time to those that are served, '
@@ -237,6 +239,7 @@ void main() {
         pause: pause,
         reading: reading,
         refusal: refusal,
+        isToldFirst: isToldFirst,
       );
       printOnFailure('$storm');
       expect({for (final one in storm.requests) one.status}, {200, 503});
@@ -405,7 +408,8 @@ final class _Storm {
   /// worker in [parts] (0: before the first `await`), as many as [burst] more
   /// in one go, and a health probe every 100 ms. And [clients], each of whom
   /// sends the next one when it is answered, or about [pause] later. It takes
-  /// [reading] to read a request, and [refusal] to refuse one. At [heldAt]
+  /// [reading] to read a request, and [refusal] to refuse one; with
+  /// [isToldFirst] the server hears of one before it is read. At [heldAt]
   /// something else holds the worker up for as long as [held].
   static Future<_Storm> run({
     required double rate,
@@ -417,6 +421,7 @@ final class _Storm {
     int pause = 0,
     int reading = 0,
     int refusal = _Exchange.usual,
+    bool isToldFirst = false,
     int heldAt = 0,
     int held = 0,
   }) async {
@@ -424,7 +429,7 @@ final class _Storm {
     addTearDown(() => ServeClock.heldAt = null);
     final storm = _Storm._(work, length);
     final loop = _Loop();
-    final transport = _BatchTransport();
+    final transport = isToldFirst ? _ArrivalTransport() : _BatchTransport();
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withHttpEngine('batches', (_) => transport)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -607,6 +612,34 @@ final class _BatchTransport implements ServerTransport {
     this.onExchange = onExchange;
     return _Listener();
   }
+}
+
+/// One that tells of a request before it reads it.
+final class _ArrivalTransport extends _BatchTransport
+    implements ServerTransportArrivals {
+  @override
+  Future<ServerTransportListener> bindArrivals(
+    ServeOptions options,
+    void Function(ServerTransportArrival arrival) onArrival,
+  ) => bind(options, (exchange) => onArrival(_Arrival(exchange)));
+}
+
+final class _Arrival implements ServerTransportArrival, ServerTransportKept {
+  _Arrival(this._exchange);
+
+  final ServerTransportExchange _exchange;
+
+  @override
+  String get method => _exchange.method;
+
+  @override
+  String get path => _exchange.target.path;
+
+  @override
+  ServerTransportKept keep() => this;
+
+  @override
+  ServerTransportExchange read() => _exchange;
 }
 
 final class _Listener implements ServerTransportListener {

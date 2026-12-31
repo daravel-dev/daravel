@@ -21,7 +21,9 @@ extension _TransportServing on ServerEngine {
   Future<bool> _startTransport(String name, ServerTransport transport) async {
     final ServerTransportListener listener;
     try {
-      listener = await transport.bind(options, _handleExchange);
+      listener = await (transport is ServerTransportArrivals
+          ? transport.bindArrivals(options, _handleArrival)
+          : transport.bind(options, _handleExchange));
     } on ServerTransportUnavailable catch (unavailable) {
       _warnEngineOnce(
         'DARAVEL_ENGINE=$name: ${unavailable.reason} '
@@ -210,6 +212,8 @@ extension _TransportServing on ServerEngine {
               now: now,
             );
           }
+        case _HeldUnread(:final kept):
+          _handleKept(kept, since: held.since, now: now);
         case _HeldExchange(:final exchange, :final headers, :final path):
           try {
             if (_mustRefuse(exchange, headers, now, waitedUs, exempt: false)) {
@@ -233,9 +237,90 @@ extension _TransportServing on ServerEngine {
         : .done;
   }
 
+  /// [ServerEngine._handle] for a request that a transport has not read yet.
+  /// One that has to wait for its turn, or to be told that it is refused, stays
+  /// as it came until then: what is made of it would be there for as long, for
+  /// each of the thousands that wait in a storm.
+  void _handleArrival(ServerTransportArrival arrival) {
+    final arrived = ServeClock.read();
+    // It lay behind whatever the event loop is late for.
+    final waitedUs = _currentLagUs(arrived);
+    final waits = _line.holds(_inFlight, arrived);
+    // In a stop it may be a handshake, which does not wait.
+    if (waits && !_isOver && !_stopping && !_isBehindAt(arrived, waitedUs)) {
+      final path = arrival.path;
+      if (path != null && !_isNeverShed(path) && path != _doctorPath) {
+        if (_isLineTooLong(arrived)) {
+          _countShed(arrival.method, path, isAtDoor: true);
+          final kept = arrival.keep();
+          _refused.add(
+            () => _handleKept(kept, since: arrived, now: arrived, isShed: true),
+          );
+        } else {
+          _line.add(_HeldUnread(arrival.keep(), arrived - waitedUs));
+        }
+        return;
+      }
+    }
+    if (arrival.read() case final exchange?) {
+      _handleRead(
+        exchange,
+        arrived: arrived,
+        now: arrived,
+        waitedUs: waitedUs,
+        waits: waits,
+      );
+    }
+  }
+
   /// [ServerEngine._handle] for a request a transport read.
   void _handleExchange(ServerTransportExchange exchange) {
     final arrived = ServeClock.read();
+    _handleRead(
+      exchange,
+      arrived: arrived,
+      now: arrived,
+      waitedUs: _currentLagUs(arrived),
+      waits: _line.holds(_inFlight, arrived),
+    );
+  }
+
+  /// Reads the request that was [kept], which waited [since] then, and goes on
+  /// with it. One that [isShed] is only told so.
+  void _handleKept(
+    ServerTransportKept kept, {
+    required int since,
+    required int now,
+    bool isShed = false,
+  }) {
+    final exchange = kept.read();
+    try {
+      _handleRead(
+        exchange,
+        arrived: since,
+        now: now,
+        waitedUs: now - since,
+        waits: false,
+        isShed: isShed,
+      );
+    } catch (_) {
+      // As for one that fails as a transport hands it over.
+      _abort(exchange);
+      rethrow;
+    }
+  }
+
+  /// Answers [exchange], which came at [arrived] and has [waitedUs] behind it
+  /// [now]; or puts it in line, if it [waits] for its turn. One that [isShed]
+  /// is only told so.
+  void _handleRead(
+    ServerTransportExchange exchange, {
+    required int arrived,
+    required int now,
+    required int waitedUs,
+    required bool waits,
+    bool isShed = false,
+  }) {
     final Uri target;
     final Headers headers;
     try {
@@ -268,6 +353,10 @@ extension _TransportServing on ServerEngine {
       );
       return;
     }
+    if (isShed) {
+      _tellRefused(exchange);
+      return;
+    }
     final targetText = target.hasScheme
         ? '${target.path.isEmpty ? '/' : target.path}'
               '${target.hasQuery ? '?${target.query}' : ''}'
@@ -276,30 +365,30 @@ extension _TransportServing on ServerEngine {
     // The health probes, `/metrics`, a broadcast being published and the
     // live doctor are never refused, and never wait for a handler.
     final exempt =
-        _neverShed.contains(path) ||
-        _isPublish(path) ||
-        _doctorAskedOf(exchange, path, headers);
-    // It lay behind whatever the event loop is late for.
-    final waitedUs = _currentLagUs(arrived);
-    if (exempt) {
-      _line.arrives(_inFlight, arrived);
-    } else if (_line.holds(_inFlight, arrived) &&
+        _isNeverShed(path) || _doctorAskedOf(exchange, path, headers);
+    if (waits &&
+        !exempt &&
         !_isOver &&
-        !_isBehindAt(arrived, waitedUs) &&
+        !_isBehindAt(now, waitedUs) &&
         !_isLateUpgrade(exchange, headers)) {
-      if (_isLineTooLong(arrived)) {
+      if (_isLineTooLong(now)) {
         _refuseExchange(exchange, path, isAtDoor: true);
       } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
-        _line.add(_HeldExchange(exchange, headers, path, arrived - waitedUs));
+        _line.add(_HeldExchange(exchange, headers, path, now - waitedUs));
       }
       return;
     }
-    if (_mustRefuse(exchange, headers, arrived, waitedUs, exempt: exempt)) {
+    if (_mustRefuse(exchange, headers, now, waitedUs, exempt: exempt)) {
       _refuseExchange(exchange, path, loopUs: waitedUs);
     } else if (!_refusesHeadersOf(exchange, headers, path, targetText)) {
-      _admit(exchange, exempt: exempt, arrived: arrived, now: arrived);
+      _admit(exchange, exempt: exempt, arrived: arrived, now: now);
     }
   }
+
+  /// Whether [path] is one that is never refused, and never waits for a
+  /// handler, whoever asks.
+  bool _isNeverShed(String path) =>
+      _neverShed.contains(path) || _isPublish(path);
 
   /// [ServerEngine._isLateHandshake] of an [exchange].
   bool _isLateUpgrade(ServerTransportExchange exchange, Headers headers) =>
@@ -393,17 +482,17 @@ extension _TransportServing on ServerEngine {
     bool isAtDoor = false,
   }) {
     _countShed(exchange.method, path, loopUs: loopUs, isAtDoor: isAtDoor);
-    _refused.add(
-      () => _answerEarly(
-        exchange,
-        HttpStatus.serviceUnavailable,
-        'Service Unavailable',
-        close: _stopping,
-        end: .refused,
-        headers: {'retry-after': RetryAfterSpread.next()},
-      ),
-    );
+    _refused.add(() => _tellRefused(exchange));
   }
+
+  void _tellRefused(ServerTransportExchange exchange) => _answerEarly(
+    exchange,
+    HttpStatus.serviceUnavailable,
+    'Service Unavailable',
+    close: _stopping,
+    end: .refused,
+    headers: {'retry-after': RetryAfterSpread.next()},
+  );
 
   /// A request left [_inFlight].
   void _released() {
@@ -624,6 +713,13 @@ sealed class _Held {
   _Held(this.since);
 
   final int since;
+}
+
+/// One of a [ServerTransportArrivals], as it came.
+final class _HeldUnread extends _Held {
+  _HeldUnread(this.kept, super.since);
+
+  final ServerTransportKept kept;
 }
 
 /// One of a [ServerTransport], read as far as the limits ask, once.

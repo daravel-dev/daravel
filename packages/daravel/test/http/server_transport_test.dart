@@ -36,6 +36,10 @@ void main() {
   final turns = <String>[];
   setUp(turns.clear);
 
+  /// Whether the transport tells of a request before it reads it.
+  var tellsFirst = false;
+  tearDown(() => tellsFirst = false);
+
   Future<(ServerEngine, _FakeTransport)> serve({
     String? engine = 'fake',
     _FakeTransport? transport,
@@ -44,7 +48,9 @@ void main() {
     reached = false;
     release = Completer<void>()..complete();
     streamed = Stream.value(utf8.encode('streamed'));
-    final fake = transport ?? _FakeTransport('fake');
+    final fake =
+        transport ??
+        (tellsFirst ? _FakeArrivals('fake') : _FakeTransport('fake'));
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withHttpEngine(fake.name, (_) => fake)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -718,7 +724,7 @@ void main() {
     });
   });
 
-  group('the limits, as on dart:io', () {
+  void limits() {
     ServeOptions limited({
       int? maxInFlight,
       Duration? maxQueueDelay,
@@ -1497,6 +1503,143 @@ void main() {
         expect(engine.waitingRequests, 0);
       });
     }
+  }
+
+  group('the limits, as on dart:io', limits);
+
+  group('a transport that tells of a request before it reads it:', () {
+    setUp(() => tellsFirst = true);
+
+    group('the limits, as on dart:io', limits);
+
+    ServeOptions limited({Duration? maxQueueDelay}) => ServeOptions(
+      host: '127.0.0.1',
+      port: 0,
+      handleSignals: false,
+      engine: 'fake',
+      maxInFlight: 1,
+      maxQueueDelay: maxQueueDelay,
+    );
+
+    test('who waits for a turn is read when it has it', () async {
+      final (_, fake) = await serve(options: limited());
+      final came = [
+        for (var n = 0; n < 4; n++) _FakeExchange('GET', '/turn?n=$n'),
+      ];
+      final answers = [for (final one in came) fake.send(one)];
+      expect([for (final one in came) one.isMade], [true, false, false, false]);
+      expect([for (final one in came) one.isKept], [false, true, true, true]);
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(4, 200));
+      expect(turns, ['0', '1', '2', '3']);
+    });
+
+    test('who is known only by reading it waits as what was read', () async {
+      final (_, fake) = await serve(options: limited());
+      final came = [
+        _FakeExchange('GET', '/turn'),
+        _FakeExchange('GET', '/t%75rn'),
+        _FakeExchange(
+          'POST',
+          '/echo',
+          headers: {'transfer-encoding': 'chunked'},
+          bodyStream: Stream.value(utf8.encode('body')),
+        ),
+      ];
+      final answers = [for (final one in came) fake.send(one)];
+      expect([for (final one in came) one.isMade], [true, true, true]);
+      expect([for (final one in came) one.isKept], [false, false, false]);
+      expect(came.last.response.isCompleted, isFalse);
+      expect([
+        for (final response in await Future.wait(answers)) response.status,
+      ], List.filled(3, 200));
+    });
+
+    test('who does not wait is read as it comes', () async {
+      final (_, fake) = await serve(options: limited());
+      final came = [
+        for (final path in ['/turn', '/turn', '/up', '/up/ready'])
+          _FakeExchange('GET', path),
+      ];
+      final answers = [for (final one in came) fake.send(one)];
+      expect([for (final one in came) one.isMade], [true, false, true, true]);
+      await Future.wait(answers);
+    });
+
+    test('one that is none, by the transport, is over with that', () async {
+      final (engine, fake) = await serve(options: limited());
+      final came = [
+        for (var n = 0; n < 5; n++)
+          _FakeExchange('GET', '/turn')..isNone = n.isEven,
+      ];
+      final answers = [for (final one in came) fake.send(one)];
+      expect(
+        [for (final response in await Future.wait(answers)) response.status],
+        [400, 200, 400, 200, 400],
+      );
+      await pumpEventQueue();
+      expect(engine.inFlight, 0);
+      expect(engine.shedRequests, 0);
+      await engine.stop();
+    });
+
+    test('in a stop everyone is read as it comes', () async {
+      final (engine, fake) = await serve(options: limited());
+      release = Completer<void>();
+      final slow = fake.send(_FakeExchange('GET', '/slow'));
+      final waits = _FakeExchange('GET', '/ok');
+      final before = fake.send(waits);
+      final stopping = engine.stop();
+      final late = _FakeExchange('GET', '/ok');
+      final after = fake.send(late);
+      expect((waits.isMade, late.isMade), (false, true));
+      release.complete();
+      expect((await slow).status, 200);
+      await (before, after).wait;
+      await stopping;
+    });
+
+    test('at the door of a storm it is refused as it came, and read to be '
+        'told: 400 for a framing that is not plain', () async {
+      ServeClock.heldAt = ServeClock.read();
+      addTearDown(() => ServeClock.heldAt = null);
+      final (engine, fake) = await serve(
+        options: const ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          engine: 'fake',
+          maxQueueDelay: Duration(milliseconds: 100),
+        ),
+      );
+      // Each takes 10 ms: the line stands for more than three times the limit,
+      // and its last ones wait for more than the limit.
+      final answers = <Future<ServerTransportResponse>>[];
+      while (engine.shedRequests == 0 && answers.length < 400) {
+        answers.add(fake.send(_FakeExchange('GET', '/work')));
+        if (answers.length % 12 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      expect(engine.shedRequests, greaterThan(0));
+      final before = engine.shedRequests;
+      final plain = _FakeExchange('GET', '/work');
+      final odd = _FakeExchange(
+        'POST',
+        '/work',
+        headers: {'transfer-encoding': 'chunked', 'content-length': '3'},
+        body: utf8.encode('abc'),
+      );
+      final told = [fake.send(plain), fake.send(odd)];
+      expect(engine.shedRequests, before + 2);
+      expect((plain.isKept, odd.isKept), (true, true));
+      ServeClock.heldAt = ServeClock.heldAt! + 2000000;
+      final [first, second] = await Future.wait(told);
+      expect((first.status, first.close), (503, false));
+      expect((second.status, second.close), (400, true));
+      await Future.wait(answers);
+    });
   });
 
   group('the drain', () {
@@ -1983,8 +2126,81 @@ final class _FakeTransport implements ServerTransport {
   /// Hands [exchange] to the engine and waits for its response.
   Future<ServerTransportResponse> send(_FakeExchange exchange) {
     _answers.add(exchange.response.future);
-    _onExchange(exchange);
+    _hand(exchange);
     return exchange.response.future;
+  }
+
+  void _hand(_FakeExchange exchange) => _onExchange(exchange);
+}
+
+/// One that tells of a request before it reads it.
+final class _FakeArrivals extends _FakeTransport
+    implements ServerTransportArrivals {
+  _FakeArrivals(super.name);
+
+  late void Function(ServerTransportArrival arrival) _onArrival;
+  late int _headBytes;
+
+  @override
+  Future<ServerTransportListener> bindArrivals(
+    ServeOptions options,
+    void Function(ServerTransportArrival arrival) onArrival,
+  ) {
+    _onArrival = onArrival;
+    _headBytes = options.maxHeaderBytes!;
+    return bind(options, (_) => throw StateError('Not by its exchange'));
+  }
+
+  @override
+  void _hand(_FakeExchange exchange) {
+    final arrival = _FakeArrival(exchange, _headBytes);
+    _onArrival(arrival);
+    // The next batch is written over it.
+    arrival._exchange = null;
+  }
+}
+
+final class _FakeArrival implements ServerTransportArrival {
+  _FakeArrival(this._exchange, this._headBytes);
+
+  _FakeExchange? _exchange;
+  final int _headBytes;
+
+  @override
+  String get method => _exchange!._method;
+
+  @override
+  String? get path {
+    final exchange = _exchange!;
+    final path = exchange._text.split('?').first;
+    var headBytes = exchange._text.length;
+    exchange._headers.forEachList((name, values) {
+      headBytes += name.length + values.join().length;
+    });
+    return exchange.bodyStream != null ||
+            exchange.isNone ||
+            headBytes > _headBytes ||
+            path.contains('%')
+        ? null
+        : path;
+  }
+
+  @override
+  ServerTransportKept keep() {
+    expect(path, isNotNull);
+    return _exchange!..isKept = true;
+  }
+
+  @override
+  ServerTransportExchange? read() {
+    final exchange = _exchange!.read();
+    if (!exchange.isNone) {
+      return exchange;
+    }
+    exchange.response.complete(
+      ServerTransportResponse(status: 400, headers: Headers(), close: true),
+    );
+    return null;
   }
 }
 
@@ -2018,7 +2234,8 @@ final class _FakeListener implements ServerTransportListener {
   }
 }
 
-final class _FakeExchange implements ServerTransportExchange {
+final class _FakeExchange
+    implements ServerTransportExchange, ServerTransportKept {
   _FakeExchange(
     this._method,
     String target, {
@@ -2026,9 +2243,24 @@ final class _FakeExchange implements ServerTransportExchange {
     this.body,
     this.bodyStream,
     this.unreadable,
-  }) : _target = Uri.parse(target),
+  }) : _text = target,
+       _target = Uri.parse(target),
        _headers = Headers({'host': 'localhost', ...headers});
 
+  /// Whether a [_FakeArrival] of it was read, whether it was kept until then,
+  /// and whether there is nothing to read.
+  bool isMade = false;
+  bool isKept = false;
+  bool isNone = false;
+
+  @override
+  _FakeExchange read() {
+    expect(isMade, isFalse, reason: 'read once');
+    isMade = true;
+    return this;
+  }
+
+  final String _text;
   final String _method;
   bool failMethod = false;
   final Uri _target;

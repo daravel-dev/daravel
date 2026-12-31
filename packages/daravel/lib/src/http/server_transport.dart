@@ -91,6 +91,52 @@ abstract interface class ServerTransport {
   }
 }
 
+/// A [ServerTransport] that tells of a request before it reads it. When more
+/// come than the server can begin, they wait for a turn, thousands of them in a
+/// storm: with this one waits as the bytes it came in, and what these say is
+/// made of them when it is needed.
+@experimental
+abstract interface class ServerTransportArrivals implements ServerTransport {
+  /// As [bind], with each request handed to [onArrival] instead: in the same
+  /// zone, and in the same order.
+  Future<ServerTransportListener> bindArrivals(
+    ServeOptions options,
+    void Function(ServerTransportArrival arrival) onArrival,
+  );
+}
+
+/// A request that came to a [ServerTransportArrivals], and was not read yet.
+///
+/// It is good only for the call that hands it over, and may be another request
+/// after that. The server reads it within the call, or [keep]s it; if it
+/// throws instead, the transport ends the connection.
+@experimental
+abstract interface class ServerTransportArrival {
+  /// The method as the request line spells it.
+  String get method;
+
+  /// The path of the request line, if [ServerTransportExchange.target] will
+  /// have it as it stands there. Null for a request that has to be read to know
+  /// that (an absolute target, a `%` in the path), and for one that cannot wait
+  /// as it came: its body streams, or its head is over a limit of the
+  /// [ServeOptions], and would be kept only to be refused.
+  String? get path;
+
+  /// Has the request wait. Only for one with a [path].
+  ServerTransportKept keep();
+
+  /// Reads the request. Null for one that is none: the transport has answered
+  /// that itself.
+  ServerTransportExchange? read();
+}
+
+/// A request that waits as it came ([ServerTransportArrival.keep]).
+@experimental
+abstract interface class ServerTransportKept {
+  /// Reads the request, once.
+  ServerTransportExchange read();
+}
+
 /// What a [ServerTransport] is made of, as `dartisan doctor` names it: the
 /// name of an engine says its role, not whose code reads the requests.
 @experimental
