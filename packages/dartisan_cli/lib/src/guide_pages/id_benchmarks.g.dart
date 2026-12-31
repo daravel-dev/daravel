@@ -158,14 +158,64 @@ Dua perbedaan pertama menguntungkan Laravel.
 
 ### Run yang dipublikasikan
 
-**2026-12-31**: [laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31/report.md)
+**2026-12-31, di runner Arm milik GitHub**: [laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31-github/report.md)
+dan data mentah di
+[`bench/results/2026-12-31-github/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31-github),
+diukur oleh workflow yang bisa dibaca dan diulangi siapa saja
+([run](https://github.com/daravel-dev/daravel/actions/runs/52888190773)).
+Daravel 1.36.2 di kedua engine, di samping Daravel 1.27.15, serta Laravel Go
+dan Laravel Rust 0.2.0, keduanya beta. Mesin virtual dengan empat core
+Neoverse-V3: server di satu core, pembangkit beban di tiga core lainnya. Lima
+run 5 detik per skenario.
+
+Satu worker, 64 koneksi, request per detik, median dari lima run:
+
+| Skenario | Daravel, native | Daravel, `dart:io` | Daravel 1.27.15 | Laravel Octane | Laravel classic | Laravel Go | Laravel Rust |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| `GET /ping` | 146 500 | 40 802 | 27 310 | 2 236 | 812 | 41 558 | 100 466 |
+| JSON + satu query | 53 053 | 24 816 | 17 296 | 1 522 | 454 | 17 133 | 47 708 |
+| validasi + insert | 16 092 | 11 546 | 9 580 | 992 | 368 | 6 951 | 13 056 |
+| eager loading (20 post) | 2 994 | 2 894 | 1 608 | 292 | 197 | 1 650 | 1 764 |
+| route dengan rate limit | 98 652 | 33 479 | 24 513 | 1 712 | 701 | 33 106 | 70 931 |
+| token + rate limit + cache | 24 783 | 15 044 | – | 936 | 360 | 10 371 | 26 808 |
+| login (bcrypt) | 18 | 18 | 18 | 18 | 18 | 17 | 19 |
+| PostgreSQL: JSON + satu query | 26 738 | 10 046 | 6 051 | 1 097 | 199 | 14 287 | 26 781 |
+| PostgreSQL: validasi + insert | 6 499 | 5 004 | 2 751 | 707 | 178 | 4 408 | 5 502 |
+| PostgreSQL: eager loading | 2 499 | 1 740 | 648 | 255 | 114 | 1 738 | 1 221 |
+
+Yang ditunjukkan run ini:
+
+- Di `dart:io`, engine bawaan, throughput Daravel 6,8 sampai 19,6 kali
+  Octane, kecuali login, yang dibatasi hashing.
+- Dibandingkan 1.27.15 di engine yang sama, 1.36.2 melayani 1,2 sampai 1,8
+  kali sebanyak itu di SQLite, di luar login, dan 1,7 sampai 2,7 kali di
+  PostgreSQL.
+- Engine native, yang masih eksperimental, melayani 1,4 sampai 3,5 kali
+  Laravel Go, di luar login. Dari sembilan skenario selain login, ia 11%
+  sampai 105% di depan Laravel Rust pada tujuh skenario dan setara dengannya
+  pada JSON + satu query di PostgreSQL; Laravel Rust 8% lebih cepat pada token
+  + rate limit + cache.
+- Daravel di `dart:io` 14% sampai 75% lebih cepat daripada Laravel Go pada
+  lima dari sembilan skenario itu dan setara dengannya pada tiga; Laravel Go
+  42% lebih cepat pada JSON + satu query di PostgreSQL. Laravel Rust lebih
+  cepat daripada Daravel di `dart:io` pada tujuh.
+- Dengan request 1,5 kali kemampuannya di PostgreSQL (skenario 12),
+  `HTTP_MAX_IN_FLIGHT` menahan p99 request yang berhasil di 5,6 ms pada engine
+  native dan 9,0 ms pada `dart:io`; tanpa batas p99-nya 2,4 dan 3,3 detik,
+  disertai error. Untuk itu 47% dan 35% ditolak: 21 007 request per detik
+  berhasil, dibanding 36 379, di engine native, dan 9 724, dibanding 10 936, di
+  `dart:io`.
+- Server yang sama, diukur di awal dan di akhir setiap run, berbeda sampai 3%.
+  Dalam 15 perbandingan, oha memberi 4% lebih rendah sampai 2% lebih tinggi
+  daripada tabel.
+
+**2026-12-31, di laptop**: [laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31/report.md)
 dan data mentah di
 [`bench/results/2026-12-31/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31).
-Daravel 1.36.2 di kedua engine, di samping Daravel 1.27.15, versi dari run di
-bawahnya, serta Laravel Go dan Laravel Rust 0.2.0, keduanya beta. Laptop
-dengan Intel Core i7 (8 core / 16 thread), Linux di WSL2, tanpa container
-lain; server di dua core, pembangkit beban di enam core lainnya. Lima run 6
-detik per skenario. Angka-angka ini milik mesin itu: bacalah rasionya.
+Versi yang sama dengan dua worker. Laptop dengan Intel Core i7 (8 core / 16
+thread), Linux di WSL2, tanpa container lain; server di dua core, pembangkit
+beban di enam core lainnya. Lima run 6 detik per skenario. Angka-angka ini
+milik mesin itu: bacalah rasionya.
 
 Dua worker, 64 koneksi, request per detik, median dari lima run:
 
@@ -232,6 +282,40 @@ metal). Jangan bandingkan angkanya dengan yang di atas: mesinnya lain, dan
 pembangkit beban saat itu lebih lambat sehingga bisa menahan server yang
 cepat. Di run itu `GET /ping` Daravel memberi 47 914 request per detik,
 Octane 5 244, Laravel Go 72 078, dan Laravel Rust 174 270.
+
+### Benchmark Chirper milik Laravel
+
+Tulisan Laravel
+[Laravel Rust: 18× the throughput of Laravel PHP](https://laravel.com/blog/laravel-rust-benchmark)
+mengukur satu API JSON kecil, "Chirper", dengan MySQL dan k6. `bench/chirper/`
+adalah API itu yang ditulis dengan Daravel, dan `bench/chirper-run/`
+menjalankan skrip dari tulisan itu terhadapnya dan terhadap ketiga aplikasi
+milik Laravel sendiri, masing-masing di satu core di belakang proxy yang sama:
+[laporan](https://github.com/daravel-dev/daravel/blob/main/bench/results/2026-12-31-chirper/report.md)
+dan data mentah di
+[`bench/results/2026-12-31-chirper/`](https://github.com/daravel-dev/daravel/tree/main/bench/results/2026-12-31-chirper),
+[diukur](https://github.com/daravel-dev/daravel/actions/runs/52888195245) di
+tiga runner Arm milik GitHub, median dari ketiganya.
+
+Skrip itu menaikkan beban sampai 2 000 request per detik selama 20 menit. Yang
+dihitung adalah 10 detik terbaik tanpa request yang gagal:
+
+| Aplikasi | Request per detik | p50 | p99 | Core-nya sibuk | Memori |
+| :-- | --: | --: | --: | --: | --: |
+| Daravel 1.36.2, native | 1 992 | 1 ms | 10 ms | 21% | 30 MiB |
+| Daravel 1.36.2, `dart:io` | 1 991 | 1 ms | 11 ms | 28% | 51 MiB |
+| Laravel Rust | 1 991 | 1 ms | 15 ms | 38% | 11 MiB |
+| Laravel Go | 1 991 | 1 ms | 14 ms | 59% | 11 MiB |
+| Laravel PHP (Octane) | 188 | 760 ms | 1 512 ms | 100% | 228 MiB |
+
+Semua kecuali PHP mencapai ujung skrip, sehingga throughput-nya sama: yang
+membedakan mereka adalah seberapa sibuk core-nya. Satu dari ketiga mesin itu
+memakai prosesor yang lebih lama. Di sana Laravel Go dan Laravel Rust sampai di
+batas core-nya: jendela terbaik mereka memuat 1 703 dan 1 808 request per
+detik, sedangkan Daravel 1 983 di `dart:io` dan 1 993 di engine native.
+Aplikasi milik Laravel adalah yang dipakai tulisan itu, di atas Laravel Go
+0.1.1, Laravel Rust 0.1.0, dan Laravel 13.42. Dalam run lama dari 2026-12-13,
+di mesin lain, Daravel 1.28.2 menahan 259 request per detik.
 
 Untuk koneksi WebSocket (10 000 client Laravel Echo di satu server), lihat
 [Broadcasting](broadcasting.md#kapasitas).

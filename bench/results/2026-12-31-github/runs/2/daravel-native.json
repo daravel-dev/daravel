@@ -1,0 +1,164 @@
+{
+  "meta": {
+    "engine": "native",
+    "date": "2026-12-31T02:59:04.830976Z",
+    "dart": "3.14.5",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      64
+    ],
+    "database": "sqlite"
+  },
+  "startup": [
+    {
+      "isolates": 1,
+      "startup_ms": 8.751,
+      "startup_quartiles_ms": [
+        8.654,
+        8.817
+      ],
+      "starts": 31,
+      "rss_idle_kb": 20936
+    }
+  ],
+  "zone": {
+    "bare_zone_ns": 95,
+    "scope_ns": 517,
+    "scope_plus_facade_ns": 598,
+    "zone_overhead_ns": 422
+  },
+  "results": [
+    {
+      "scenario": "0-dartio-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 201775,
+      "errors": 0,
+      "rps": 40335,
+      "p50_us": 1569,
+      "p95_us": 1671,
+      "p99_us": 1726,
+      "server_cores": 1.0,
+      "client_cores": 0.99,
+      "client_limit": 3
+    },
+    {
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 733173,
+      "errors": 0,
+      "rps": 146585,
+      "p50_us": 416,
+      "p95_us": 659,
+      "p99_us": 978,
+      "server_cores": 0.99,
+      "client_cores": 1.77,
+      "client_limit": 3,
+      "relative_to_dartio": 3.6341,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 263570,
+      "errors": 0,
+      "rps": 52696,
+      "p50_us": 1055,
+      "p95_us": 1722,
+      "p99_us": 1857,
+      "server_cores": 1.0,
+      "client_cores": 0.66,
+      "client_limit": 3,
+      "relative_to_dartio": 1.3064,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "3-store-validate-insert",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 81313,
+      "errors": 0,
+      "rps": 16223,
+      "p50_us": 2605,
+      "p95_us": 12760,
+      "p99_us": 13365,
+      "server_cores": 0.71,
+      "client_cores": 0.26,
+      "client_limit": 3,
+      "relative_to_dartio": 0.4022,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "4-eager-loading",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 15025,
+      "errors": 0,
+      "rps": 3001,
+      "p50_us": 18737,
+      "p95_us": 36309,
+      "p99_us": 38764,
+      "server_cores": 1.0,
+      "client_cores": 0.05,
+      "client_limit": 3,
+      "relative_to_dartio": 0.0744,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "5-throttled",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 493440,
+      "errors": 0,
+      "rps": 98652,
+      "p50_us": 620,
+      "p95_us": 846,
+      "p99_us": 1035,
+      "server_cores": 0.99,
+      "client_cores": 1.23,
+      "client_limit": 3,
+      "relative_to_dartio": 2.4458,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "14-token-throttle-cache",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 124107,
+      "errors": 0,
+      "rps": 24811,
+      "p50_us": 2145,
+      "p95_us": 3861,
+      "p99_us": 4114,
+      "server_cores": 1.0,
+      "client_cores": 0.31,
+      "client_limit": 3,
+      "relative_to_dartio": 0.6151,
+      "target": "daravel-native"
+    },
+    {
+      "scenario": "6-login-hash",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 156,
+      "errors": 0,
+      "rps": 18,
+      "p50_us": 3473277,
+      "p95_us": 3474702,
+      "p99_us": 3474763,
+      "server_cores": 1.0,
+      "client_cores": 0.0,
+      "client_limit": 3,
+      "relative_to_dartio": 0.0005,
+      "target": "daravel-native"
+    }
+  ],
+  "targets": {
+    "ping_overhead_vs_dartio": "-263.4% (target ≤ 25%)",
+    "throttle_added_us_per_request": "3.3 (target ≤ 100; workers that lease hits from the coordinator in batches aim < 30)"
+  }
+}

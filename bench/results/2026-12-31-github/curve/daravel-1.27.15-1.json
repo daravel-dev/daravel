@@ -1,0 +1,105 @@
+{
+  "meta": {
+    "date": "2026-12-31T04:14:30.189681Z",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      16,
+      64,
+      256
+    ]
+  },
+  "results": [
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 16,
+      "requests": 142607,
+      "errors": 0,
+      "rps": 28513,
+      "p50_us": 550,
+      "p95_us": 648,
+      "p99_us": 661,
+      "server_cores": 1.0,
+      "client_cores": 0.66,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 136872,
+      "errors": 0,
+      "rps": 27358,
+      "p50_us": 2377,
+      "p95_us": 2573,
+      "p99_us": 2638,
+      "server_cores": 1.0,
+      "client_cores": 0.64,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 256,
+      "requests": 135520,
+      "errors": 0,
+      "rps": 27049,
+      "p50_us": 9370,
+      "p95_us": 10239,
+      "p99_us": 10448,
+      "server_cores": 1.0,
+      "client_cores": 0.65,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 16,
+      "requests": 89617,
+      "errors": 0,
+      "rps": 17917,
+      "p50_us": 884,
+      "p95_us": 919,
+      "p99_us": 1049,
+      "server_cores": 1.0,
+      "client_cores": 0.42,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 87914,
+      "errors": 0,
+      "rps": 17569,
+      "p50_us": 3580,
+      "p95_us": 3885,
+      "p99_us": 4065,
+      "server_cores": 1.0,
+      "client_cores": 0.42,
+      "client_limit": 3
+    },
+    {
+      "target": "daravel-1.27.15",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 256,
+      "requests": 85573,
+      "errors": 0,
+      "rps": 17064,
+      "p50_us": 15209,
+      "p95_us": 15492,
+      "p99_us": 15756,
+      "server_cores": 1.0,
+      "client_cores": 0.42,
+      "client_limit": 3
+    }
+  ]
+}

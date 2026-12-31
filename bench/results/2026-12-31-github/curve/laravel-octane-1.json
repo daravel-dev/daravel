@@ -1,0 +1,105 @@
+{
+  "meta": {
+    "date": "2026-12-31T04:15:14.706402Z",
+    "os": "linux Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026",
+    "cpus": 4,
+    "duration_s": 5,
+    "connections": [
+      16,
+      64,
+      256
+    ]
+  },
+  "results": [
+    {
+      "target": "laravel-octane",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 16,
+      "requests": 11242,
+      "errors": 0,
+      "rps": 2246,
+      "p50_us": 6895,
+      "p95_us": 9252,
+      "p99_us": 11076,
+      "server_cores": 1.0,
+      "client_cores": 0.05,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 11198,
+      "errors": 0,
+      "rps": 2229,
+      "p50_us": 28147,
+      "p95_us": 32285,
+      "p99_us": 33904,
+      "server_cores": 1.0,
+      "client_cores": 0.05,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "1-ping",
+      "isolates": 1,
+      "connections": 256,
+      "requests": 11206,
+      "errors": 0,
+      "rps": 2194,
+      "p50_us": 115075,
+      "p95_us": 122061,
+      "p99_us": 123381,
+      "server_cores": 1.0,
+      "client_cores": 0.05,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 16,
+      "requests": 7685,
+      "errors": 0,
+      "rps": 1534,
+      "p50_us": 10113,
+      "p95_us": 12852,
+      "p99_us": 14964,
+      "server_cores": 1.0,
+      "client_cores": 0.03,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 64,
+      "requests": 7664,
+      "errors": 0,
+      "rps": 1521,
+      "p50_us": 41807,
+      "p95_us": 46048,
+      "p99_us": 47811,
+      "server_cores": 1.0,
+      "client_cores": 0.03,
+      "client_limit": 3
+    },
+    {
+      "target": "laravel-octane",
+      "scenario": "2-show-json-query",
+      "isolates": 1,
+      "connections": 256,
+      "requests": 7812,
+      "errors": 0,
+      "rps": 1514,
+      "p50_us": 167136,
+      "p95_us": 174975,
+      "p99_us": 175990,
+      "server_cores": 1.0,
+      "client_cores": 0.04,
+      "client_limit": 3
+    }
+  ]
+}

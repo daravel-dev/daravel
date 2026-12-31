@@ -531,8 +531,22 @@ pool of 10 MySQL connections for it (`DB_POOL_SIZE`), load shedding at
 answers some requests `503`), and the settings of the `Dockerfile` that
 `dartisan new` writes.
 
-The only published result so far is the older run, of 2026-12-13, Daravel
-1.28.2 on `dart:io`:
+The published result is that of 2026-12-31, Daravel 1.36.2 on both engines, run
+by the workflow on three of GitHub's Arm runners:
+[results/2026-12-31-chirper](results/2026-12-31-chirper/report.md). Median of
+the three: on the ramp Daravel, Laravel Go and Laravel Rust reached the
+profile's end at about 2 000 requests a second, with the app's core busy to 21%
+(Daravel, native engine), 28% (Daravel, `dart:io`), 38% (Laravel Rust) and 59%
+(Laravel Go), and a p99 of 10 to 15 ms; Laravel PHP held 188 (p99 1 512 ms). At
+50 a second the p99 was 2 ms for Daravel on both engines and for Laravel Rust,
+3 ms for Laravel Go and 22 ms for Laravel PHP. One of the three machines had an
+older processor (Neoverse-N2, the others Neoverse-V3): there Laravel Go and
+Laravel Rust came to the end of their core at 1 703 and 1 808 requests a second,
+and Daravel held 1 983 (`dart:io`) and 1 993 (native engine). MySQL, the proxy
+and k6 share three cores, of which they used about two on the ramp, and nearly
+all three on the older processor.
+
+The older run, of 2026-12-13, is of Daravel 1.28.2 on `dart:io`:
 [results/2026-12-13-chirper](results/2026-12-13-chirper/report.md). It has
 what differs from the post (one machine with pinned cores instead of Laravel
 Cloud, the shared proxy, no TLS, the load generator on the same machine) and
