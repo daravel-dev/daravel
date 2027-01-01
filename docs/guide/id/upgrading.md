@@ -100,7 +100,8 @@ pun.
   `expires_at`-nya sendiri, seperti di Sanctum; begitu juga `expiration: Duration.zero` pada guard yang dibuat di
   Dart.
 - **Cari timeout job yang bernilai `0`** (`--timeout=0`, `Duration.zero` di `Job.timeout` atau di sebuah plan
-  Horizon). Kini itu berarti tanpa batas, seperti di Laravel: job yang macet menahan worker-nya. Dulu job seperti
+  Horizon). Kini itu berarti tanpa batas, seperti di Laravel: job yang macet menahan worker-nya; di bawah Horizon, dengan driver queue
+  buatan sendiri yang bukan `ExtendingQueueDriver`, job itu tetap berakhir bersama reservasinya. Dulu job seperti
   itu langsung gagal dan ada di `failed_jobs`: periksa apakah handler-nya sudah mengerjakan tugasnya sebelum Anda
   menjalankan `queue:retry`.
 - **Tulis timeout database dalam detik bulat** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,

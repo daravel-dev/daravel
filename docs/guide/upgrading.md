@@ -86,7 +86,8 @@ Look at these first. No compiler and no start reports them:
   to every token and pruned them all, tokens count until their own `expires_at` now, as in Sanctum;
   the same goes for `expiration: Duration.zero` of a guard made in Dart.
 - **Look for a job timeout of `0`** (`--timeout=0`, `Duration.zero` in `Job.timeout` or a Horizon plan). It is no
-  limit now, as in Laravel: a job that hangs keeps its worker. Such a job failed at once, and is in `failed_jobs`:
+  limit now, as in Laravel: a job that hangs keeps its worker; under Horizon, on a queue driver
+  of your own that is no `ExtendingQueueDriver`, it still ends with its reservation. Such a job failed at once, and is in `failed_jobs`:
   look whether its handler did the work before you run `queue:retry`.
 - **Write the database timeouts as whole seconds** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
   `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, not `30s` or `1.5`. Another value stops the start on PostgreSQL, MySQL and
