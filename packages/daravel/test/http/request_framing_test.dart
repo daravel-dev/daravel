@@ -276,7 +276,7 @@ void main() {
           'POST /echo HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\n'
           'Content-Length: 5\r\nHost: a\r\n'
           'HTTP2-Settings: AAEAAEAAAAIAAAABAAMAAABkAAQBAAAAAAUAAEAA\r\n'
-          'Upgrade: h2c\r\n\r\nhello$follow',
+          'Upgrade: h2c\r\n\r\nhello$lastFollow',
         ),
         split: split,
       );
