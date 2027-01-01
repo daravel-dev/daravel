@@ -1,7 +1,3 @@
-### Fixed
-
-- `Cast.enumeration` refuses a value that is no name of its enum with an `ArgumentError` when it is set, where it was stored and read as null from then on; Laravel throws a `ValueError`
-
 ### Upgrade notes
 
-- Setting an attribute with `Cast.enumeration` to anything but null, one of its values or the name of one (a value of another enum counts by its name) throws an `ArgumentError`. Validate it first (`Rules.enumValues`), or use `Cast.string` for a column that holds names the enum does not have. Rows that hold such a text are read as before
+- Setting an attribute with `Cast.enumeration` to a value that its enum does not have, an empty text too, throws an `ArgumentError`, a `500` in a request; Laravel throws a `ValueError`. Such a value was stored, and read as null from then on. Validate it first (`Rules.enumValues`), or use `Cast.string` for a column that holds names the enum does not have. Null, a value of the enum and its name are taken as before, and rows that hold another text are still read, as null.
