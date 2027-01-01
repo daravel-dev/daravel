@@ -951,7 +951,7 @@ panjangnya: `character varying(100)` bukan `character varying(255)`, dan
 membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:15a92609aa80 -->
+<!-- sha256:8de004401bab -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -1075,7 +1075,7 @@ database.
   PostgreSQL harus lebih lama daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover
-<!-- sha256:5bf25fcbc8b8 -->
+<!-- sha256:21ade82b9b4d -->
 
 Kolom `serial` atau identity mengambil nomornya dari sebuah sequence, objek
 tersendiri di samping tabel, dengan posisi, pemilik, dan hak akses. Apa yang
