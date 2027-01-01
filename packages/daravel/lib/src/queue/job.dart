@@ -37,6 +37,7 @@ abstract class Job {
 
   /// How long an attempt may take, [middleware] included; afterwards
   /// [JobContext.cancelled] is set and the attempt counts as failed.
+  /// [Duration.zero] is no limit, as in Laravel.
   Duration get timeout => const Duration(minutes: 1);
 
   /// Delay before each retry (last entry repeats).

@@ -82,10 +82,10 @@ final class SupervisorPlan {
   /// How often the pool is evaluated.
   final Duration balanceCooldown;
 
-  /// A worker is replaced after this long (`--max-time`).
+  /// A worker is replaced after this long (`--max-time`; 0 is never).
   final Duration? maxTime;
 
-  /// A worker is replaced after this many jobs (`--max-jobs`).
+  /// A worker is replaced after this many jobs (`--max-jobs`; 0 is never).
   final int? maxJobs;
 
   /// Overrides the jobs' `tries`.
@@ -618,6 +618,17 @@ final class HorizonConfig implements ConfigSection {
           ),
         );
       }
+      if (plan.balance == BalanceStrategy.auto &&
+          plan.balanceCooldown < const Duration(milliseconds: 1)) {
+        issues.add(
+          ConfigIssue(
+            ConfigIssueLevel.error,
+            'Horizon supervisor [${plan.name.value}]: balanceCooldown must '
+            'be at least 1 ms: it is the pause between two rounds of '
+            'balancing.',
+          ),
+        );
+      }
       if (plan.queues.isEmpty) {
         issues.add(
           ConfigIssue(
@@ -671,6 +682,15 @@ final class HorizonConfig implements ConfigSection {
           ConfigIssueLevel.error,
           'HORIZON_STORE_MAX_PER_STATUS=${horizon.storeMaxPerStatus}: the '
           'redis store lists at least one job per status.',
+        ),
+      );
+    }
+    if (horizon.killGrace.isNegative) {
+      issues.add(
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'HORIZON_KILL_GRACE=${horizon.killGrace.inSeconds}: below 0 a job '
+          'is killed before its timeout (10 by default).',
         ),
       );
     }

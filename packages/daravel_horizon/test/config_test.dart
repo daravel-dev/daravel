@@ -104,6 +104,42 @@ void main() {
     },
   );
 
+  test(
+    'check: a cooldown without a pause, and a kill before the timeout',
+    () async {
+      final bad = await issues(
+        const HorizonConfig(
+          killGrace: Duration(seconds: -1),
+          plans: [
+            SupervisorPlan(
+              name: SupervisorName('a'),
+              balanceCooldown: Duration.zero,
+            ),
+            // A timer counts whole milliseconds: none here either.
+            SupervisorPlan(
+              name: SupervisorName('c'),
+              balanceCooldown: Duration(microseconds: 1),
+            ),
+            // Without auto there is no round of it.
+            SupervisorPlan(
+              name: SupervisorName('b'),
+              balance: BalanceStrategy.off,
+              balanceCooldown: Duration.zero,
+            ),
+          ],
+        ),
+      );
+      expect(
+        [for (final i in bad) '${i.level.name}: ${i.message}'],
+        [
+          allOf(startsWith('error: '), contains('[a]: balanceCooldown must')),
+          allOf(startsWith('error: '), contains('[c]: balanceCooldown must')),
+          allOf(startsWith('error: '), contains('HORIZON_KILL_GRACE=-1')),
+        ],
+      );
+    },
+  );
+
   test('check: bounds, names, waits and the store', () async {
     expect(await issues(const HorizonConfig()), isEmpty);
     final bad = await issues(

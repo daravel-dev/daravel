@@ -57,12 +57,26 @@ final class AuthConfig implements ConfigSection {
     return algorithm == .rs256 ? throw _rs256Guard : algorithm;
   }
 
+  /// `AUTH_TOKEN_EXPIRATION`: 0 is no lifetime, as in Sanctum. Anything else
+  /// that no token can outlive would let [TokenGuard.pruneExpired] delete them
+  /// all: one below 0, and one past what a date holds. The most is about 950
+  /// years, so that the date it asks for is one of every database.
+  static Duration? _tokenExpiration(Env env) {
+    const most = 500000000;
+    final minutes = env.integer('AUTH_TOKEN_EXPIRATION', 0);
+    if (minutes < 0 || minutes > most) {
+      throw ConfigException(
+        'AUTH_TOKEN_EXPIRATION must be a number of minutes from 1 to $most, or '
+        '0 for tokens without a lifetime, got $minutes.',
+      );
+    }
+    return minutes == 0 ? null : Duration(minutes: minutes);
+  }
+
   /// The settings in `AUTH_*`, `JWT_*` and `SANCTUM_*`.
   factory AuthConfig.fromEnv(Env env) => AuthConfig(
     defaultGuard: env.string('AUTH_GUARD', 'token'),
-    tokenExpiration: env.has('AUTH_TOKEN_EXPIRATION')
-        ? Duration(minutes: env.integer('AUTH_TOKEN_EXPIRATION'))
-        : null,
+    tokenExpiration: _tokenExpiration(env),
     tokenTable: env.string('AUTH_TOKEN_TABLE', 'personal_access_tokens'),
     tokenPrefix: env.string('SANCTUM_TOKEN_PREFIX', ''),
     jwtSecret: env.maybeString('JWT_SECRET'),
@@ -90,7 +104,8 @@ final class AuthConfig implements ConfigSection {
   /// The guard used when none is named (`AUTH_GUARD`, `token`).
   final String defaultGuard;
 
-  /// Sanctum-style global token lifetime (`AUTH_TOKEN_EXPIRATION` minutes).
+  /// Sanctum-style global token lifetime (`AUTH_TOKEN_EXPIRATION` minutes, 0
+  /// for none).
   final Duration? tokenExpiration;
 
   /// The personal access tokens table, shared with Sanctum.

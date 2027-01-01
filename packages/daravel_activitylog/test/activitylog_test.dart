@@ -913,6 +913,33 @@ void activitylogTests({String? databaseUrl}) {
     });
   });
 
+  for (final days in ['-1', '999999999', '99999999999999999']) {
+    test('activitylog:clean deletes nothing for $days days', () async {
+      final app = await migrated();
+      await app.run(() => activity().log('kept'));
+      for (final (args, set) in [
+        (['--days=$days'], const <String, String>{}),
+        (
+          const <String>[],
+          {'ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS': days},
+        ),
+      ]) {
+        final code = await DartisanRunner(
+          () =>
+              Application.configure(basePath: dir.path)
+                  .withActivityLog()
+                  .withEnv(env(set))
+                  .create(),
+          commands: activitylogCommands,
+        ).run(['activitylog:clean', ...args]);
+        await app.run(() async {
+          expect(await activities(), hasLength(1), reason: '$args $set');
+        });
+        expect(code, days == '-1' ? 1 : 0, reason: '$args $set');
+      }
+    });
+  }
+
   test('forceDelete is logged as deleted, of a trashed row too', () async {
     final app = await migrated();
     await app.run(() async {
