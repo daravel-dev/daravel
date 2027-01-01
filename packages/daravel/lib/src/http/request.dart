@@ -37,6 +37,7 @@ import 'json_body.dart';
 import 'json_nesting.dart';
 import 'json_reader.dart';
 import 'multipart.dart';
+import 'request_framing.dart' show RequestFramingSocket;
 import 'request_uri.dart';
 import 'server_transport.dart';
 import 'uploaded_file.dart';
@@ -1206,9 +1207,11 @@ final class Request {
           return null;
         }
         _ofBody.abortRead = null;
-        // Whoever read it has seen enough. To cancel the rest would end the
-        // connection of a [keepRefusedBody], and the answer with it.
-        if (ended || !_keepsRest) {
+        // Whoever read it has seen enough. To cancel the rest would end a
+        // connection of the engine, and the answer with it.
+        if (ended ||
+            source is! HttpRequest ||
+            RequestFramingSocket.of(source) == null) {
           return subscription!.cancel();
         }
         refused = true;
@@ -1262,7 +1265,7 @@ final class Request {
       ..onData((chunk) {
         discarded += chunk.length;
         if (discarded >= refusedBodyDiscardBytes &&
-            !_passesRest &&
+            !_ofBody.passesRest &&
             !subscription.isPaused) {
           subscription.pause();
         }
@@ -1274,16 +1277,9 @@ final class Request {
 
   /// Whether the body went over [maxBodyBytes] while it was read (a
   /// chunked body, or one longer than it declared), or whoever read it stopped
-  /// before its end, where that is kept ([keepRefusedBody]): the rest is still on
-  /// the connection, so the server answers and then closes it.
+  /// before its end, on a connection of the `dart:io` engine: the rest is still
+  /// on the connection, so the server answers and then closes it.
   bool get bodyRefusedWhileReading => _bodyOrNull?.refusedRest != null;
-
-  /// Its server closes the connection itself, behind the answer: the rest of a
-  /// body whose reader stops before its end is the server's from then on
-  /// ([bodyRefusedWhileReading]). Without this its source is cancelled.
-  @internal
-  void keepRefusedBody() => _keepsRest = true;
-  bool _keepsRest = false;
 
   /// The answer is being written. From here on the rest of a body that is
   /// refused, or was, is thrown away however much that is: a client that sends
@@ -1291,16 +1287,18 @@ final class Request {
   /// paused.
   @internal
   void passRefusedBody() {
-    _passesRest = true;
+    final body = _bodyOrNull;
+    if (body == null) {
+      return; // Nobody has begun to read one.
+    }
+    body.passesRest = true;
     // Cancelled by [releaseRefusedBody].
     // ignore: cancel_subscriptions
-    final rest = _bodyOrNull?.refusedRest;
+    final rest = body.refusedRest;
     if (rest != null && rest.isPaused) {
       rest.resume();
     }
   }
-
-  bool _passesRest = false;
 
   /// Cancels the body [bodyRefusedWhileReading] kept, which ends the
   /// connection: only once the response has been written and flushed (a
@@ -2345,6 +2343,9 @@ final class _BodyState {
 
   /// See [Request.bodyRefusedWhileReading].
   StreamSubscription<List<int>>? refusedRest;
+
+  /// See [Request.passRefusedBody].
+  bool passesRest = false;
   bool refusalAwaitsRoute = false;
   bool isGone = false;
   bool isStreamedAway = false;
