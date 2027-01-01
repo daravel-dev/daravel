@@ -54,7 +54,7 @@ database itself, at a moment it controls, and follows the new log without
 a new snapshot. To do so it writes one row in a `_daravel_replication`
 table, as Litestream does with its own table. Every `--snapshot-hours`
 (24) a new generation bounds how much a restore replays, and `--retain`
-(2) generations are kept: raise it when `db:replicate` starts with every
+(2, at least 1) generations are kept: raise it when `db:replicate` starts with every
 deploy and `--at` has to reach further back.
 
 ## Restoring

@@ -81,6 +81,12 @@ final class DbReplicateCommand extends DaravelCommand {
     }
     final r = argResults!;
     final interval = seconds('interval') ?? const Duration(seconds: 1);
+    // It says what to delete: no number in place of an empty one, and 0 is not
+    // "without a limit".
+    final retain = parseWholeNumber('retain', r['retain'] as String);
+    if (retain < 1) {
+      usageException('--retain must be 1 or more, got "$retain".');
+    }
     final (disk, path) = _replica(this, database);
     final replicator = SqliteReplicator(
       database,
@@ -90,7 +96,7 @@ final class DbReplicateCommand extends DaravelCommand {
       snapshotInterval: Duration(
         minutes: ((amount('snapshot-hours', unit: 'hours') ?? 24) * 60).round(),
       ),
-      retain: wholeNumber('retain') ?? 2,
+      retain: retain,
     );
     void report(ReplicationSync sync) {
       if (sync.newGeneration) {

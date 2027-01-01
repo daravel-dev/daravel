@@ -6,6 +6,7 @@
 - On Windows a whole path works in a SQLite URL: `sqlite:///D:/data/app.sqlite`, in `DB_URL` and for `db:transfer`. The file was looked for as `/D:/data/app.sqlite`, and the command ended with a stack trace.
 - `db:table --limit`, `redis:keys-audit --limit` and the `--interval`, `--checkpoint-pages`, `--snapshot-hours` and `--retain` of `db:replicate` refuse what is no number, name it and end with exit code 64. `db:table` showed no row, the audit took 20, and `db:replicate` ended with a stack trace (with `--once` it passed the interval over).
 - A route that asks for the size of a Redis queue while Redis is away is answered `503` with `Retry-After`, like every other command. It was a `500`.
+- `db:replicate --retain=0`, and `SqliteReplicator(retain: 0)`, deleted every generation of the replica, the one being written too: nothing was left to restore. The command refuses a number below 1 now, and the replicator never deletes the current generation.
 
 ### Upgrade notes
 

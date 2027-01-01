@@ -177,7 +177,8 @@ final class SqliteReplicator {
   /// bounds how many segments a restore applies.
   final Duration snapshotInterval;
 
-  /// Generations kept on the disk, the current one included.
+  /// Generations kept on the disk, the current one included. That one is never
+  /// deleted, whatever this says.
   final int retain;
 
   final DateTime Function() _clock;
@@ -600,7 +601,7 @@ final class SqliteReplicator {
 
   Future<void> _prune() async {
     final all = await listReplicaGenerations(disk, prefix);
-    for (final old in all.take(math.max(0, all.length - retain))) {
+    for (final old in all.take(math.max(0, all.length - math.max(1, retain)))) {
       await disk.deleteDirectory(ReplicaLayout.generation(prefix, old));
     }
   }
