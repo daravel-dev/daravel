@@ -382,4 +382,25 @@ void main() {
       expect(asked(), 1, reason: 'no checks for writes that failed');
     },
   );
+
+  tracked('a write that ends after the socket was destroyed has failed, also '
+      'where another reason had time to come first', () async {
+    final written = socket.flush();
+    final failed = expectLater(written, throwsA(isA<SocketException>()));
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    inner.flushes.single.complete();
+    await failed.timeout(check * 4);
+    expect(inner.destroyed, 1);
+  });
+
+  tracked('the reason that is on its way as the socket is destroyed comes '
+      'first', () async {
+    final written = socket.flush();
+    final failed = expectLater(written, throwsStateError);
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    inner.flushes.single.completeError(StateError('half way'));
+    await failed.timeout(check * 4);
+  });
 }

@@ -1665,6 +1665,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// The writes under way, failed by [_failPending].
   final Set<Completer<void>> _pending = <Completer<void>>{};
 
+  /// Whether it was destroyed, and [_failPending] is to come.
+  bool _isFailing = false;
+
   /// Armed while a write is under way: [_onCheck] asks the socket about
   /// the writes still under way when it fires.
   Timer? _check;
@@ -1696,8 +1699,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
     _check ??= Timer(stallCheck, _onCheck);
     write.then(
       (_) {
-        // Still under way unless failed by [_failPending].
-        if (_pending.remove(settled)) {
+        // Still under way unless failed by [_failPending], or about to be.
+        if (!_isFailing && _pending.remove(settled)) {
           _isAnswerOut = endsAnswer;
           if (endsAnswer && _endsByClosing) {
             _endsByClosing = false;
@@ -2074,6 +2077,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     _endLinger();
     _inner.destroy();
     if (hasFailed) {
+      _isFailing = true;
       Timer.run(_failPending);
     } else {
       _failPending();
