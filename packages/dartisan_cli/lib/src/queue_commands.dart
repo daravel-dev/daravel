@@ -221,7 +221,7 @@ final class QueueRetryCommand extends DaravelCommand {
           onRetried: pushed,
           onSkipped: (failed, error) => stderr.writeln(
             error is DaravelException
-                ? error.message
+                ? _leftBehind(failed.uuid, error)
                 : 'The failed job [${failed.uuid}] (id ${failed.id}) cannot be '
                       'read and stays in failed_jobs: $error',
           ),
@@ -248,7 +248,7 @@ final class QueueRetryCommand extends DaravelCommand {
         // Still queued, or Laravel's.
         found = true;
         code = 1;
-        stderr.writeln(error.message);
+        stderr.writeln(_leftBehind(id, error));
       }
     }
     if (!found) {
@@ -256,6 +256,14 @@ final class QueueRetryCommand extends DaravelCommand {
     }
     return code;
   });
+
+  /// Why the job [id] was not pushed back. That its queue connection is not
+  /// defined here does not say which job it is; the other reasons do.
+  static String _leftBehind(String id, DaravelException error) =>
+      error is ConfigException
+      ? 'The failed job [$id] cannot be pushed back and stays in '
+            'failed_jobs: ${error.message}'
+      : error.message;
 
   /// Retries every failed job of [manager] (of [queue] when given), in
   /// locked passes of [passBudget] that go on from where the last one
