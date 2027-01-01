@@ -85,6 +85,23 @@ void main() {
     },
   );
 
+  for (final (what, body) in [
+    ('one part', zipped),
+    ('a part of nothing', gzip.encode(const [])),
+    ('two parts, one of nothing', [...zipped, ...gzip.encode(const [])]),
+  ]) {
+    test('what is no part behind $what is an error', () async {
+      final rest = 'Fatal error: out of memory'.codeUnits;
+      for (final (how, chunks) in pieces([...body, ...rest])) {
+        await expectLater(
+          unzip(chunks).then((text) => text ?? (throw const FormatException())),
+          throwsFormatException,
+          reason: how,
+        );
+      }
+    });
+  }
+
   test('nothing at all is no body', () async {
     expect(await unzip(const []), '');
     expect(await unzip(const [[]]), '');
