@@ -15,12 +15,12 @@ jobs:
   chance:
     name: ${{ matrix.database }} seed ${{ matrix.seed }}
     runs-on: ubuntu-latest
-    timeout-minutes: 85
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         database: [sqlite, pgsql, mysql]
-        seed: [5101, 5202, 5303, 5404]
+        seed: [11000000, 12000000, 13000000, 14000000, 15000000]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Daravel beside Laravel
@@ -28,8 +28,8 @@ jobs:
           SEED: ${{ matrix.seed }}
           DATABASES: ${{ matrix.database }}
           VERSIONS: "13"
-          CASES: "4000"
-          SECONDS_EACH: "1200"
+          CASES: "60000"
+          SECONDS_EACH: "1400"
         run: |
           status=0
           bash bench/interop/by_chance.sh 2>&1 | tee "$RUNNER_TEMP/out.txt" || status=$?
