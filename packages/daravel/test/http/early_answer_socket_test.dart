@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:test/test.dart';
 
+import '../support/in_time.dart';
 import 'support/raw_exchange.dart';
 
 /// Answers that do not wait for the body of their request, or that are given
@@ -306,18 +307,33 @@ void main() {
 
   test('a connection whose client is still sending behind the whole of a '
       'streamed answer is one of those that are open', () async {
-    final client = await _Client.connect(await serve());
-    client.send(
-      'POST /streamed?size=100000 HTTP/1.1\r\nHost: x\r\n'
-      'Content-Length: 900000\r\n\r\nab',
-    );
-    await client.ended; // The server has closed its side, and reads on.
-    expect(engine.inFlight, 0);
-    expect(engine.openConnections, 1);
-    await engine.stop();
-    expect(engine.stopCensus!.open, 1);
-    expect(ends(), {'answered': 1});
-    await _until(() => engine.openConnections == 0);
+    await expectInTime(() async {
+      final client = await _Client.connect(await serve());
+      final watch = Stopwatch()..start();
+      client.send(
+        'POST /streamed?size=100000 HTTP/1.1\r\nHost: x\r\n'
+        'Content-Length: 900000\r\n\r\nab',
+      );
+      await client.ended; // The server has closed its side, and reads on.
+      final (atWork, open) = (engine.inFlight, engine.openConnections);
+      // For a second.
+      final miss = late(
+        watch.elapsed,
+        const Duration(milliseconds: 900),
+        'the look at a connection that ends after a second',
+      );
+      if (miss != null) {
+        await engine.stop();
+        return miss;
+      }
+      expect(atWork, 0);
+      expect(open, 1);
+      await engine.stop();
+      expect(engine.stopCensus!.open, 1);
+      expect(ends(), {'answered': 1});
+      await _until(() => engine.openConnections == 0);
+      return null;
+    });
   });
 
   group('the last thing a server does is to write', () {

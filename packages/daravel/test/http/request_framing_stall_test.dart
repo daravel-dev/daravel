@@ -19,7 +19,13 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   Exception? closedUnder;
 
   @override
-  Future<void> flush() => (Completer<void>()..let(flushes.add)).future;
+  Future<void> flush() =>
+      ((endsWritesAtOnce ? Completer<void>.sync() : Completer<void>())
+            ..let(flushes.add))
+          .future;
+
+  /// Whether [destroy] ends the writes under way in order, and at once.
+  var endsWritesAtOnce = false;
 
   /// Whether it takes what a stream gives as it comes, as one does while the
   /// system has room.
@@ -65,7 +71,14 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   int get port => 8080;
 
   @override
-  void destroy() => destroyed++;
+  void destroy() {
+    destroyed++;
+    if (endsWritesAtOnce) {
+      for (final flush in flushes) {
+        flush.complete();
+      }
+    }
+  }
 
   @override
   StreamSubscription<Uint8List> listen(
@@ -382,6 +395,15 @@ void main() {
       expect(asked(), 1, reason: 'no checks for writes that failed');
     },
   );
+
+  tracked('a write that ends as the socket is destroyed has failed', () async {
+    inner.endsWritesAtOnce = true;
+    final written = socket.flush();
+    final failed = expectLater(written, throwsA(isA<SocketException>()));
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    await failed.timeout(check * 4);
+  });
 
   tracked('a write that ends after the socket was destroyed has failed, also '
       'where another reason had time to come first', () async {

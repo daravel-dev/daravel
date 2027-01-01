@@ -1262,14 +1262,17 @@ final class Request {
   void _refuseRest(StreamSubscription<List<int>> subscription) {
     var discarded = 0;
     subscription
-      ..onData((chunk) {
-        discarded += chunk.length;
-        if (discarded >= refusedBodyDiscardBytes &&
-            !_ofBody.passesRest &&
-            !subscription.isPaused) {
-          subscription.pause();
-        }
-      })
+      ..onData(
+        _ofBody.passesRest
+            ? (_) {}
+            : (chunk) {
+                discarded += chunk.length;
+                if (discarded >= refusedBodyDiscardBytes &&
+                    !subscription.isPaused) {
+                  subscription.pause();
+                }
+              },
+      )
       ..onError((Object _) {})
       ..onDone(() {});
     _ofBody.refusedRest = subscription;
@@ -1294,7 +1297,7 @@ final class Request {
     body.passesRest = true;
     // Cancelled by [releaseRefusedBody].
     // ignore: cancel_subscriptions
-    final rest = body.refusedRest;
+    final rest = body.refusedRest?..onData((_) {});
     if (rest != null && rest.isPaused) {
       rest.resume();
     }

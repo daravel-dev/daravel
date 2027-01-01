@@ -2075,9 +2075,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
     // Before the socket ends, which looks like a client that left.
     _leave();
     _endLinger();
+    _isFailing = hasFailed;
     _inner.destroy();
     if (hasFailed) {
-      _isFailing = true;
       Timer.run(_failPending);
     } else {
       _failPending();
