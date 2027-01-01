@@ -1,6 +1,6 @@
 ### Changed
 
-- A route that stops reading `request.bodyStream()` before its end no longer cancels it at once: what the client still sends is thrown away until the route has answered, then the connection closes. `Request.bodyRefusedWhileReading` is true for such a request too.
+- `dart:io` engine: a route that stops reading `request.bodyStream()` before its end no longer cancels it at once: what the client still sends is thrown away until the route has answered, then the connection closes. `Request.bodyRefusedWhileReading` is true for such a request too.
 - `dart:io` engine, Linux and macOS: an answer to an HTTP/1.0 client without a length (a stream) that fails half way, or is cut off, ends with a reset of the connection. It ended in order, and the client, a proxy among them, took the part for the whole. On Windows, and on the native engine, it still does.
 
 ### Fixed

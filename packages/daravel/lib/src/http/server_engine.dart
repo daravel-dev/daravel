@@ -3785,7 +3785,9 @@ final class ServerEngine {
       _rejectMalformed(httpRequest, id, error);
       return;
     }
-    request.maxBodyBytes = options.maxBodyBytes;
+    request
+      ..maxBodyBytes = options.maxBodyBytes
+      ..keepRefusedBody();
     if (_stopping && _upgradeAsk(httpRequest, request) != _UpgradeAsk.upgrade) {
       // A request during drain reconnects after its response. An upgrade
       // becomes a WebSocket and receives the session's goingAway close.

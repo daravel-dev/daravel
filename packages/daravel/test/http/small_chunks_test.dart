@@ -316,27 +316,22 @@ void main() {
     test('a reader that leaves hears nothing more', () async {
       final errors = <Object>[];
       int? heard;
-      final isCancelled = <bool>[];
+      bool? isCancelled;
       await runZonedGuarded(() async {
         final incoming = _Incoming();
         final bytes = <int>[];
-        final request = _requestOf(incoming);
-        final reading = request.bodyStream().listen(bytes.addAll);
+        final reading = _requestOf(incoming).bodyStream().listen(bytes.addAll);
         await pumpEventQueue();
         incoming.read(oneByOne(50));
         final before = bytes.length;
         unawaited(reading.cancel());
         await pumpEventQueue();
         heard = bytes.length - before;
-        // Not before the answer: it would end the connection.
-        isCancelled.add(incoming.isCancelled);
-        expect(request.bodyRefusedWhileReading, isTrue);
-        await request.releaseRefusedBody();
-        isCancelled.add(incoming.isCancelled);
+        isCancelled = incoming.isCancelled;
       }, (error, _) => errors.add(error));
       expect(errors, isEmpty);
       expect(heard, 0);
-      expect(isCancelled, [false, true]);
+      expect(isCancelled, isTrue);
     });
 
     test('has the bytes in their order, whatever the chunks and the '
