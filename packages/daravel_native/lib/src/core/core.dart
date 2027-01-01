@@ -796,6 +796,15 @@ final class NativeCore implements Finalizable {
   /// the server listens again. A core that keeps failing ends the process,
   /// for its supervisor to start another.
   void _failed() {
+    // Taken before anything of the application is called, the log too: that
+    // may connect or listen, on the new core, or fail in there once more.
+    final generation = ++_generation;
+    final failed = http;
+    final sockets = _takeSockets();
+    _waiting = _pushed = 0;
+    _length = 0;
+    _held = 0;
+    _heldFor = null;
     final now = _clock.elapsed;
     _failures
       ..removeWhere((then) => now - then > const Duration(minutes: 1))
@@ -804,7 +813,7 @@ final class NativeCore implements Finalizable {
       log,
       'The native core failed (the reason is on stderr) and was started '
       'anew: this isolate lost $openRequests requests and '
-      '${_sockets.length} connections of its clients. Please report it. '
+      '${sockets.length} connections of its clients. Please report it. '
       'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
     );
     if (_failures.length > 3) {
@@ -814,15 +823,11 @@ final class NativeCore implements Finalizable {
       );
       exit(70);
     }
-    _waiting = _pushed = 0;
-    _length = 0;
-    _held = 0;
-    _heldFor = null;
-    _generation++;
-    _cutSockets();
+    _cutSockets(sockets);
     _keepAlive();
     try {
-      http?.lost();
+      // Not one that began meanwhile, nor one that a failure since has told.
+      if (generation == _generation && identical(failed, http)) failed?.lost();
     } finally {
       _schedule();
     }
@@ -835,10 +840,14 @@ final class NativeCore implements Finalizable {
     if (_held == _broken && !_closed) _failed();
   }
 
-  /// Tells every socket that it is gone.
-  void _cutSockets() {
+  List<CoreSocketEvents> _takeSockets() {
     final sockets = _sockets.values.toList();
     _sockets.clear();
+    return sockets;
+  }
+
+  /// Tells each of [sockets] that it is gone.
+  void _cutSockets(List<CoreSocketEvents> sockets) {
     final reset = Platform.isWindows
         ? 10054
         : Platform.isMacOS
@@ -1109,7 +1118,7 @@ final class NativeCore implements Finalizable {
     _closer.detach(this);
     dnClose(pointer);
     if (isShared) _instance = null;
-    _cutSockets();
+    _cutSockets(_takeSockets());
   }
 }
 
