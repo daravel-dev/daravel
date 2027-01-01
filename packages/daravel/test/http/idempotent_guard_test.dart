@@ -125,6 +125,39 @@ void main() {
     expect((await first).status, 201);
     await givesTheFirstAnswer();
   });
+
+  test(
+    'a server whose clock is ahead by less than two thirds of the time of the '
+    'lock finds the key taken, and by more it runs beside, as the guide '
+    'says',
+    () async {
+      final first = send('/slow');
+      Future<int> sendAheadBy(Duration ahead) async {
+        Clock.travel(ahead);
+        try {
+          return (await send('/slow')).status;
+        } finally {
+          Clock.travel(-ahead);
+        }
+      }
+
+      // The store goes by the clock of who asks, as the database's does.
+      await lockTime(
+        const Duration(seconds: 1),
+        each: (passed) async => expect(
+          (await sendAheadBy(const Duration(milliseconds: 550)), runs),
+          (409, 1),
+          reason: 'after $passed',
+        ),
+      );
+      final second = sendAheadBy(const Duration(milliseconds: 1100));
+      await pumpEventQueue();
+      expect(runs, 2);
+      gate.complete();
+      expect((await first).status, 201);
+      expect(await second, 201);
+    },
+  );
 }
 
 /// A store that refuses to write a value, and answers one refresh of a lock
