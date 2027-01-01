@@ -117,7 +117,11 @@ void main() {
     store.refusesWrites = true;
     gate.complete();
     expect((await first).status, 503, reason: 'its time was over before');
-    while (since.elapsed < const Duration(milliseconds: 3700)) {
+    for (
+      var repeats = 0;
+      repeats < 3 || since.elapsed < const Duration(milliseconds: 3700);
+      repeats++
+    ) {
       await staysTaken(const Duration(milliseconds: 100));
     }
     store.refusesWrites = false;
