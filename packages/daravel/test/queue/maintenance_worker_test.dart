@@ -298,6 +298,102 @@ void main() {
     expect(_Ping.handled, 1);
   });
 
+  group("an application's own isDownForMaintenance that", () {
+    late Application app;
+    late MemoryHandler log;
+    late FutureOr<bool> Function() look;
+    late QueueWorker worker;
+    late Future<int> run;
+    var looks = 0;
+
+    Future<void> start() async {
+      app = await boot();
+      final made = app.container.make<QueueManager>();
+      log = MemoryHandler();
+      looks = 0;
+      final manager = QueueManager(
+        config: made.config,
+        registry: made.registry,
+        events: made.events,
+        container: made.container,
+        processor: made.processor,
+        lockStore: made.lockStore,
+        isDownForMaintenance: () async {
+          looks++;
+          return look();
+        },
+      )..extend('memory', MemoryQueue.new);
+      worker = QueueWorker(
+        manager,
+        logger: Logger(minimumLevel: LogLevel.error, handlers: [log]),
+      );
+      await manager.push(const _Ping());
+      // The time that a look may take is a few milliseconds here.
+      run = runZoned(
+        () => worker.run(quick),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) =>
+              parent.createTimer(
+                zone,
+                duration >= const Duration(seconds: 1)
+                    ? const Duration(milliseconds: 20)
+                    : duration,
+                callback,
+              ),
+        ),
+      );
+      run.ignore();
+    }
+
+    Future<void> more() async {
+      final now = looks;
+      await until(() => looks > now + 3, 'further looks');
+    }
+
+    Future<void> end() async {
+      worker.stop();
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
+    }
+
+    for (final (fails, failing) in <(String, FutureOr<bool> Function())>[
+      ('throws', () => throw TimeoutException('the store is gone')),
+      ('stalls', () => Completer<bool>().future),
+    ]) {
+      test('$fails at the first look makes the worker wait, with one line in '
+          'the log', () async {
+        look = failing;
+        await start();
+        await more();
+        expect(_Ping.handled, 0);
+        expect(log.records, hasLength(1));
+
+        look = () => false;
+        await until(() => _Ping.handled == 1, 'the job once it is known');
+        await end();
+      });
+
+      test('$fails later leaves the worker as it was', () async {
+        look = () => false;
+        await start();
+        await until(() => _Ping.handled == 1, 'the first job');
+        look = failing;
+        await more();
+        await worker.manager.push(const _Ping());
+        await until(() => _Ping.handled == 2, 'a job during the outage');
+
+        look = () => true;
+        await more();
+        look = failing;
+        await more();
+        await worker.manager.push(const _Ping());
+        await more();
+        expect(_Ping.handled, 2, reason: 'an outage does not bring it up');
+        expect(log.records, hasLength(1));
+        await end();
+      });
+    }
+  });
+
   test('a store that cannot be read keeps the state read last', () async {
     final app = await boot(cacheDriver);
     await app.maintenanceMode.activate(MaintenanceModeDriver.payload());

@@ -1859,7 +1859,9 @@ final class QueueManager {
 
   /// Whether the application is in maintenance mode (`dartisan down`): a
   /// [QueueWorker] asks before each look for a job and waits while it is,
-  /// unless [WorkerOptions.force] is set. It never waits when null.
+  /// unless [WorkerOptions.force] is set. It never waits when null. While this
+  /// fails, or has no answer within ten seconds, what it said last holds, and a
+  /// worker that it never answered waits.
   final Future<bool> Function()? isDownForMaintenance;
 
   final Map<String, QueueDriver Function()> _factories = {};
@@ -3047,8 +3049,10 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
-  /// Whether the application was in maintenance mode at the last look.
+  /// Whether the application was in maintenance mode at the last look, and
+  /// whether any look has had an answer.
   bool _down = false;
+  bool _knowsDown = false;
 
   /// Whether the last look for a job ended before it had seen a whole queue
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
@@ -3421,10 +3425,30 @@ final class QueueWorker {
     }
   }
 
-  /// Whether maintenance mode holds this worker, said once each way.
+  /// How long a look at the maintenance mode may take: longer than that of the
+  /// application itself, which has an answer of its own after five seconds.
+  static const Duration _downPatience = Duration(seconds: 10);
+
+  /// Whether maintenance mode holds this worker, said once each way. While that
+  /// cannot be read, what was read last holds, and a worker that never read it
+  /// waits: an outage must not send it into a migration.
   Future<bool> _isDown(WorkerOptions options) async {
     final isDown = manager.isDownForMaintenance;
-    final down = !options.force && isDown != null && await isDown();
+    var down = false;
+    if (!options.force && isDown != null) {
+      try {
+        down = await isDown().timeout(_downPatience);
+        _knowsDown = true;
+      } on Object catch (error, stackTrace) {
+        down = _down = _down || !_knowsDown;
+        _reportError(
+          'Could not read whether the application is in maintenance mode; the '
+          'worker ${down ? 'waits' : 'goes on'}',
+          error,
+          stackTrace,
+        );
+      }
+    }
     if (down != _down) {
       _down = down;
       _logger?.info(
