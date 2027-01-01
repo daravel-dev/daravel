@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import '../http/support/engine.dart';
+import '../http/support/raw_judge.dart';
 
 /// A request whose body nothing reads (a 404, a 401 from middleware, a
 /// 413 from the declared length, a handler that ignores it) is answered
@@ -14,11 +16,15 @@ import '../http/support/engine.dart';
 /// sent its body slowly, or never, held the response and the in-flight
 /// slot for as long as it kept its socket open.
 void main() {
+  // More than the systems of both sides hold of it.
+  const largeSize = 16 << 20;
   late Application app;
   late Completer<void> gate;
+  late MemoryHandler log;
 
   setUp(() async {
     gate = Completer<void>();
+    log = MemoryHandler();
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -33,6 +39,65 @@ void main() {
                 Stream.value(utf8.encode('streamed')),
                 contentType: 'text/plain',
               ),
+            );
+            router.post(
+              '/sized',
+              (request) => Response.stream(
+                Stream.value(utf8.encode('streamed')),
+                contentType: 'text/plain',
+                contentLength: 8,
+              ),
+            );
+            router.post(
+              '/cut',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                throw StateError('half way');
+              }(), contentType: 'text/plain'),
+            );
+            // Fails once its client has the first of it.
+            router.post(
+              '/cut/held',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                await gate.future;
+                throw StateError('half way');
+              }(), contentType: 'text/plain'),
+            );
+            router.post('/begun', (request) async {
+              await for (final _ in request.bodyStream()) {
+                break;
+              }
+              return 'enough';
+            });
+            router.post('/begun/stream', (request) async {
+              await request.bodyStream().first;
+              return Response.stream(
+                Stream.value(utf8.encode('streamed')),
+                contentType: 'text/plain',
+              );
+            });
+            Stream<List<int>> large() => Stream.fromIterable([
+              for (var i = 0; i < 256; i++) Uint8List(largeSize >> 8),
+            ]);
+            router.post('/begun/large', (request) async {
+              await request.bodyStream().first;
+              return Response.stream(large(), contentType: 'text/plain');
+            });
+            router.post('/begun/later', (request) async {
+              final reading = StreamIterator(request.bodyStream());
+              await reading.moveNext();
+              return Response.stream(() async* {
+                await reading.cancel();
+                yield* large();
+              }(), contentType: 'text/plain');
+            });
+            router.post(
+              '/upstream',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                throw const SocketException('upstream gone');
+              }(), contentType: 'text/plain'),
             );
             router.get('/block', (request) async {
               await gate.future;
@@ -60,7 +125,7 @@ void main() {
         maxInFlight: maxInFlight,
       ),
       kernel: app.kernel,
-      logger: Logger(minimumLevel: LogLevel.critical),
+      logger: Logger(minimumLevel: LogLevel.warning, handlers: [log]),
     );
     await engine.start();
     addTearDown(engine.stop);
@@ -231,8 +296,9 @@ void main() {
     await (await held).drain<void>();
   });
 
-  test('a client still sending a large body reads the response', () async {
-    final engine = await serve();
+  /// Sends a `POST` of 8 MB to [path] as fast as the connection takes it, and
+  /// gives what came back until the connection ended.
+  Future<String> largePost(ServerEngine engine, String path) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     addTearDown(socket.destroy);
     final received = <int>[];
@@ -253,12 +319,12 @@ void main() {
     );
     const size = 8 << 20;
     socket.write(
-      'POST /missing HTTP/1.1\r\nHost: localhost\r\n'
+      'POST $path HTTP/1.1\r\nHost: localhost\r\n'
       'Accept: application/json\r\nContent-Length: $size\r\n\r\n',
     );
-    // The whole body, as fast as the connection takes it: the 404 is
-    // written while it still arrives, and the server must not reset the
-    // connection before the client has read the 404.
+    // The whole body, as fast as the connection takes it: the answer
+    // is written while it still arrives, and the server must not reset the
+    // connection before the client has read it.
     for (var sent = 0; sent < size; sent += 1 << 20) {
       socket.add(List<int>.filled(1 << 20, 0x61));
     }
@@ -268,10 +334,128 @@ void main() {
       // The server closed its side after the response.
     }
     await closed.future.timeout(const Duration(seconds: 10));
-    expect(
-      utf8.decode(received, allowMalformed: true),
-      startsWith('HTTP/1.1 404'),
-    );
+    return utf8.decode(received, allowMalformed: true);
+  }
+
+  test('a client still sending a large body reads the response', () async {
+    final engine = await serve();
+    expect(await largePost(engine, '/missing'), startsWith('HTTP/1.1 404'));
     await waitFor(() => engine.inFlight == 0, 'the slot is released');
   });
+
+  for (final (path, end) in const [
+    ('/stream', '\r\n8\r\nstreamed\r\n0\r\n\r\n'),
+    ('/sized', '\r\n\r\nstreamed'),
+  ]) {
+    test('and all of a streamed one: $path', () async {
+      final engine = await serve();
+      final reply = await largePost(engine, path);
+      expect(reply, startsWith('HTTP/1.1 200'));
+      expect(reply, endsWith(end));
+      await waitFor(() => engine.inFlight == 0, 'the slot is released');
+      expect(engine.writeFailures, 0);
+      expect(log.records, isEmpty);
+    });
+  }
+
+  test('a streamed answer that fails half way is told of, and has no orderly '
+      'end, while the client still sends its body', () async {
+    final engine = await serve();
+    final reply = await largePost(engine, '/cut');
+    expect(reply, isNot(endsWith('0\r\n\r\n')));
+    await waitFor(() => engine.inFlight == 0, 'the slot is released');
+    expect(engine.writeFailures, 1);
+    expect(log.records.single.message, contains('half way'));
+  });
+
+  for (final (path, end) in const [
+    ('/begun', 'enough'),
+    ('/begun/stream', '\r\n8\r\nstreamed\r\n0\r\n\r\n'),
+  ]) {
+    test(
+      'a handler that stops reading the body half way is heard: $path',
+      () async {
+        final engine = await serve();
+        final reply = await largePost(engine, path);
+        expect(reply, startsWith('HTTP/1.1 200'));
+        expect(reply, endsWith(end));
+        await waitFor(() => engine.inFlight == 0, 'the slot is released');
+        expect(log.records, isEmpty);
+      },
+    );
+  }
+
+  for (final path in const ['/begun/large', '/begun/later']) {
+    test('also by a client that reads nothing before it has sent all, where '
+        'neither the body nor the answer has room: $path', () async {
+      if (dartIoOnly('the library reads no body while it writes')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final engine = await serve();
+      final heard = await RawPeer.run(engine.port!, [
+        Send(
+          utf8.encode(
+            'POST $path HTTP/1.1\r\nHost: localhost\r\n'
+            'Connection: close\r\nContent-Length: $largeSize\r\n\r\n',
+          ),
+        ),
+        Send(Uint8List(largeSize)),
+      ], readsLate: true);
+      expect(heard.end, PeerEnd.closed);
+      expect(
+        Told.read(heard.bytes, 0, head: false, isOver: true),
+        isA<Told>()
+            .having((told) => told.isWhole, 'is whole', isTrue)
+            .having((told) => told.body.length, 'length', largeSize),
+      );
+      await waitFor(() => engine.inFlight == 0, 'the slot is released');
+      expect(log.records, isEmpty);
+    });
+  }
+
+  test('a streamed answer whose own source loses a connection is told of: it '
+      'is not the client that left', () async {
+    final engine = await serve();
+    final socket = await stalledPost(engine, '/upstream', declared: 10);
+    final reply = await readUntilClosed(socket);
+    expect(reply, isNot(endsWith('0\r\n\r\n')));
+    await waitFor(() => engine.inFlight == 0, 'the slot is released');
+    expect(engine.writeFailures, 1);
+    expect(
+      log.records.single.message,
+      endsWith(': SocketException: upstream gone'),
+    );
+  });
+
+  for (final (path, end) in const [
+    ('/cut/held', PeerEnd.reset),
+    ('/stream', PeerEnd.closed),
+  ]) {
+    test('the end of the connection is that of an answer without a length to '
+        'HTTP/1.0: $path', () async {
+      if (Platform.isWindows && end == .reset
+              ? 'Dart ends every connection in order on Windows'
+              : dartIoOnly('the library closes the connection in order')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final engine = await serve();
+      final heard = await RawPeer.run(
+        engine.port!,
+        [Send(utf8.encode('POST $path HTTP/1.0\r\nHost: localhost\r\n\r\n'))],
+        isEnough: (got) {
+          if (!gate.isCompleted && utf8.decode(got).endsWith('streamed')) {
+            gate.complete();
+          }
+          return false;
+        },
+      );
+      expect(heard.end, end);
+      // Without this a connection that gave nothing at all would do.
+      expect(utf8.decode(heard.bytes), endsWith('\r\n\r\nstreamed'));
+    });
+  }
 }

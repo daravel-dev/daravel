@@ -30,12 +30,12 @@ void main() {
                   await Future<void>.delayed(const Duration(milliseconds: 5));
                   return Response.text('ok');
                 });
-                router.get('/cut', (Request request) {
-                  return Response.stream(() async* {
-                    yield const [111];
-                    throw StateError('half way');
-                  }(), contentType: 'text/plain');
-                });
+                Response cut(Request request) => Response.stream(() async* {
+                  yield const [111];
+                  throw StateError('half way');
+                }(), contentType: 'text/plain');
+                router.get('/cut', cut);
+                router.post('/cut', cut);
               },
             )
             .create();
@@ -74,6 +74,87 @@ void main() {
         );
         (await client.get('/plain')).assertOk();
       });
+
+      test('also to a request whose body nobody has read', () async {
+        await expectLater(
+          client.post('/cut', json: {'x': 'a' * (1 << 20)}),
+          throwsA(
+            predicate((Object e) => '$e'.contains('half way'), 'says why'),
+          ),
+        );
+        (await client.get('/plain')).assertOk();
+      });
+
+      if (transport == .socket) {
+        test(
+          'also where the client hears of a reset, and not of an end that '
+          'came too soon',
+          () => HttpOverrides.runZoned(
+            () => expectLater(
+              client.post('/cut'),
+              throwsA(
+                predicate((Object e) => '$e'.contains('half way'), 'says why'),
+              ),
+            ),
+            createHttpClient: (_) =>
+                _ResetClient(_RealOverrides().createHttpClient(null)),
+          ),
+        );
+      }
     });
   }
+}
+
+final class _RealOverrides extends HttpOverrides {}
+
+/// A client whose every answer ends with a reset, whatever the system makes of
+/// the end of its connection.
+final class _ResetClient implements HttpClient {
+  _ResetClient(this._inner);
+
+  final HttpClient _inner;
+
+  @override
+  set userAgent(String? value) => _inner.userAgent = value;
+
+  @override
+  set autoUncompress(bool value) => _inner.autoUncompress = value;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async =>
+      _ResetRequest(await _inner.openUrl(method, url));
+
+  @override
+  void close({bool force = false}) => _inner.close(force: force);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _ResetRequest implements HttpClientRequest {
+  _ResetRequest(this._inner);
+
+  final HttpClientRequest _inner;
+
+  @override
+  HttpHeaders get headers => _inner.headers;
+
+  @override
+  set followRedirects(bool value) => _inner.followRedirects = value;
+
+  @override
+  set persistentConnection(bool value) => _inner.persistentConnection = value;
+
+  @override
+  Future<HttpClientResponse> close() async {
+    try {
+      await (await _inner.close()).drain<void>();
+    } on IOException {
+      // The answer ended too soon, or was reset.
+    }
+    throw const SocketException('Connection reset by peer');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

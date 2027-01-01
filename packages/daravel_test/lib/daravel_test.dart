@@ -706,7 +706,8 @@ final class _SocketHarness {
         <int>[],
         (all, chunk) => all..addAll(chunk),
       );
-    } on io.HttpException catch (error, stackTrace) {
+    } on IOException catch (error, stackTrace) {
+      // A reset, which is a `SocketException`, as well as an end too soon.
       // The reason is told if the server comes to an end with the request.
       await _ended(
         token,
@@ -720,8 +721,12 @@ final class _SocketHarness {
       Error.throwWithStackTrace(
         failure.error ??
             io.HttpException(
-              '${error.message}: ${failure.message}',
-              uri: error.uri,
+              '${switch (error) {
+                io.HttpException(:final message) => message,
+                SocketException(:final message) => message,
+                _ => '$error',
+              }}: ${failure.message}',
+              uri: url,
             ),
         failure.stackTrace ?? stackTrace,
       );

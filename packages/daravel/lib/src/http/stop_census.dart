@@ -296,7 +296,11 @@ final class OpenConnections {
       LinkedList<RequestFramingSocket>();
 
   /// How many are open.
-  int get length => _open.length;
+  int get length => _open.length + lingering;
+
+  /// How many of them `dart:io` has let go of with their answer out, and only
+  /// read on for a client that is still sending. For a stop they are answered.
+  int lingering = 0;
 
   /// Whether a stop has begun, and has not ended.
   bool get isCounting => _isCounting;
@@ -368,7 +372,8 @@ final class OpenConnections {
   /// The stop begins.
   void begin() {
     _isCounting = true;
-    _openAtStop = _open.length;
+    _openAtStop = length;
+    _ended[ConnectionEnd.answered.index] += lingering;
   }
 
   /// One ended as [end], and not as [before], as was thought.

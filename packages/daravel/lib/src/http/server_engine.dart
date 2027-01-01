@@ -1627,10 +1627,20 @@ final class ServerEngine {
     _lagStirred = true;
     return response.withBody(
       StreamBody(
-        body.stream.map((bytes) {
-          _stir();
-          return bytes;
-        }),
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (bytes, sink) {
+            _stir();
+            sink.add(bytes);
+          },
+          // `dart:io` takes these two for a client that left, and keeps them
+          // to itself: here it is what the answer is made of that broke.
+          handleError: (error, stackTrace, sink) => sink.addError(
+            error is SocketException || error is TlsException
+                ? _SourceFailure(error)
+                : error,
+            stackTrace,
+          ),
+        ).bind(body.stream),
         contentLength: body.contentLength,
       ),
     );
@@ -1968,7 +1978,7 @@ final class ServerEngine {
   /// keeps reading (and throwing away) what arrives after the response,
   /// so the client reads the response before the connection goes. And how
   /// long a stop waits for a client that takes nothing of that response.
-  static const Duration _linger = Duration(seconds: 1);
+  static const Duration _linger = RequestFramingSocket.lingering;
 
   /// How much of such a response is written at a time, to see that the client
   /// goes on taking it. `dart:io` hands Windows no more at once either.
@@ -2038,7 +2048,8 @@ final class ServerEngine {
   /// client reads it. As Go's `net/http` and nginx do, the connection is
   /// half-closed after the response instead and keeps reading what arrives
   /// for up to [_linger]. Only for a response held in memory; a streamed
-  /// one goes out through [Response.writeTo].
+  /// one goes out through [Response.writeTo], and its connection ends the
+  /// same way as `dart:io` destroys it ([RequestFramingSocket.destroy]).
   ///
   /// The response itself may take as long as its client goes on reading, as
   /// any other may. One that takes nothing of it is let go after
@@ -2974,6 +2985,9 @@ final class ServerEngine {
   /// signature or a token. The text ends before each of them.
   @visibleForTesting
   static String writeFailureText(Object error) {
+    if (error case _SourceFailure(:final reason)) {
+      return writeFailureText(reason);
+    }
     var text = '$error';
     for (final (said, quote) in const [
       ('Content size exceeds', '['),
@@ -3508,6 +3522,11 @@ final class ServerEngine {
     RequestFramingSocket? connection,
   ) async {
     Timer? giveUp;
+    if (httpRequest.protocolVersion == '1.0' &&
+        body.contentLength == null &&
+        httpRequest.method != 'HEAD') {
+      (connection ?? RequestFramingSocket.of(httpRequest))?.endsByClosing();
+    }
     if (body.stream case final SseBody events) {
       // Closed with its connection.
       // ignore: close_sinks
@@ -3910,6 +3929,9 @@ final class ServerEngine {
                       // answer then, and the client is told.
                       raw!.response.persistentConnection = false;
                     }
+                    // Its reader may stop only now: a streamed answer can be
+                    // made of the body.
+                    request.passRefusedBody();
                     final givenUp = RequestFramingSocket.givenUp;
                     await _write(response, raw!, connection);
                     if (RequestFramingSocket.givenUp != givenUp) {
@@ -3917,7 +3939,7 @@ final class ServerEngine {
                     }
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
-                    if (refused) {
+                    if (request.bodyRefusedWhileReading) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
                     }
@@ -4157,6 +4179,17 @@ final class _PoolWaits {
 
   final PoolUse use;
   int open = 0;
+}
+
+/// The [reason] why the source of a streamed answer broke, other than by its
+/// client.
+final class _SourceFailure implements Exception {
+  const _SourceFailure(this.reason);
+
+  final Object reason;
+
+  @override
+  String toString() => '$reason';
 }
 
 /// A request body the server takes off the connection and throws away.
