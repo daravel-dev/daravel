@@ -71,6 +71,9 @@ final class DatabaseTestHarness {
     // Known before anything can fail: tearDownAll, which runs also when this
     // fails, closes it. A boot that fails closes it on its own.
     final app = _app = _create();
+    app.container
+      ..resolving<StorageManager>((disks, _) => _putBack.add(disks.hold()))
+      ..resolving<HttpClientFactory>((http, _) => _putBack.add(http.hold()));
     await app.boot();
     await app.run(() async {
       await App.make<Migrator>().run();
@@ -81,27 +84,33 @@ final class DatabaseTestHarness {
   }
 
   // ignore_for_file: invalid_use_of_internal_member (the fakes in place)
-  void Function()? _putBack;
+  List<void Function()> _putBack = [];
 
-  /// Remembers which fakes and which disks are in place. No mailer is made for
-  /// it: what has not been made yet has no fake.
+  /// Remembers which fakes and which disks are in place. Nothing is made for
+  /// it: a mailer that has not been made yet has no fake, and the disks and
+  /// the HTTP client of a test that is the first to use them are remembered as
+  /// they are made.
   void _setUp() {
     final container = app.container;
     final mail = container.resolved<Mailer>()?.faked;
     final notifications = container.resolved<NotificationManager>()?.faked;
     final broadcasts = container.resolved<BroadcastManager>()?.faked;
-    final putDisksBack = container.make<StorageManager>().hold();
-    final putHttpBack = container.make<HttpClientFactory>().hold();
-    _putBack = () {
-      container.resolved<Mailer>()?.faked = mail;
-      container.resolved<NotificationManager>()?.faked = notifications;
-      container.resolved<BroadcastManager>()?.faked = broadcasts;
-      putDisksBack();
-      putHttpBack();
-    };
+    _putBack = [
+      () {
+        container.resolved<Mailer>()?.faked = mail;
+        container.resolved<NotificationManager>()?.faked = notifications;
+        container.resolved<BroadcastManager>()?.faked = broadcasts;
+      },
+      ?container.resolved<StorageManager>()?.hold(),
+      ?container.resolved<HttpClientFactory>()?.hold(),
+    ];
   }
 
-  void _tearDown() => _putBack?.call();
+  void _tearDown() {
+    for (final putBack in _putBack) {
+      putBack();
+    }
+  }
 
   Future<void> _tearDownAll() async {
     await _app?.shutdown();
