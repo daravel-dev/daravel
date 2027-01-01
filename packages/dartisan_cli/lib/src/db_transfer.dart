@@ -308,9 +308,15 @@ final class DatabaseTransfer {
     final order = await _parentsFirst(names);
     final columns = <String, List<ColumnInfo>>{};
     final sourceColumns = <String, List<ColumnInfo>>{};
+    final counters = <String, Map<String, _LastGiven>>{};
     for (final table in order) {
       columns[table] = await targetSchema.getColumns(table);
       sourceColumns[table] = await sourceSchema.getColumns(table);
+      // Before the rows: once these are copied, the source may be lost.
+      counters[table] = {
+        for (final c in sourceColumns[table]!)
+          if (c.autoIncrement) c.name: ?await _lastGiven(table, c.name),
+      };
       final dropped = sourceColumns[table]!
           .map((c) => c.name)
           .toSet()
@@ -434,7 +440,7 @@ final class DatabaseTransfer {
           for (final table in order) {
             final last = await _beyondCopied(
               table,
-              sourceColumns[table]!,
+              counters[table]!,
               columns[table]!,
             );
             if (last != null) {
@@ -492,7 +498,7 @@ final class DatabaseTransfer {
             executor,
             table,
             columns[table]!,
-            sourceColumns[table]!,
+            counters[table]!,
           );
         }
       }
@@ -532,53 +538,49 @@ final class DatabaseTransfer {
 
   /// The last id that the source gave to a row of [table], where it is beyond
   /// those that were copied: its row is gone, and no other one may have it.
-  /// [from] and [to] are the columns of the source and of the target.
+  /// [given] has the last ids of the source by column, and [to] are the columns
+  /// of the target.
   Future<BigInt?> _beyondCopied(
     String table,
-    List<ColumnInfo> from,
+    Map<String, _LastGiven> given,
     List<ColumnInfo> to,
   ) async {
     for (final column in to.where((c) => c.autoIncrement)) {
-      final last = await _lastGiven(table, column.name, from);
+      final last = given[column.name];
+      if (last == null || last.down) {
+        continue;
+      }
       final copied = await target.table(table).max(column.name);
-      if (last != null && (copied == null || last > _bigint(copied))) {
-        return last;
+      if (copied == null || last.id > _bigint(copied)) {
+        return last.id;
       }
     }
     return null;
   }
 
-  /// The last id that the source gave to [column] of [table], one of [from], as
-  /// its counter has it; null where it has none, has given none, or counts the
-  /// other way than [down] says.
-  Future<BigInt?> _lastGiven(
-    String table,
-    String column,
-    List<ColumnInfo> from, {
-    bool down = false,
-  }) async {
-    final dialect = _reader.dialectOf();
-    if (!from.any((c) => c.name == column && c.autoIncrement) ||
-        down && dialect != SqlDialect.postgres) {
-      return null;
-    }
-    switch (dialect) {
+  /// The last id that the source gave to [column] of [table], as its counter
+  /// has it; null where it has none, or has given none.
+  Future<_LastGiven?> _lastGiven(String table, String column) async {
+    final BigInt? id;
+    var down = false;
+    switch (_reader.dialectOf()) {
       case SqlDialect.sqlite:
         final rows = await _reader.select(
           'SELECT seq FROM sqlite_sequence WHERE name = ?',
           [table],
         );
-        return rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+        id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
       case SqlDialect.postgres:
         // NULL for a role that may not read the sequence.
         final rows = await _reader.select(
-          'SELECT s.last_value::text AS seq FROM pg_sequences s '
+          'SELECT s.last_value::text AS seq, s.increment_by < 0 AS down '
+          'FROM pg_sequences s '
           "WHERE format('%I.%I', s.schemaname, s.sequencename)::regclass = "
-          'pg_get_serial_sequence(?, ?)::regclass '
-          'AND s.increment_by ${down ? '<' : '>'} 0',
+          'pg_get_serial_sequence(?, ?)::regclass',
           [_pgQuote(table), column],
         );
-        return rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+        id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+        down = rows.isNotEmpty && rows.first['down'] == true;
       case SqlDialect.mysql || SqlDialect.mariadb:
         // Not from information_schema, which MySQL 8 remembers for a day.
         final made = await _reader.select(
@@ -588,8 +590,9 @@ final class DatabaseTransfer {
           r'^\).*?\bAUTO_INCREMENT=(\d+)',
           multiLine: true,
         ).firstMatch('${made.first.values.last}');
-        return next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
+        id = next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
     }
+    return id == null ? null : (id: id, down: down);
   }
 
   /// Has PostgreSQL write a value as a text, or read one, in the same form on
@@ -1020,8 +1023,8 @@ final class DatabaseTransfer {
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
   /// after the copied ids, and after those that the source gave to rows that
   /// are gone. Without either, or with ids entirely before the sequence's
-  /// range, the next insert is at its configured start. [from] are the columns
-  /// of the source.
+  /// range, the next insert is at its configured start. [counters] has the last
+  /// ids of the source by column.
   ///
   /// `ALTER SEQUENCE ... RESTART` and not `setval`: it is rolled back with
   /// the transaction, so a transfer that fails on a later table leaves
@@ -1030,7 +1033,7 @@ final class DatabaseTransfer {
     QueryExecutor executor,
     String table,
     List<ColumnInfo> columns,
-    List<ColumnInfo> from,
+    Map<String, _LastGiven> counters,
   ) async {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
@@ -1058,12 +1061,8 @@ final class DatabaseTransfer {
         [descending ? own['seqmax'] : own['seqmin']],
       )).single['last_id'];
       var last = copied == null ? null : _bigint(copied);
-      final given = await _lastGiven(
-        table,
-        column.name,
-        from,
-        down: descending,
-      );
+      final counter = counters[column.name];
+      final given = counter?.down == descending ? counter?.id : null;
       if (given != null &&
           given >= min &&
           given <= max &&
@@ -1260,6 +1259,9 @@ final class DatabaseTransfer {
     }
   }
 }
+
+/// The last id that a counter gave, and whether it counts downwards.
+typedef _LastGiven = ({BigInt id, bool down});
 
 /// [value] read from another database, as [dialect] stores a column of
 /// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
