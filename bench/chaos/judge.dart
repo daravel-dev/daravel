@@ -212,12 +212,16 @@ Map<String, List<Attempt>> _byKey(List<Attempt> history, String op) {
   return keys;
 }
 
+/// Server processes without their supervisor take requests until they have
+/// noticed, and are ended with them: an act reaches this far past its end.
+const int _dying = 1000;
+
 /// Why one key may have run twice: a process that ended with a request of it,
 /// or a store that forgot or was away.
 String? _twice(List<Attempt> tries, List<Act> acts, Terms terms) {
   final act = _during(
     acts,
-    tries.first.begin,
+    tries.first.begin - _dying,
     tries.last.end,
     (act) =>
         serverEnds.contains(act.kind) ||
@@ -342,12 +346,16 @@ Iterable<Finding> _orders(
     }
     final ran = runs[row.id];
     if (ran != null && ran.length > 1) {
-      // A job that a dead worker had waits for the end of its reservation.
+      // A job that a dead worker had waits for the end of its reservation. One
+      // that is asked to stop ends its job first: that is no reason.
       final act = _during(
         acts,
         min(tries.first.begin, ran[0]) - terms.reservedFor,
         ran[1],
-        (_) => true,
+        (act) =>
+            act.kind == 'queue-kill' ||
+            act.kind.startsWith('redis') ||
+            act.kind.startsWith('pg'),
       );
       yield Finding(
         'a unique job runs once',
@@ -367,7 +375,12 @@ Iterable<Finding> _orders(
           : null;
       final cut = told.contains(row.id) && !tries.any((a) => a.bad)
           ? null
-          : _during(acts, tries.first.begin, tries.last.end, (_) => true);
+          : _during(
+              acts,
+              tries.first.begin - _dying,
+              tries.last.end,
+              (_) => true,
+            );
       yield Finding(
         'a mail for an order',
         'order ${row.id} (${row.key}) has none, '
@@ -542,7 +555,8 @@ List<Finding> judgeLog(
 
 final RegExp _away = RegExp(
   'Unreachable|Cannot connect to|Connection (failed|lost|refused|was lost)|'
-  'connection was lost|Service Unavailable|No space left',
+  'connection was lost|RedisConnectionException|Service Unavailable|'
+  'No space left',
 );
 
 /// [text] without what differs from one line to the next.

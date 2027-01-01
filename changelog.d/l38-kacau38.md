@@ -5,6 +5,7 @@
 ### Fixed
 
 - A queue worker that is told to end while it waits, by `queue:restart` or because its `--max-time` is over, ends after that wait, as Laravel's does. It took one job more first: after a deploy that may be one which only the next release knows, and it was put into `failed_jobs`.
+- Logs: a program that writes its log to stdout or stderr goes on when whoever read them is gone: the supervisor of `APP_PROCESSES` that was killed, or a log shipper behind a pipe. The second line after that ended the isolate with `FileSystemException: File closed`, so server processes whose supervisor died cut the requests they were to finish, and had their database sessions ended. The lines are lost, and counted in `log_lines_dropped_total`. The supervisor, which hands on what its processes write, goes on as well.
 
 ### Upgrade notes
 

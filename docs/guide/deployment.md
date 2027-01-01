@@ -486,6 +486,45 @@ process are cut. On both engines, a proxy that tries a `GET` again on the other 
 most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
 for that.
 
+### What an outage costs
+
+An isolate is not all that can end. This is how long clients noticed it when
+one part of a whole system was killed, stopped or frozen: two processes of two
+isolates, a queue worker, two schedulers, PostgreSQL and a Redis that keeps its
+data, on one laptop under about 180 requests a second, each part several times.
+For a part of the application the time runs from the act to the last request
+that failed:
+
+| | Median | Worst | What clients saw |
+|---|---|---|---|
+| one server process killed | 0.1 s | 0.1 s | its requests are cut, about 6; the other process serves on |
+| a swap to a new release | 0 | 0 | nothing |
+| the server restarted with `SIGTERM` | 3.5 s | 4.0 s | new connections are refused until it listens again |
+| all of the server killed | 2.3 s | 2.3 s | the same, and its requests are cut, about 10 |
+| the supervisor of `APP_PROCESSES` killed | 2.7 s | 6.6 s | the same as a restart: its processes finish what they have and end |
+| the queue worker or a scheduler killed or restarted | 0 | 0 | nothing; the next job runs after about 2.5 s, the job in hand after [`retry_after`](background.md#attempts-timeouts-and-retry_after) |
+| the disk of the log full | 0 | 0 | nothing; the lines are lost, and the log says so once |
+
+Most of these seconds are `RestartSec=2` of the
+[units](#vps-with-systemd-and-caddy). The laptop itself stood still for a
+moment now and then, which is in the worst times. For a store the time runs
+from the moment it was back:
+
+| | Median | Worst | What clients saw while it was away |
+|---|---|---|---|
+| PostgreSQL killed or restarted | 0.3 s | 1.6 s | `503` with `Retry-After` |
+| PostgreSQL's connections ended | 0 | 0.5 s | at most 2 requests with `503`; the pool opens new ones |
+| PostgreSQL frozen for 1 to 8 s | 0 | 3.2 s | requests wait, and are answered |
+| Redis killed | 0 | 0.7 s | `503` for writes with a key and for what pushes a job; reads go on |
+| Redis frozen for 1 to 8 s | 0 | 0.9 s | the same, after the timeout of the command |
+
+No write that was answered with a success was lost in these runs, and no job.
+A write with a key ran twice where
+[`.idempotent()`](routing.md#safe-retries) says that it can, when its process
+was killed between the commit and the stored answer; where the table had a unique
+index on the key, that turned the second one down. A Redis that keeps no file
+forgets jobs and keys ([Configuration](redis.md#configuration)).
+
 ### Swapping to a new release
 
 With `APP_PROCESSES` above 1, or with

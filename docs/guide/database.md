@@ -3064,7 +3064,8 @@ takes its name with it.
   `DB.afterCommit`, a job that is queued then, or saving the database session of a
   request other than a `GET`.
 - **A job** that meets it fails its attempt like with any other error. A worker
-  that cannot fetch a job waits and counts nothing.
+  that cannot fetch a job waits and counts nothing. It waits after such a job
+  as well ([Background](background.md#attempts-timeouts-and-retry_after)).
 
 `on QueryException` catches it too. Name it first to do something else, such as
 show what a cache still holds. A driver of your own implements

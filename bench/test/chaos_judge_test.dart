@@ -125,6 +125,10 @@ void main() {
     expect(on(answered, [kill]), ['no: one transfer for a key']);
     expect(on(cut, []), ['no: one transfer for a key']);
     expect(on(cut, [kill]), ['may: one transfer for a key']);
+    const gone = Act('supervisor-kill', 991, 991);
+    expect(on(cut, [gone]), ['may: one transfer for a key']);
+    const past = Act('supervisor-kill', -50, -50);
+    expect(on(cut, [past]), ['no: one transfer for a key']);
     expect(
       on(
         cut,
@@ -170,6 +174,9 @@ void main() {
     expect(judged(runs: runs), ['no: a unique job runs once']);
     expect(judged(runs: runs, acts: const [Act('queue-kill', 1040, 1040)]), [
       'may: a unique job runs once',
+    ]);
+    expect(judged(runs: runs, acts: const [Act('queue-term', 1040, 1040)]), [
+      'no: a unique job runs once',
     ]);
   });
 
@@ -264,6 +271,12 @@ void main() {
           (level: 'info', text: 'GET /up $i', trace: false),
         (level: 'error', text: 'boom', trace: true),
         (level: 'error', text: 'Cannot connect to redis', trace: true),
+        for (var i = 0; i < 60; i++)
+          (
+            level: 'error',
+            text: 'refused RedisConnectionException: Connection closed.',
+            trace: true,
+          ),
       ]);
       expect(
         [
@@ -274,6 +287,7 @@ void main() {
           'no: no line a hundred times',
           'no: no stack trace',
           'may: no stack trace',
+          'no: no stack trace',
         ],
       );
     },

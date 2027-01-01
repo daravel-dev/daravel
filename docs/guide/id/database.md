@@ -3296,6 +3296,7 @@ dihentikan ikut membawa namanya.
   saat menyimpan session database dari request selain `GET`.
 - **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
   Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
+  Setelah job seperti itu ia juga menunggu ([Background](background.md#percobaan-timeout-dan-retry_after)).
 
 `on QueryException` juga menangkapnya. Sebutkan lebih dulu bila perlu
 penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
