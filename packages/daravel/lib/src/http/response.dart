@@ -624,6 +624,13 @@ final class Response {
     if (value is PhpObject) {
       return value.properties;
     }
+    if (value is Map) {
+      // Of another key than text, as `pluck('name', 'id')` gives.
+      return {
+        for (final MapEntry(:key, :value) in value.entries)
+          key == null ? '' : '$key': value,
+      };
+    }
     if (pgValueText(value) case final text?) {
       return text;
     }

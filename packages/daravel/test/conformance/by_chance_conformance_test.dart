@@ -51,5 +51,14 @@ void main() {
     test('value() reads what select() names', () async {
       expect(await counted().value<int>('n'), 2);
     });
+
+    test('pluck() by an id is an answer', () async {
+      final names = await db.table('users').pluck('name', 'id');
+      expect(await Response.json(names).bodyText(), '{"1":"Ana","2":"Budi"}');
+      expect(
+        await Response.json({'names': names}).bodyText(),
+        '{"names":{"1":"Ana","2":"Budi"}}',
+      );
+    });
   });
 }
