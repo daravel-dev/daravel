@@ -104,6 +104,8 @@ pun.
 - **Tulis timeout database dalam detik bulat** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
   `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, bukan `30s` atau `1.5`. Nilai lain menghentikan start di PostgreSQL, MySQL,
   dan MariaDB. Dulu nilai itu dilewati: yang berlaku nilai bawaannya, dan untuk transaksi yang diam tidak ada batas.
+- **Tulis `JWT_DENYLIST_MAX_ENTRIES` sebagai 1 atau lebih, serta `CACHE_MAX_ENTRIES` dan `CACHE_PROCESS_MAX_ENTRIES`
+  sebagai 0 atau lebih.** Angka lain menghentikan start. Dengan denylist 0 entri, token tetap berlaku sesudah logout.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.

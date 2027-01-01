@@ -459,6 +459,14 @@ final class CacheConfig implements ConfigSection {
   /// The settings in `CACHE_*`.
   factory CacheConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
+    int entries(String name, int fallback, {int least = 0}) {
+      final value = env.integer(name, fallback);
+      if (value < least) {
+        throw ConfigException('$name must be $least or more, got $value.');
+      }
+      return value;
+    }
+
     return CacheConfig(
       // `array` as it is: [CacheManager.store] knows whether a store of that
       // name is registered.
@@ -470,9 +478,14 @@ final class CacheConfig implements ConfigSection {
       path: env.string('CACHE_PATH', 'storage/framework/cache'),
       table: env.string('CACHE_TABLE', 'cache'),
       lockTable: env.string('CACHE_LOCK_TABLE', 'cache_locks'),
-      maxEntries: env.integer('CACHE_MAX_ENTRIES', 10000),
-      processMaxEntries: env.integer('CACHE_PROCESS_MAX_ENTRIES', 10000),
-      jwtDenylistMaxEntries: env.integer('JWT_DENYLIST_MAX_ENTRIES', 100000),
+      maxEntries: entries('CACHE_MAX_ENTRIES', 10000),
+      processMaxEntries: entries('CACHE_PROCESS_MAX_ENTRIES', 10000),
+      // With 0 a revoked token would be good again at once.
+      jwtDenylistMaxEntries: entries(
+        'JWT_DENYLIST_MAX_ENTRIES',
+        100000,
+        least: 1,
+      ),
       processL1Ttl: env.duration('CACHE_PROCESS_L1_TTL', Duration.zero),
       limiter: switch (env.string('CACHE_LIMITER', '')) {
         '' => null,
