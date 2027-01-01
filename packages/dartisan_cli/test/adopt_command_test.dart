@@ -7,6 +7,18 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+final class _Said implements Stdout {
+  _Said(this.text);
+
+  final StringBuffer text;
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
 void main() {
   late Directory laravel;
   late Directory daravel;
@@ -49,7 +61,16 @@ void main() {
     expect(env.readAsStringSync(), isNot(own), reason: 'it was written');
     expect(before(), {'.env.before-adopt': own});
     // Nothing new to write, nothing to keep.
-    await runner.run(['adopt', laravel.path]);
+    final past = DateTime(2026);
+    env.setLastModifiedSync(past);
+    final said = StringBuffer();
+    await IOOverrides.runZoned(
+      () => runner.run(['adopt', laravel.path]),
+      stdout: () => _Said(said),
+    );
+    expect(env.lastModifiedSync(), past, reason: 'it was not written');
+    expect('$said', contains('.env not changed'));
+    expect('$said', isNot(contains('Wrote')));
     expect(before(), {'.env.before-adopt': own});
     env.writeAsStringSync('APP_KEY=base64:by-hand\n');
     await runner.run(['adopt', laravel.path]);

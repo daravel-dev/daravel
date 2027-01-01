@@ -13,3 +13,4 @@
 - An `update()` or a `delete()` of a query whose only condition is an empty `whereRaw` (`whereRaw(conditions.join(' AND '))` without one of them) is an `UnsupportedError`, and nothing is written. It wrote or deleted every row; with Laravel it is an error of the database.
 - A second `dartisan adopt` keeps the `.env.before-adopt` of the first, and writes the file it replaces to `.env.before-adopt-2`. It wrote over it, and with it over the `APP_KEY` that the application had before.
 - The sweep of the `file` sessions deletes sessions only: the files named as one is, 40 letters and digits. It deleted every file in `SESSION_FILES` that was older than the session lifetime, so the files of others in that directory went too, and with `SESSION_FILES=` left empty in `.env` those at the top of the application's directory.
+- `dartisan adopt` leaves an `.env` alone that has the settings already, and says so. It wrote the same text again.
