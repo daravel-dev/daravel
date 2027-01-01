@@ -102,6 +102,10 @@ pun.
   dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
   melempar `ArgumentError`, yaitu `500` di sebuah request. Dulu teks itu disimpan, lalu dibaca sebagai
   `null`. Baris yang sudah berisi teks seperti itu tetap terbaca, sebagai `null`.
+- **Tulis angka untuk `db:backup --keep` dengan digit saja** (`git grep -n "db:backup"`, dan crontab):
+  `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
+  dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
+  terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form

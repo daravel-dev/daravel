@@ -89,6 +89,10 @@ Look at these first. No compiler and no start reports them:
   `Rules.enumValues(Status.values)`. A text that is no name of the enum, an empty one too, throws an
   `ArgumentError`, a `500` in a request. It was saved, and read as `null` from then on. Rows that hold
   such a text are still read, as `null`.
+- **Write the number of `db:backup --keep` as digits alone** (`git grep -n "db:backup"`, and the
+  crontab): `--keep=14`. With `--keep=14d` the backup is made as before and no old one is deleted, but
+  the command says so now and ends with exit code 64, so a scheduled one counts as failed. It ended
+  with 0, and the backups piled up.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
