@@ -76,6 +76,38 @@ void main() {
     expect(compare(38, paged: true), greaterThan(100));
   });
 
+  test('the links as Laravel 12 has them', () {
+    final page = LengthAwarePaginator<int>(
+      items: [1],
+      total: 20,
+      perPage: 1,
+      currentPage: 8,
+      path: '/i',
+      onEachSide: 1,
+    );
+    Map<String, Object?> link(int? to, {String? label, bool active = false}) =>
+        {
+          'url': to == null ? null : '/i?page=$to',
+          'label': label ?? '$to',
+          'page': to,
+          'active': active,
+        };
+    // No `page` at all.
+    const gap = {'url': null, 'label': '...', 'active': false};
+    final expected = [
+      link(7, label: '&laquo; Previous'),
+      for (final n in [1, 2]) link(n),
+      gap,
+      for (final n in [7, 8, 9]) link(n, active: n == 8),
+      gap,
+      for (final n in [19, 20]) link(n),
+      link(9, label: 'Next &raquo;'),
+    ];
+    final body = jsonDecode(text(page.toResponse(request))) as Map;
+    expect(jsonEncode(body['links']), jsonEncode(expected));
+    expect(jsonEncode(page.toJson()['links']), jsonEncode(expected));
+  });
+
   test('labels of the application', () async {
     final container = Container()..instance<TranslationLines>(Labels());
     await container.runScoped<void>('test', (_) {
