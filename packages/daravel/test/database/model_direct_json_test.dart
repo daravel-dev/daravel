@@ -358,5 +358,39 @@ void main() {
       expect(written, containsPair('parent', {'id': 8}));
       expect(written, containsPair('next', null));
     });
+
+    test('whose accessor changes relations that somebody else holds, or '
+        'gives it the first one, has what it has then', () {
+      for (final hasOne in [true, false]) {
+        final held = <Map<String, Object?>>[];
+        Model model() {
+          final model = notes(
+            accessors: {
+              'body': (model) {
+                model
+                  ..setRelation('parent', null)
+                  ..setRelation('next', notes().hydrate({'id': 8}));
+                return 'x';
+              },
+            },
+          ).hydrate({...row});
+          if (hasOne) {
+            model.setRelation('parent', notes().hydrate({'id': 7}));
+            held.add(model.relations);
+          }
+          return model;
+        }
+
+        final reason = hasOne ? 'relations was read' : 'it had none';
+        final written = jsonDecode(utf8.decode(itself(model())!));
+        expect(
+          written,
+          jsonDecode(Response.encodeJson(model().toJson())),
+          reason: reason,
+        );
+        expect(written, containsPair('parent', null), reason: reason);
+        expect(written, containsPair('next', {'id': 8}), reason: reason);
+      }
+    });
   });
 }

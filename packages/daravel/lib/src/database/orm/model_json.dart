@@ -478,7 +478,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   }
   final attributes = model._attributes;
   var appends = model._appendedNames;
-  final relations = model._relations;
+  var relations = model._relations;
   // The one relation most models with any have, taken out of the map once.
   final only = appends == null && model.pivot == null ? relations.only : null;
   if (only != null
@@ -550,9 +550,13 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     live = true;
     plan = plans.plan(definition);
   }
-  if (live && _namesMeet(model, plan, attributes, appends)) {
-    // Set by an accessor. The whole model starts again, through `toJson`.
-    throw StateError('Two members of one name');
+  if (live) {
+    if (_namesMeet(model, plan, attributes, appends)) {
+      // Set by an accessor. The whole model starts again, through `toJson`.
+      throw StateError('Two members of one name');
+    }
+    // It may have changed them, in a map of the model's own from then on.
+    relations = model._relations;
   }
   if (only != null && !live) {
     final relation = plan.relation(only);
