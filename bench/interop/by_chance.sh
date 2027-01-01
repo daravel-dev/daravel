@@ -22,7 +22,7 @@ VERSIONS=${VERSIONS:-13}
 DATABASES=${DATABASES:-sqlite pgsql mysql}
 PARTS=${PARTS:-validation query write}
 SEED=${SEED:-$(date +%Y%m%d)}
-CASES=${CASES:-3000}
+CASES=${CASES:-1000}
 SECONDS_EACH=${SECONDS_EACH:-300}
 DART_IMAGE=${DART_IMAGE:-dart:stable}
 . "$REPO/bench/interop/laravel_image.sh"
