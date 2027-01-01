@@ -297,6 +297,42 @@ void main() {
       expect(removed([other, made], database: '20260101.sqlite'), isEmpty);
     });
 
+    test('20 hours and 30 minutes are no year', () {
+      // As `date +%F-%H%M` names them: `02-01-2030` is in the last one.
+      final names = [
+        'db-2027-01-02-2030',
+        'db-2027-01-03-2030',
+        'db-2027-02-01-2030',
+      ];
+      expect(removed(names), [names[1], names[0]]);
+    });
+
+    test('takes no file for one of them that holds no date itself', () {
+      expect(removed(['app-1234-56-78', 'app-2027-01-02']), isEmpty);
+      // Nor another database's, whose number comes after the time.
+      expect(
+        removed([
+          '2027-01-01-020000-1002',
+          '2027-01-02-020000-1001',
+        ], database: '1001.sqlite'),
+        isEmpty,
+      );
+    });
+
+    test('the live database stays when its path is a link to it', () {
+      final data = Directory(p.join(root.path, 'dated'))..createSync();
+      final live = File(p.join(data.path, 'app-2026-01-01.sqlite'))
+        ..writeAsStringSync('live');
+      final link = Link(p.join(root.path, 'live.sqlite'))
+        ..createSync(live.path);
+      final made = File(p.join(data.path, 'app-2026-01-02.sqlite'))
+        ..writeAsStringSync('x');
+      expect(
+        pruneBackups(data.path, 1, made: made.path, database: link.path),
+        isEmpty,
+      );
+    }, testOn: '!windows');
+
     test('the live database stays when a link leads to its directory', () {
       final data = Directory(p.join(root.path, 'data'))..createSync();
       final live = File(p.join(data.path, 'app-2026-01-01.sqlite'))

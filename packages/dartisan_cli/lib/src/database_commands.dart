@@ -439,10 +439,10 @@ List<String> pruneBackups(
   if (!dir.existsSync()) {
     return const [];
   }
-  final like = made == null ? null : _namedLike(made, database);
+  final like = made == null ? null : _shape(made, database);
   bool isBackup(File file) =>
       file.path.endsWith('.sqlite') &&
-      (like == null || like.hasMatch(p.basename(file.path))) &&
+      (like == null || _shape(file.path, database) == like) &&
       (database == null || !_isSameFile(file.path, database));
   String time(File file) => p
       .basename(file.path)
@@ -467,10 +467,13 @@ List<String> pruneBackups(
   return removed;
 }
 
-/// Whether both paths are of one file, through whatever links.
+/// Whether both paths lead to one file, through whatever links.
 bool _isSameFile(String a, String b) {
   try {
-    return FileSystemEntity.identicalSync(a, b);
+    return FileSystemEntity.identicalSync(
+      File(a).resolveSymbolicLinksSync(),
+      File(b).resolveSymbolicLinksSync(),
+    );
   } on FileSystemException {
     return p.equals(a, b); // One of them is gone.
   }
@@ -479,9 +482,10 @@ bool _isSameFile(String a, String b) {
 const String _month = r'(0[1-9]|1[0-2])';
 const String _day = r'(0[1-9]|[12]\d|3[01])';
 
-/// A date that begins with the day, `02-01-2027`, in the name of a backup.
+/// A date that begins with the day, `02-01-2027`, in the name of a backup. Not
+/// the end of another one: `2027-01-02-2030` is half past eight in the evening.
 final RegExp _dayFirst = RegExp(
-  '(?<![A-Za-z0-9])$_day[-_.]$_month[-_.](20\\d\\d)(?!\\d)',
+  '(?<![A-Za-z0-9]|\\d[-_.])$_day[-_.]$_month[-_.](20\\d\\d)(?!\\d)',
 );
 
 /// The dates in the name of a backup, and the time joined to one:
@@ -496,26 +500,27 @@ final RegExp _times = RegExp(
   r'(?:[-_.T]\d{2,})*',
 );
 
-/// The names of the backups made as [made] was, at other times: the digits of
-/// its [_times] stand for any, but for those in the name of the [database].
-RegExp _namedLike(String made, String? database) {
-  final name = p.basename(made);
+/// The name of the backup at [path] with a `#` for each digit of its [_times]:
+/// backups made in one way at different times have one shape. The name of the
+/// [database] stays as it is, also where it reads like a date or a time.
+String _shape(String path, String? database) {
+  final name = p.basename(path);
   final own = database == null ? '' : p.basenameWithoutExtension(database);
-  String anyTime(String text) => text.splitMapJoin(
+  String anyTime(String text) => text.replaceAllMapped(
     _times,
-    onMatch: (time) => RegExp.escape(time[0]!).replaceAll(RegExp(r'\d'), r'\d'),
-    onNonMatch: RegExp.escape,
+    (time) => time[0]!.replaceAll(RegExp(r'\d'), '#'),
   );
   final at = own.isNotEmpty && name.startsWith('$own-')
       ? 0
+      : own.isNotEmpty && name.endsWith('-$own.sqlite')
+      ? name.length - '$own.sqlite'.length
       : _times.hasMatch(own)
       ? name.indexOf(own)
       : -1;
-  final pattern = at < 0
+  return at < 0
       ? anyTime(name)
-      : '${anyTime(name.substring(0, at))}${RegExp.escape(own)}'
+      : '${anyTime(name.substring(0, at))}$own'
             '${anyTime(name.substring(at + own.length))}';
-  return RegExp('^$pattern\$');
 }
 
 /// `db:backup [--output] [--keep=N]`: a hot backup of the SQLite database
