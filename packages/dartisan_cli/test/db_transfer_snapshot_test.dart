@@ -302,6 +302,37 @@ void main() {
     await copiesOneMoment('sqlite:${p.join(dir.path, 'source.sqlite')}');
   });
 
+  test('a dry run beside it reads for itself', () async {
+    final (source, target) = await databases(
+      'sqlite:${p.join(dir.path, 'source.sqlite')}',
+    );
+    await source.table('snap_orders').insert([
+      for (var id = 2; id <= 100; id++) {'id': id, 'customer_id': 1},
+    ]);
+    final customers = Completer<void>();
+    final transfer = DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: _migrations,
+      chunk: 1, // It still reads when the other one has ended.
+      log: (line) {
+        if (line.startsWith('snap_customers')) {
+          customers.complete();
+        }
+      },
+    );
+    final late = customers.future.then((_) async {
+      await source.table('snap_customers').insert({'id': 2, 'name': 'Late'});
+      await source.table('snap_orders').insert({'id': 101, 'customer_id': 2});
+      return transfer.run(dryRun: true);
+    });
+    expect((await transfer.run()).rows, {
+      'snap_customers': 1,
+      'snap_orders': 100,
+    });
+    expect((await late).rows, containsPair('snap_orders', 101));
+  });
+
   // A program hands over the manager that all of it uses.
   for (final (name, settings) in [
     ('a file', const <String>[]),

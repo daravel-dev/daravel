@@ -262,14 +262,65 @@ void main() {
         ]) {
           await source.statement('SET LOCAL $setting');
         }
-        await copy(source, target);
         // An amount of `money` has the signs of a country.
-        expect(await source.select('SHOW lc_monetary'), [
+        Future<Object?>? signs;
+        await DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          tables: const {'xfer_values'},
+          log: (_) => signs = source.select('SHOW lc_monetary'),
+        ).run();
+        expect(await signs, [
           {'lc_monetary': 'C'},
         ]);
       });
       expect(await shown(target), held);
     });
+
+    test(
+      'a transaction of the caller has its settings again, also after a copy '
+      'that failed',
+      () async {
+        final source = open(postgres);
+        final target = await beside(source);
+        const made =
+            'xfer_values (id INT PRIMARY KEY, days daterange, parent INT '
+            'REFERENCES xfer_values DEFERRABLE INITIALLY DEFERRED)';
+        await make(source, [
+          'CREATE TABLE $made',
+          "INSERT INTO xfer_values VALUES (1, '[2024-02-01,2024-03-05)', 1)",
+        ]);
+        await target.statement('CREATE TABLE xfer_target.$made');
+        Future<Object?> settings(DatabaseManager db) => db.select(
+          'SELECT name, setting FROM pg_settings WHERE name IN '
+          "('DateStyle', 'IntervalStyle', 'extra_float_digits', 'lc_monetary') "
+          'ORDER BY name',
+        );
+        await source.transaction(
+          () => target.transaction(() async {
+            for (final db in [source, target]) {
+              await db.statement("SET LOCAL DateStyle = 'SQL, DMY'");
+              await db.statement("SET LOCAL IntervalStyle = 'sql_standard'");
+              await db.statement('SET LOCAL extra_float_digits = 0');
+            }
+            final before = [await settings(source), await settings(target)];
+            await copy(source, target);
+            expect([await settings(source), await settings(target)], before);
+            // Its parent comes after it, as the key allows.
+            await target.statement(
+              'INSERT INTO xfer_values (id, parent) VALUES (2, 3)',
+            );
+            await target.statement('INSERT INTO xfer_values (id) VALUES (3)');
+            // The target has rows now.
+            await expectLater(copy(source, target), throwsStateError);
+            expect([await settings(source), await settings(target)], before);
+          }),
+        );
+        expect(await target.table('xfer_values').count(), 3);
+      },
+    );
 
     test('to MySQL: a second keeps the digits that the column has, and none '
         'is rounded up', () async {
