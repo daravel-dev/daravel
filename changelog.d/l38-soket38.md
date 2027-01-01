@@ -5,7 +5,7 @@
 ### Upgrade notes
 
 - In a test, `terminate()` of a middleware and the callbacks of `request.defer` run before a call of `TestClient` returns, as on a server. A test that called `request.takeDeferred()` after such a call finds nothing left, and one whose deferred work needs a service it did not fake sees that work run.
-- A test that runs over a socket (`DARAVEL_TEST_TRANSPORT=socket`) and whose handler leaves an unawaited future that fails is red now, as it is in process: await that future, or handle its error.
+- A test that runs over a socket (`DARAVEL_TEST_TRANSPORT=socket`) and whose handler leaves an unawaited future that fails before the call returns is red now, as it is in process: await that future, or handle its error.
 
 ### Fixed
 
