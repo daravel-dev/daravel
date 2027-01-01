@@ -223,6 +223,7 @@ void limits(Cases cases) {
         timers.clear();
         gone = true;
         await listener.close();
+        await untilNobodyListens(free);
         children.single.exit(1);
         await until(() => told() > 0);
         expect(delays(), [1]);
@@ -246,6 +247,7 @@ void limits(Cases cases) {
         timers.clear();
         gone = true;
         await listener.close();
+        await untilNobodyListens(free);
         children.single.exit(1);
         await until(() => told() > 0);
         for (var i = 0; i < 4; i++) {
@@ -681,7 +683,9 @@ final class _Processes implements _Crashing {
 
   @override
   Future<void> crash() async {
+    final at = _listener.port;
     await _listener.close();
+    await untilNobodyListens(at);
     children.last.exit(1);
   }
 

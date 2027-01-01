@@ -90,7 +90,12 @@ Future<void> untilNobodyListens(int port) async {
   final watch = Stopwatch()..start();
   while (watch.elapsed < const Duration(seconds: 5)) {
     try {
-      (await Socket.connect(InternetAddress.loopbackIPv4, port)).destroy();
+      // Not Socket.connect, which a test may have replaced.
+      final socket = await RawSocket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+      );
+      await socket.close();
     } on SocketException catch (error) {
       // ECONNREFUSED of Linux and of macOS.
       if (const [111, 61].contains(error.osError?.errorCode)) {
