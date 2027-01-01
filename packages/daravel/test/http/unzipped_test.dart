@@ -64,6 +64,13 @@ void main() {
       [...zipped, ...header(4), 10, 0],
       null,
     ),
+    // Ten bytes are missing here too, and the last four are the length of the
+    // first part.
+    (
+      'a cut in the extra field of a second part that holds a number',
+      [...zipped, ...header(4), 14, 0, 8, 0, 0, 0],
+      null,
+    ),
   ]) {
     test('$what is told in whatever pieces it comes', () async {
       for (final (how, chunks) in pieces(body)) {

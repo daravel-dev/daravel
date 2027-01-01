@@ -17,9 +17,11 @@ final class Unzipped implements EventSink<List<int>> {
   int _given = 0;
 
   /// The flags of its first header, and its last four bytes as a number: at
-  /// the end of a part, the length of what that part became.
+  /// the end of a part, the length of what that part became. Whether another
+  /// part may have begun.
   int _flags = 0;
   int _last = 0;
+  bool _hasMore = false;
 
   /// One byte, compressed. zlib does not say whether it is at an end; behind a
   /// whole body it reads this as one more part, and only then gives that byte.
@@ -44,20 +46,32 @@ final class Unzipped implements EventSink<List<int>> {
     if (_length <= 3 && _length + event.length > 3) {
       _flags = event[3 - _length];
     }
-    _length += event.length;
     for (final byte in event.skip(max(0, event.length - 4))) {
       _last = _last >> 8 | byte << 24;
     }
     final piece = event is Uint8List ? event : Uint8List.fromList(event);
-    for (var at = 0; at < piece.length;) {
-      final next = _nextPart(piece, at + 1);
-      _filter.process(piece, at, next);
-      List<int>? bytes;
-      while ((bytes = _filter.processed()) != null) {
-        _given += bytes!.length;
-        _out.add(bytes);
+    // The first part begins with the body, another may with any other piece.
+    if (_nextPart(piece, _length == 0 ? 1 : 0) case final more
+        when more < piece.length) {
+      _hasMore = true;
+      if (more > 0) _unzip(piece, 0, more);
+      for (var at = more; at < piece.length;) {
+        final next = _nextPart(piece, at + 1);
+        _unzip(piece, at, next);
+        at = next;
       }
-      at = next;
+    } else {
+      _unzip(piece, 0, piece.length);
+    }
+    _length += piece.length;
+  }
+
+  void _unzip(Uint8List piece, int from, int to) {
+    _filter.process(piece, from, to);
+    List<int>? bytes;
+    while ((bytes = _filter.processed()) != null) {
+      _given += bytes!.length;
+      _out.add(bytes);
     }
   }
 
@@ -106,7 +120,7 @@ final class Unzipped implements EventSink<List<int>> {
   bool _isWhole() {
     var isMarked = false;
     // One part that is whole, as nearly every body: no header but the first.
-    final isOne = _flags & 4 == 0 && _last == _given & 0xffffffff;
+    final isOne = !_hasMore && _flags & 4 == 0 && _last == _given & 0xffffffff;
     final mark = isOne ? _mark : _longMark;
     try {
       _filter.process(mark, 0, mark.length);
