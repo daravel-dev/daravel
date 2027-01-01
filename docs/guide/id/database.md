@@ -1026,8 +1026,9 @@ database.
   start-nya. Sequence dipindahkan dengan `ALTER SEQUENCE ... RESTART`,
   yang ikut di-rollback bersama baris-barisnya bila transfer gagal; role di
   `--to` harus memilikinya ([di bawah](#sequence-postgresql-saat-cutover)). Id
-  yang disalin sampai ke ujung sebuah sequence (`MAXVALUE`-nya) tidak
-  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun. Satu
+  yang sampai ke ujung sebuah sequence (`MAXVALUE`-nya), juga bila barisnya sudah
+  tidak ada, tidak menyisakan id berikutnya: transfer berhenti dan tidak mengubah
+  apa pun. Satu
   hal tidak dikembalikan oleh transfer yang gagal: nomor yang diambil kolom
   `serial` atau identity untuk baris salinan karena source tidak punya kolom
   itu. PostgreSQL tidak pernah menarik kembali sebuah nomor, jadi baris

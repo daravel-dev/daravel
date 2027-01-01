@@ -1238,7 +1238,7 @@ final class DatabaseTransfer {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
         'SELECT seqrelid::regclass::text AS seq, seqstart, seqincrement, '
-        'seqmin, seqmax FROM pg_sequence '
+        'seqmin, seqmax, seqcycle FROM pg_sequence '
         'WHERE seqrelid = pg_get_serial_sequence(\$1, \$2)::regclass',
         [_pgQuote(table), column.name],
       );
@@ -1266,15 +1266,16 @@ final class DatabaseTransfer {
       if (given != null &&
           given >= min &&
           given <= max &&
-          given + step >= min &&
-          given + step <= max &&
+          // At its end it stays used up, unless it begins again there.
+          (own['seqcycle'] != true ||
+              (given + step >= min && given + step <= max)) &&
           (last == null || (descending ? given < last : given > last))) {
         last = given;
       }
       final next = last == null ? _bigint(own['seqstart']) : last + step;
       if (next < min || next > max) {
         throw StateError(
-          'The ids copied into $table reach the end of its sequence '
+          'The ids given in $table reach the end of its sequence '
           '$sequence (${descending ? 'MINVALUE $min' : 'MAXVALUE $max'}): '
           'no next id is left. Nothing was changed.',
         );

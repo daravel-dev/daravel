@@ -957,9 +957,9 @@ databases.
   `MINVALUE`) leave it at its start too. The sequences move with
   `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
   the rows; the role of `--to` must own them
-  ([below](#postgresql-sequences-at-a-cutover)). Copied ids that reach the end
-  of a sequence (its `MAXVALUE`) leave it no next id: the transfer stops and
-  changes nothing. One thing a failed transfer does not give back: the numbers
+  ([below](#postgresql-sequences-at-a-cutover)). Ids that reach the end of a
+  sequence (its `MAXVALUE`), also one whose row is gone, leave it no next id: the
+  transfer stops and changes nothing. One thing a failed transfer does not give back: the numbers
   that a `serial` or identity column took for the copied rows because the
   source has no such column. PostgreSQL never takes a number back, so the next
   row gets a higher one.
