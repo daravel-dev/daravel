@@ -605,12 +605,15 @@ final class DatabaseTransfer {
         );
         id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
       case SqlDialect.postgres:
-        // NULL for a role that may not read the sequence.
+        // NULL for a role that may not read the sequence. The names of others
+        // are only compared: one in a schema that is closed to the role is an
+        // error as a `regclass`.
         final rows = await _reader.select(
           'SELECT s.last_value::text AS seq, s.increment_by < 0 AS down '
-          'FROM pg_sequences s '
-          "WHERE format('%I.%I', s.schemaname, s.sequencename)::regclass = "
-          'pg_get_serial_sequence(?, ?)::regclass',
+          'FROM pg_sequences s WHERE (s.schemaname, s.sequencename) = '
+          '(SELECT n.nspname, c.relname FROM pg_class c '
+          'JOIN pg_namespace n ON n.oid = c.relnamespace '
+          'WHERE c.oid = pg_get_serial_sequence(?, ?)::regclass)',
           [_pgQuote(table), column],
         );
         id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');

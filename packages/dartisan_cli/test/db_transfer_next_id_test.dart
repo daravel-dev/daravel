@@ -37,6 +37,7 @@ void main() {
 
   final postgres = Platform.environment['DARAVEL_TEST_PG'] ?? '';
   final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
+  const memory = 'sqlite::memory:';
   const some = 'xfer_ids_some', none = 'xfer_ids_none', fresh = 'xfer_ids_new';
 
   Future<void> make(DatabaseManager db) async {
@@ -81,7 +82,6 @@ void main() {
 
   final noPostgres = postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null;
   final noMysql = mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null;
-  const memory = 'sqlite::memory:';
   for (final (name, from, to, skip) in [
     ('SQLite to SQLite', memory, memory, null),
     ('SQLite to PostgreSQL', memory, postgres, noPostgres),
@@ -121,6 +121,32 @@ void main() {
     await source.table(fresh).where('id', -3).delete();
     await copy(source, target);
     expect(await next(target), [6, 6, -4]);
+  }, skip: noPostgres);
+
+  test('a sequence in a schema that the role may not use is no obstacle', () async {
+    final owner = await used(open(postgres));
+    const role = 'xfer_ids_role';
+    Future<void> clean() async {
+      await owner.statement('DROP SCHEMA IF EXISTS xfer_ids_private CASCADE');
+      await owner.statement(
+        'DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '
+        "'$role') THEN DROP OWNED BY $role; DROP ROLE $role; END IF; END \$\$",
+      );
+    }
+
+    addTearDown(clean);
+    await clean();
+    await owner.statement('CREATE SCHEMA xfer_ids_private');
+    await owner.statement('CREATE SEQUENCE xfer_ids_private.hidden');
+    await owner.statement("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+    for (final table in const [some, none, fresh]) {
+      await owner.statement('GRANT SELECT ON $table, ${table}_id_seq TO $role');
+    }
+    final url = Uri.parse(postgres).replace(userInfo: '$role:secret');
+    final target = open(memory);
+    await make(target);
+    expect((await copy(open('$url'), target)).notes, isEmpty);
+    expect(await next(target), [6, 6, 1]);
   }, skip: noPostgres);
 
   test('inside a transaction of the caller MySQL would end it: a note says '
