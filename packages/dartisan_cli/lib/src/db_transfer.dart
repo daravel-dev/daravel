@@ -395,7 +395,7 @@ final class DatabaseTransfer {
     final ofCaller = target.inTransaction;
     if (dialect.isMySqlFamily && !ofCaller) {
       await _refuseUnlessFree(order);
-      await _countBefore(order, counters, columns);
+      await _countBefore(order, counters, columns, report.notes);
     }
     await _keepingSettings(
       target,
@@ -586,12 +586,15 @@ final class DatabaseTransfer {
   }
 
   /// Has MySQL go on after the last ids of the source ([counters]) before a row
-  /// is copied. It takes the id of an insert before that waits for the copy: a
-  /// row that comes as it ends had the id of a deleted one otherwise.
+  /// is copied, where the last row is gone there. It takes the id of an insert
+  /// before that waits for the copy: a row that comes as it ends had the id of a
+  /// deleted one otherwise. Everywhere else the rows do it, and nobody waits for
+  /// the lock of an `ALTER TABLE`, as long as somebody reads the table.
   Future<void> _countBefore(
     List<String> tables,
     Map<String, Map<String, _LastGiven>> counters,
     Map<String, List<ColumnInfo>> columns,
+    List<String> notes,
   ) async {
     for (final table in tables) {
       for (final column in columns[table]!.where((c) => c.autoIncrement)) {
@@ -601,10 +604,21 @@ final class DatabaseTransfer {
             last.id < await _nextOfMySql(target, table)) {
           continue;
         }
+        final rows = await _rowsOf(table, tables.toSet());
+        final highest = await rows().max(column.name);
+        if (highest != null && last.id <= _bigint(highest)) {
+          continue;
+        }
         try {
           await target.statement(_countFrom(table, last.id + BigInt.one));
-        } on QueryException {
-          // It is tried once more after the copy, and is a note then.
+        } on QueryException catch (refused) {
+          // It is tried once more after the copy: too late for such a row.
+          notes.add(
+            '$table: the next id could not be set to ${last.id + BigInt.one} '
+            'before the copy (${refused.previous}); a row that somebody else '
+            'wrote meanwhile may have the id of one that is deleted in the '
+            'source',
+          );
         }
       }
     }
@@ -1767,7 +1781,8 @@ bool _exists(String value) {
   final [year, month, day, hour, minute, second] = [
     for (var i = 1; i <= 6; i++) int.parse(parts[i] ?? '0'),
   ];
-  final date = DateTime.utc(year, month, day);
+  // The same days as in that year, which `DateTime` may not reach.
+  final date = DateTime.utc(2000 + year % 400, month, day);
   return date.month == month &&
       date.day == day &&
       (hour < 24 || (hour == 24 && minute == 0 && second == 0)) &&

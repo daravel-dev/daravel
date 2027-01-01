@@ -1017,10 +1017,12 @@ database.
   mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
   untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
   `ALTER TABLE ... AUTO_INCREMENT`, yang tidak dikembalikan oleh transaksi mana
-  pun: ia dijalankan sebelum baris pertama, jadi penyalinan yang gagal setelahnya
-  meninggalkan tabel kosong dengan angka yang lebih tinggi, dan setelah
-  penyalinan bila angkanya harus turun. Sebuah catatan menampilkan pernyataannya
-  bila tidak dapat dijalankan. Sequence PostgreSQL (dari
+  pun: bila baris-baris terakhir di source sudah dihapus, ia dijalankan sebelum
+  baris pertama, jadi penyalinan yang gagal setelahnya meninggalkan tabel kosong
+  dengan angka yang lebih tinggi; bila angkanya harus turun, ia dijalankan setelah
+  penyalinan. Ia menunggu sampai tidak ada yang membaca tabel itu dalam sebuah
+  transaksi. Sebuah catatan memberi tahu bila ia tidak dapat dijalankan.
+  Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
