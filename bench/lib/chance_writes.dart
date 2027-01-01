@@ -323,9 +323,10 @@ final class WritesByChance implements Chance {
       for (final step in one['steps']! as List)
         if ((step as Map)['values'] case final Map<Object?, Object?> values)
           for (final key in const ['day', 'born'])
-            if ('${values[key]}'.contains(' ')) key,
+            if ('${values[key]}'.contains(' '))
+              '${step['on']} ${step['id']} $key ${values[key]}',
     ];
-    if (withHour.length > 1) {
+    if (withHour.toSet().length < withHour.length) {
       return false;
     }
     for (final step in one['steps']! as List) {

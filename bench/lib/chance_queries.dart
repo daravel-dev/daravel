@@ -722,7 +722,9 @@ final class QueriesByChance implements Chance {
     }
     // Laravel counts a union without the order of its first query, whose limit
     // then takes other rows than the ones of `get()`.
-    if (const {'count', 'sum', 'avg', 'min', 'max'}.contains(end.first) &&
+    if (const {
+          'count', 'sum', 'avg', 'min', 'max', 'paginate', //
+        }.contains(end.first) &&
         !names.contains('groupBy') &&
         has(const {'union', 'unionAll'}) &&
         has(const {'limit', 'offset'})) {
