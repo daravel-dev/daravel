@@ -2778,8 +2778,9 @@ dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
 
-`--keep` menghitung file yang bernama seperti backup baru itu, apa pun angka waktu di
-namanya; backup database lain di direktori yang sama tetap ada.
+`--keep` menghitung file yang bernama seperti backup baru itu, apa pun tanggal dan waktu di
+namanya (`2027-01-02-020000`, `20270102T0200`, `02-01-2027`); angka lain adalah bagian dari
+nama. Jadi backup database lain di direktori yang sama tetap ada.
 
 Jadwalkan di `routes/console.dart`, lalu salin `storage/backups` keluar dari
 server (object storage, mesin lain):

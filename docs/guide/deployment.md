@@ -2606,8 +2606,9 @@ dart run bin/dartisan.dart db:backup --keep=14        # and delete all but the n
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
 
-`--keep` counts the files named as the new backup is, whatever the digits of the time in
-the name; the backups of other databases in that directory stay.
+`--keep` counts the files named as the new backup is, whatever the date and the time in
+the name (`2027-01-02-020000`, `20270102T0200`, `02-01-2027`); any other number is a part
+of the name. So the backups of other databases in that directory stay.
 
 Schedule it in `routes/console.dart`, and copy `storage/backups` off the
 server (object storage, another machine):

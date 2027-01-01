@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+int _prune(String path, DateTime start) {
+  sleep(start.difference(DateTime.now()));
+  return pruneBackups(path, 1, database: '$path/../database.sqlite').length;
+}
 
 void main() {
   late Directory root;
@@ -201,6 +207,110 @@ void main() {
       ]);
     });
 
+    /// What a prune with `--keep=1` removes of [names], the last just made.
+    List<String> removed(List<String> names, {String database = 'db.sqlite'}) {
+      final dir = Directory.systemTemp.createTempSync('daravel_prune_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final files = [
+        for (final name in names)
+          (File(p.join(dir.path, '$name.sqlite'))..writeAsStringSync('x')).path,
+      ];
+      return [
+        for (final path in pruneBackups(
+          dir.path,
+          1,
+          made: files.last,
+          database: database,
+        ))
+          p.basenameWithoutExtension(path),
+      ];
+    }
+
+    test('of two at once the newer backup is left', () {
+      final [first, second] = ['db-2027-01-02-020000', 'db-2027-01-02-020001'];
+      // Both are made, and then each deletes.
+      expect(removed([second, first]), isEmpty, reason: 'one more for once');
+      expect(removed([first, second]), [first]);
+    });
+
+    test(
+      'of two at once, neither stumbles over what the other deleted',
+      () async {
+        final dir = Directory(p.join(root.path, 'race'))..createSync();
+        final path = dir.path;
+        for (var i = 0; i < 600; i++) {
+          final day = '$i'.padLeft(6, '0');
+          File(p.join(path, 'db-2026-01-01-$day.sqlite'))
+              .writeAsStringSync('x');
+        }
+        final start = DateTime.now().add(const Duration(milliseconds: 500));
+        final counts = await Future.wait([
+          for (var i = 0; i < 3; i++) Isolate.run(() => _prune(path, start)),
+        ]);
+        expect(counts.reduce((a, b) => a + b), 599);
+        expect(dir.listSync(), hasLength(1));
+      },
+    );
+
+    test('takes the digits of a date and of a time for others', () {
+      for (final (old, made) in [
+        ('app1-2027-01-01', 'app1-2027-01-02'),
+        ('app1-2027-01-01-020000', 'app1-2027-01-02-020000'),
+        ('20270101T0200', '20270102T0200'),
+        ('app_20270101020000', 'app_20270102020000'),
+        ('app.2027.01.01_02.00.00', 'app.2027.01.02_02.00.00'),
+        ('app-31-01-2027', 'app-01-02-2027'),
+        ('app-2026-12', 'app-2027-01'),
+        ('app-1798761600', 'app-1798848000'),
+        ('2-2026-11-30-010000', '2-2026-12-22-020000'),
+      ]) {
+        expect(removed([old, made]), [old], reason: made);
+      }
+    });
+
+    test('sorts days written first by their date', () {
+      final dir = Directory(p.join(root.path, 'days'))..createSync();
+      final [old, _, made] = [
+        for (final day in ['31-01-2027', '01-02-2027', '02-02-2027'])
+          (File(p.join(dir.path, '$day.sqlite'))..writeAsStringSync('x')).path,
+      ];
+      expect(pruneBackups(dir.path, 2, made: made, database: 'a.sqlite'), [
+        old,
+      ]);
+    });
+
+    test('takes no other digit for a part of them', () {
+      for (final (other, made) in [
+        ('app2-2027-01-01', 'app1-2027-01-02'),
+        ('app-02-2027-01-01', 'app-01-2027-01-02'),
+        ('app-1002-2027-01-01', 'app-1001-2027-01-02'),
+        ('2027-01-01-2', '2027-01-02-1'),
+        ('app02-01-2027', 'app01-02-2027'),
+        ('app-1002', 'app-1001'),
+        ('app-v2', 'app-v1'),
+        ('shop-201202-2027-01-01', 'shop-201201-2027-01-02'),
+      ]) {
+        expect(removed([other, made]), isEmpty, reason: made);
+      }
+      // Nor the name of the database itself, where it is a date.
+      final [other, made] = ['x-20260102-2027-01-01', 'x-20260101-2027-01-02'];
+      expect(removed([other, made], database: '20260101.sqlite'), isEmpty);
+    });
+
+    test('the live database stays when a link leads to its directory', () {
+      final data = Directory(p.join(root.path, 'data'))..createSync();
+      final live = File(p.join(data.path, 'app-2026-01-01.sqlite'))
+        ..writeAsStringSync('live');
+      final link = Link(p.join(root.path, 'link'))..createSync(data.path);
+      final made = File(p.join(link.path, 'app-2026-01-02.sqlite'))
+        ..writeAsStringSync('x');
+      expect(
+        pruneBackups(link.path, 1, made: made.path, database: live.path),
+        isEmpty,
+      );
+      expect(live.existsSync(), isTrue);
+    });
+
     test('with --output beside the database deletes neither', () async {
       final target = p.join(root.path, 'a.sqlite');
       expect(await backup(['--output=$target', '--keep=1']), 0);
@@ -227,12 +337,12 @@ void main() {
       ];
       expect(names().single, matches(RegExp(r'^database-[\d-]{17}\.sqlite$')));
       // A later name sorts after it; --keep=1 leaves only that one.
-      final later = p.join(dir, 'database-9999-12-31-235959.sqlite');
+      final later = p.join(dir, 'database-2099-12-31-235959.sqlite');
       expect(
         await runner.execute(['db:backup', '--output=$later', '--keep=1']),
         0,
       );
-      expect(names(), ['database-9999-12-31-235959.sqlite']);
+      expect(names(), ['database-2099-12-31-235959.sqlite']);
       // The same name again is refused, not overwritten.
       expect(await runner.execute(['db:backup', '--output=$later']), 1);
       expect(
