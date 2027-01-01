@@ -811,6 +811,34 @@ void main() {
         expect(manager.report, isNull);
       });
 
+      test('nor when it is stopped while it takes it at its start', () async {
+        final taking = Completer<void>();
+        final isStopped = Completer<void>();
+        manager.takeReport = () async {
+          await before.close();
+          final taken = await open();
+          taking.complete();
+          await isStopped.future;
+          return taken;
+        };
+        final started = manager.start();
+        await taking.future;
+        final stopped = manager.stop();
+        isStopped.complete();
+        await expectLater(started, throwsStateError);
+        await stopped;
+        expect(manager.report, isNull);
+        final next = await SwapReport.open(
+          base.path,
+          port: port,
+          limit: Duration.zero,
+          logger: Logger(minimumLevel: .critical),
+          wait: const Duration(seconds: 5),
+        );
+        addTearDown(() => next?.close());
+        expect(next, isNotNull);
+      });
+
       test('no more when it is stopped while it takes it: the next server has '
           'it', () async {
         final taking = Completer<void>();

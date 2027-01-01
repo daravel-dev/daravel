@@ -512,8 +512,12 @@ final class ProcessSupervisor {
       ];
       if (taken.isEmpty) {
         if (takeReport case final take? when report == null) {
-          report = await take();
-          if (report == null) {
+          final opened = await take();
+          if (_stopping) {
+            return await opened?.close();
+          }
+          report = opened;
+          if (opened == null) {
             _refuseBeside(await _holder());
             _takeLater(take);
           }
