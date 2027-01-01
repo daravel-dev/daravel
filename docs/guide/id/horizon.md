@@ -92,7 +92,7 @@ setiap aplikasi; perintahnya berada di library tersendiri
 `default`.
 
 ## Supervisor
-<!-- sha256:d8b47bc216f1 -->
+<!-- sha256:aadb58db66d3 -->
 
 Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 

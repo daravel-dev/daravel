@@ -616,6 +616,30 @@ void limitedWriteTests(DatabaseOpener open) {
     expect(await viewed(), [1, 3]);
   });
 
+  test('an empty whereRaw() alone is no condition to write by', () async {
+    // As `whereRaw(conditions.join(' AND '))` is without one of them.
+    final posts = db.table('lw_posts').whereRaw('');
+    final count = await db.table('lw_posts').count();
+    expect(await posts.count(), count, reason: 'a read has all rows, as ever');
+    await expectLater(
+      posts.delete(),
+      throwsA(
+        isA<UnsupportedError>().having(
+          (error) => error.message,
+          'message',
+          // Not "read the keys first": those are the keys of every row.
+          allOf(contains('every row'), isNot(contains('pluck'))),
+        ),
+      ),
+    );
+    await expectLater(posts.limit(1).delete(), throwsUnsupportedError);
+    await expectLater(
+      db.table('lw_posts').whereRaw('').update({'user_id': 1}),
+      throwsUnsupportedError,
+    );
+    expect(await db.table('lw_posts').count(), count);
+  });
+
   test('what the statement cannot honour is refused', () async {
     for (final (what, QueryBuilder Function() query) in [
       ('groupBy()', () => posts().groupBy(['user_id'])),
