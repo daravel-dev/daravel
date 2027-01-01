@@ -314,8 +314,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   }
 
   /// Each object once, as `uniqueStrict('_uniqueKey')`: by its id and type,
-  /// and one of a `BelongsToMany` by its content too, which is written out
-  /// only when there is another to compare it with.
+  /// and one of a `BelongsToMany` by its content too, also beside one that
+  /// another relation names. It is written out only when there is another to
+  /// compare it with.
   static List<Map<String, Object?>> _unique(
     Iterable<(_Include, Map<String, Object?>)> included,
   ) {
@@ -324,8 +325,8 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     final contents = <(String, String), Set<String>>{};
     bool isNew(_Include include, Map<String, Object?> object) {
       final key = (include.id, include.type);
-      if (include.unique) {
-        return seen.add(key);
+      if (include.unique && !seen.add(key)) {
+        return false;
       }
       final other = first[key];
       if (other == null) {

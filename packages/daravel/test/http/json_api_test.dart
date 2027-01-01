@@ -244,6 +244,41 @@ final class MadeNoteResource extends JsonApiResource<Note> {
   };
 }
 
+/// The same label by a resolver and by the many-to-many relation, each with
+/// what [metaOf] says of it there.
+final class LabelledResource extends JsonApiResource<Article> {
+  LabelledResource(super.resource, this.names, this.metaOf);
+
+  final List<String> names;
+  final Map<String, Object?> Function(String name) metaOf;
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    for (final name in names)
+      name: JsonApiRelationship<Label>(
+        (label) => NotedLabelResource(label, metaOf(name)),
+        resolver: (_) {
+          Label label() => Label()
+            ..setAttr('id', 1)
+            ..setAttr('name', 'dart');
+          return name == 'labels' ? [label()] : label();
+        },
+      ),
+  };
+}
+
+final class NotedLabelResource extends LabelResource {
+  NotedLabelResource(super.resource, this.meta);
+
+  final Map<String, Object?> meta;
+
+  @override
+  Map<String, Object?> toMeta(Request? request) => meta;
+}
+
 /// Every author has a next one, which the resolver makes, and with an article
 /// between the two when [viaArticle].
 final class ChainedResource extends JsonApiResource<Author> {
@@ -565,6 +600,31 @@ void main() {
       },
     ]);
   });
+
+  for (final names in [
+    ['labels', 'first', 'second'],
+    ['first', 'labels', 'second'],
+    ['first', 'second', 'labels'],
+  ]) {
+    group('one that ${names.join(', ')} name is included', () {
+      List<Object?> included(Map<String, Object?> Function(String name) meta) =>
+          LabelledResource(Article()..setAttr('id', 1), names, meta).toPayload(
+                Request.fake(query: {'include': names.join(',')}),
+              )['included']!
+              as List<Object?>;
+
+      test('once where all say the same', () {
+        expect(included((_) => const {}), hasLength(1));
+      });
+
+      test('twice where the BelongsToMany says something else', () {
+        expect(
+          included((name) => {if (name == 'labels') 'rank': 1}),
+          hasLength(2),
+        );
+      });
+    });
+  }
 
   test('BelongsToMany rows stay when their pivot data differs', () async {
     final body = await get('/ranked?include=labels');
