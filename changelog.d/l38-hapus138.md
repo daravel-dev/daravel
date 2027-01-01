@@ -1,6 +1,7 @@
 ### Upgrade notes
 
 - Breaking: on PostgreSQL `Schema.drop` and `Schema.dropIfExists` no longer add `CASCADE`. A table that a view or a foreign key of another table needs is refused with a `QueryException`, as in Laravel, and a rollback that meets one changes nothing. Drop what needs the table first, or run `DROP TABLE ... CASCADE` as a statement of your own.
+- Breaking: `update()` and `delete()` of a query with `whereRaw('')` as its only condition are refused (`UnsupportedError`). Leave the `whereRaw` out where every row is meant.
 
 ### Fixed
 
@@ -9,3 +10,4 @@
 - `cache:clear` and `Cache.flush()` of the `file` store delete the entries of the store only. They deleted everything in `CACHE_PATH` but the locks, so the files of others in that directory went too, and with `CACHE_PATH=` left empty in `.env` all of the application's directory.
 - `db:backup --keep=N` counts and deletes the backups of its own database only: the files named as the new one is but for the digits of the time. It counted every `*.sqlite` in the directory by name, so where several databases are backed up into one directory it deleted the backups of the others, or the one it had just made, and with `--output` beside the database it could delete the database itself. Files of an earlier name of the database stay now: delete them by hand.
 - `migrate:fresh` on PostgreSQL drops all tables or none. It dropped one after the other, so a table that cannot be dropped ended it with those before it gone. The table `spatial_ref_sys` of PostGIS, which was always such a one, stays, as in Laravel.
+- An `update()` or a `delete()` of a query whose only condition is an empty `whereRaw` (`whereRaw(conditions.join(' AND '))` without one of them) is an `UnsupportedError`, and nothing is written. It wrote or deleted every row; with Laravel it is an error of the database.

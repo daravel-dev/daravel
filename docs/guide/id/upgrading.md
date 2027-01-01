@@ -114,6 +114,10 @@ pun.
   membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun. Dulu view dan
   foreign key itu ikut terhapus tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama.
   Periksa urutan di `down()` migration Anda.
+- **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau
+  `delete()`. Dengan `whereRaw('')` sebagai satu-satunya kondisi, keduanya kini melempar
+  `UnsupportedError`; dulu semua baris ikut ditulis. Bila memang semua baris yang dimaksud, hilangkan
+  `whereRaw` itu.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form

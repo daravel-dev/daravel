@@ -99,6 +99,9 @@ Look at these first. No compiler and no start reports them:
   changes nothing. They dropped the views and the foreign keys too, those of a Laravel application
   on the same database as well, and did not say so. Look at the order of the `down()` of your
   migrations.
+- **Look at a `whereRaw` whose text is put together** (`git grep -n "whereRaw("`), before an
+  `update()` or a `delete()`. With `whereRaw('')` as the only condition they are an
+  `UnsupportedError`; they wrote every row. Leave it out where every row is meant.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
