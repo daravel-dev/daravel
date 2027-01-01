@@ -613,7 +613,13 @@ final class Response {
       return jsonDate(value);
     }
     if (value is JsonSerializable) {
-      return value.toJson();
+      final json = value.toJson();
+      // An object is asked for once, so nobody sees to the keys of this one.
+      return json is Map &&
+              json is! Map<String, Object?> &&
+              json.keys.any((key) => key is! String)
+          ? _jsonMap(json)
+          : json;
     }
     if (value is Enum) {
       return value.name;
@@ -625,17 +631,18 @@ final class Response {
       return value.properties;
     }
     if (value is Map) {
-      // Of another key than text, as `pluck('name', 'id')` gives.
-      return {
-        for (final MapEntry(:key, :value) in value.entries)
-          _jsonKey(key): value,
-      };
+      return _jsonMap(value);
     }
     if (pgValueText(value) case final text?) {
       return text;
     }
     throw JsonUnsupportedObjectError(value);
   }
+
+  /// [map] of another key than text, as `pluck('name', 'id')` gives.
+  static Map<String, Object?> _jsonMap(Map<Object?, Object?> map) => {
+    for (final MapEntry(:key, :value) in map.entries) _jsonKey(key): value,
+  };
 
   /// [key] of a map as PHP has it in an array, where that can hold it. An
   /// object that is no value of a column is an error, as it is for a value.
