@@ -3,9 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -13,9 +14,6 @@ import 'support/free_port.dart';
 /// SHUTDOWN_TIMEOUT (#846): 13 with SHUTDOWN_REPORT_FORCED=true, 0 without, as
 /// ever (fixtures/forced_stop_server.dart).
 void main() {
-  late Directory directory;
-  late String program;
-
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('daravel_forced_');
     program = await compileProgram(
@@ -24,6 +22,16 @@ void main() {
     );
   });
   tearDownAll(() => deleteTempDirectory(directory));
+
+  sideBySide('a server that is stopped', atOnce: 4, stops);
+}
+
+/// The server's program, compiled once for all the cases, and where.
+late final String program;
+late final Directory directory;
+
+void stops(Cases cases) {
+  final Cases(:test, :group) = cases;
 
   /// Runs the server with [settings], asks for [requests] and stops it: with
   /// so many SIGTERM, or by itself when there are none, and [alsoChild] of a
@@ -135,7 +143,8 @@ void main() {
     expect(await stopped(report), 0);
   });
 
-  group('SIGTERM', testOn: '!windows', () {
+  // Windows has no SIGTERM.
+  group('SIGTERM', skip: Platform.isWindows ? 'no SIGTERM' : null, () {
     for (final (what, settings, ready) in [
       ('one isolate', const {'APP_ISOLATES': '1'}, 'listening on'),
       ('two isolates', const {'APP_ISOLATES': '2'}, 'workers listening'),

@@ -4,9 +4,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -15,27 +16,34 @@ import 'support/free_port.dart';
 /// SIGHUP, so on Windows only what comes before the signal is seen here;
 /// swap_report_test.dart has the rest without one.
 void main() {
+  final built = Directory.systemTemp.createTempSync('daravel_swap_built_');
+  setUpAll(() async {
+    program = await compileProgram(
+      p.join('test', 'server', 'fixtures', 'swap_command_server.dart'),
+      built,
+    );
+  });
+  tearDownAll(() => deleteTempDirectory(built));
+
+  sideBySide('a server and serve:swap', atOnce: 4, commands);
+}
+
+/// The server's program, compiled once for all the cases.
+late final String program;
+
+void commands(Cases cases) {
+  final Cases(:test, :long, :group, :setUp) = cases;
   late Directory directory;
-  late String program;
   late int port;
   late Map<String, String> environment;
   final output = StringBuffer();
-
-  setUpAll(() async {
-    directory = await Directory.systemTemp.createTemp('daravel_swap_command_');
-    program = await compileProgram(
-      p.join('test', 'server', 'fixtures', 'swap_command_server.dart'),
-      directory,
-    );
-  });
-
-  tearDownAll(() => deleteTempDirectory(directory));
 
   void release(String version) =>
       File(p.join(directory.path, 'version')).writeAsStringSync(version);
 
   setUp(() async {
-    output.clear();
+    directory = await Directory.systemTemp.createTemp('daravel_swap_command_');
+    addTearDown(() => deleteTempDirectory(directory));
     release('1');
     Directory(p.join(directory.path, 'storage')).createSync();
     port = await freePort(4);
@@ -303,7 +311,7 @@ void main() {
     // Its schedule goes over to the next release.
     {'SERVER_SWAP': 'true', 'SERVER_EMBED_SCHEDULER': 'true'},
   ]) {
-    test(
+    long(
       'with $settings it waits for the outcome',
       timeout: const Timeout(Duration(minutes: 5)),
       () async {

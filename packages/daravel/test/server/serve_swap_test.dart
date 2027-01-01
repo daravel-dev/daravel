@@ -1,4 +1,6 @@
 @TestOn('!windows')
+// The program is compiled once, half a minute on a busy machine.
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
@@ -27,15 +29,23 @@ void main() =>
 
 /// The tests, of the server [script] runs with [environment] added;
 /// [banner] is a line it logs when it listens, for the engine
-/// `package:daravel_native` runs this on (#762). [compiled] is false for a
-/// script whose packages have a build hook: a kernel file has no native
-/// library.
+/// `package:daravel_native` runs this on (#762), which [build]s the program
+/// with its library.
 void swapUnderLoad(
   String script, {
   Map<String, String> environment = const {},
   String? banner,
-  bool compiled = true,
+  BuildProgram build = kernelProgram,
 }) {
+  late Directory programs;
+  late List<String> program;
+
+  setUpAll(() async {
+    programs = await Directory.systemTemp.createTemp('daravel_swap_');
+    program = await build(script, programs);
+  });
+  tearDownAll(() => deleteTempDirectory(programs));
+
   test(
     'a swap under load fails no request, and a swap to code that is not '
     'ready rolls back',
@@ -45,12 +55,9 @@ void swapUnderLoad(
       final version = File(p.join(directory.path, 'version'))
         ..writeAsStringSync('1');
       final port = await freePort(4);
-      final program = compiled
-          ? await compileProgram(script, directory)
-          : script;
       final server = await Process.start(
-        Platform.resolvedExecutable,
-        [program, '$port'],
+        program.first,
+        [...program.skip(1), '$port'],
         environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = <String>[];
@@ -188,19 +195,10 @@ void swapUnderLoad(
       final directory = await Directory.systemTemp.createTemp('daravel_swap_');
       File(p.join(directory.path, 'version')).writeAsStringSync('1');
       final port = await freePort(4);
-      final program = compiled
-          ? await compileProgram(script, directory)
-          : script;
       // Process.start gives a pipe, which nobody takes for a terminal.
       final server = await Process.start(
         '/bin/sh',
-        [
-          '-c',
-          r'exec "$0" "$@" </dev/null',
-          Platform.resolvedExecutable,
-          program,
-          '$port',
-        ],
+        ['-c', r'exec "$0" "$@" </dev/null', ...program, '$port'],
         environment: {'SERVED_DIRECTORY': directory.path, ...environment},
       );
       final output = StringBuffer();

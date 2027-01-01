@@ -4,8 +4,9 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/file_response.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/raw_exchange.dart';
 
@@ -14,6 +15,29 @@ import 'support/raw_exchange.dart';
 /// slowly is not, nor a stream that has nothing to send. Only Linux tells how
 /// many bytes a client took: elsewhere nobody is disconnected.
 void main() {
+  sideBySide('a client that takes its answer slowly, or not', sending);
+
+  test('the setting is read from the environment', () {
+    Duration read(Map<String, String> env) =>
+        ServeOptions.fromEnv(Env.fromMap(env)).sendTimeout;
+    // More than the 2 MiB take that a Windows client confirms at once, at
+    // 8 KiB/s: 256 s.
+    expect(read(const {}), const Duration(seconds: 300));
+    expect(const ServeOptions().sendTimeout, const Duration(seconds: 300));
+    expect(
+      read(const {'HTTP_SEND_TIMEOUT': '90'}),
+      const Duration(seconds: 90),
+    );
+    expect(read(const {'HTTP_SEND_TIMEOUT': '0'}), Duration.zero);
+    expect(
+      () => read(const {'HTTP_SEND_TIMEOUT': '-1'}),
+      throwsA(isA<EnvException>()),
+    );
+  });
+}
+
+void sending(Cases cases) {
+  final Cases(:test, :alone, :group, :setUp, :tearDown) = cases;
   final onlyLinux = Platform.isLinux
       ? null
       : 'the system does not tell how many bytes a client took';
@@ -217,6 +241,7 @@ void main() {
         expect(watch.elapsed, greaterThan(limit), reason: 'not at once');
         expect(await until(() => engine.openConnections == 0, soon), isTrue);
         if (kind == 'stream' || kind == 'rows') {
+          expect(await until(() => cancelled > 0, soon), isTrue);
           expect(cancelled, 1, reason: 'the source is let go, once');
           expect(given, lessThan(size));
         }
@@ -391,7 +416,8 @@ void main() {
   });
 
   group('a client is not cut that', () {
-    test('reads a little every half limit', () async {
+    // Alone: it has half the limit to read in time.
+    alone('reads a little every half limit', () async {
       const patient = Duration(seconds: 2);
       await serve(sendTimeout: patient);
       // The system of a client confirms in steps, on Linux of 3 to 4 KiB with
@@ -505,23 +531,5 @@ void main() {
     await engine.stop();
     expect(await until(() => engine.inFlight == 0, soon), isTrue);
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
-  });
-
-  test('the setting is read from the environment', () {
-    Duration read(Map<String, String> env) =>
-        ServeOptions.fromEnv(Env.fromMap(env)).sendTimeout;
-    // More than the 2 MiB take that a Windows client confirms at once, at
-    // 8 KiB/s: 256 s.
-    expect(read(const {}), const Duration(seconds: 300));
-    expect(const ServeOptions().sendTimeout, const Duration(seconds: 300));
-    expect(
-      read(const {'HTTP_SEND_TIMEOUT': '90'}),
-      const Duration(seconds: 90),
-    );
-    expect(read(const {'HTTP_SEND_TIMEOUT': '0'}), Duration.zero);
-    expect(
-      () => read(const {'HTTP_SEND_TIMEOUT': '-1'}),
-      throwsA(isA<EnvException>()),
-    );
   });
 }

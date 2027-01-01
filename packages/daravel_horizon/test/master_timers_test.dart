@@ -5,7 +5,9 @@ import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_horizon/daravel_horizon.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
+
+import '../../daravel/test/support/side_by_side.dart';
 
 /// The workers' application: top-level, as the master's factory must be.
 Application timersApp() =>
@@ -312,7 +314,10 @@ Future<void> until(bool Function() done, String what) async {
 
 /// What happens when the work of a periodic timer takes longer than its
 /// period: a second run must not start beside the first (Review #148, #153).
-void main() {
+void main() => sideBySide('the timers of a master', timers);
+
+void timers(Cases cases) {
+  final Cases(:test) = cases;
   test('a worker whose spawn throws leaves the pool: it would count as '
       'running for ever, and no resize would replace it', () async {
     final port = ReceivePort();

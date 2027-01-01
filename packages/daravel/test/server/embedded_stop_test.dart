@@ -7,20 +7,121 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 
 /// The embedded workers are asked to stop when the server starts draining,
 /// while its requests finish, so both share one SHUTDOWN_TIMEOUT; serveWith
 /// returns once they have stopped (fixtures/embedded_stop_server.dart).
 void main() {
-  final script = p.join(
-    'test',
-    'server',
-    'fixtures',
-    'embedded_stop_server.dart',
-  );
+  final built = Directory.systemTemp.createTempSync('daravel_stop_built_');
+  setUpAll(() async {
+    program = await compileProgram(
+      p.join('test', 'server', 'fixtures', 'embedded_stop_server.dart'),
+      built,
+    );
+  });
+  tearDownAll(() => deleteTempDirectory(built));
+
+  sideBySide('a server and its embedded worker', atOnce: 4, stops);
+
+  test('serve() whose onStarted throws stops the listener it bound, and '
+      'shuts the application down once', () async {
+    final probe = await ServerSocket.bind('127.0.0.1', 0);
+    final port = probe.port;
+    await probe.close();
+    final directory = await Directory.systemTemp.createTemp('daravel_started_');
+    addTearDown(() => deleteTempDirectory(directory));
+    var closed = 0;
+    final app = Application.configure(basePath: directory.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withShutdown((_) async => closed++)
+        .create();
+    await expectLater(
+      app.serve(
+        options: ServeOptions(
+          host: '127.0.0.1',
+          port: port,
+          handleSignals: false,
+        ),
+        onStarted: (_) => throw StateError('readiness not reported'),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(closed, 1);
+    final again = await ServerSocket.bind('127.0.0.1', port);
+    await again.close();
+  });
+
+  Future<(Application, int Function(), int)> served() async {
+    final probe = await ServerSocket.bind('127.0.0.1', 0);
+    final port = probe.port;
+    await probe.close();
+    final directory = await Directory.systemTemp.createTemp('daravel_serve_');
+    addTearDown(() => deleteTempDirectory(directory));
+    var closed = 0;
+    final app = Application.configure(basePath: directory.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withShutdown((_) async => closed++)
+        .create();
+    return (app, () => closed, port);
+  }
+
+  test('onStarted is not called for a server stopped before it '
+      'listened', () async {
+    final (app, closed, port) = await served();
+    await app.boot();
+    var started = false;
+    final serving = app.serve(
+      options: ServeOptions(
+        host: '127.0.0.1',
+        port: port,
+        handleSignals: false,
+      ),
+      onStarted: (_) => started = true,
+    );
+    for (var i = 0; i < 1000 && app.engine == null; i++) {
+      await Future<void>.value();
+    }
+    expect(app.engine, isNotNull);
+    await app.shutdown();
+    await serving.timeout(const Duration(seconds: 10));
+    expect(started, isFalse);
+    expect(closed(), 1);
+  });
+
+  test('serve() that cannot bind its port shuts the application down once, '
+      'and says why', () async {
+    final taken = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(taken.close);
+    final directory = await Directory.systemTemp.createTemp('daravel_bind_');
+    addTearDown(() => deleteTempDirectory(directory));
+    var closed = 0;
+    final app = Application.configure(basePath: directory.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withShutdown((_) async => closed++)
+        .create();
+    await expectLater(
+      app.serve(
+        options: ServeOptions(host: '127.0.0.1', port: taken.port),
+      ),
+      throwsA(isA<SocketException>()),
+    );
+    expect(closed, 1);
+  });
+}
+
+/// The server's program, compiled once for all the cases.
+late final String program;
+
+void stops(Cases cases) {
+  final Cases(:test) = cases;
 
   /// Starts the fixture with [isolates], sends `GET /slow`, calls [stop]
   /// once the request runs, and checks how the process ended; [returns]
@@ -36,7 +137,7 @@ void main() {
     addTearDown(() => deleteTempDirectory(directory));
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [script, '$isolates'],
+      [program, '$isolates'],
       environment: {
         'SERVED_DIRECTORY': directory.path,
         'SERVED_ISOLATES': '$isolates',
@@ -172,92 +273,4 @@ void main() {
       returns: false,
     ),
   );
-
-  test('serve() whose onStarted throws stops the listener it bound, and '
-      'shuts the application down once', () async {
-    final probe = await ServerSocket.bind('127.0.0.1', 0);
-    final port = probe.port;
-    await probe.close();
-    final directory = await Directory.systemTemp.createTemp('daravel_started_');
-    addTearDown(() => deleteTempDirectory(directory));
-    var closed = 0;
-    final app = Application.configure(basePath: directory.path)
-        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withLogLevel(LogLevel.critical)
-        .withShutdown((_) async => closed++)
-        .create();
-    await expectLater(
-      app.serve(
-        options: ServeOptions(
-          host: '127.0.0.1',
-          port: port,
-          handleSignals: false,
-        ),
-        onStarted: (_) => throw StateError('readiness not reported'),
-      ),
-      throwsA(isA<StateError>()),
-    );
-    expect(closed, 1);
-    final again = await ServerSocket.bind('127.0.0.1', port);
-    await again.close();
-  });
-
-  Future<(Application, int Function(), int)> served() async {
-    final probe = await ServerSocket.bind('127.0.0.1', 0);
-    final port = probe.port;
-    await probe.close();
-    final directory = await Directory.systemTemp.createTemp('daravel_serve_');
-    addTearDown(() => deleteTempDirectory(directory));
-    var closed = 0;
-    final app = Application.configure(basePath: directory.path)
-        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withLogLevel(LogLevel.critical)
-        .withShutdown((_) async => closed++)
-        .create();
-    return (app, () => closed, port);
-  }
-
-  test('onStarted is not called for a server stopped before it '
-      'listened', () async {
-    final (app, closed, port) = await served();
-    await app.boot();
-    var started = false;
-    final serving = app.serve(
-      options: ServeOptions(
-        host: '127.0.0.1',
-        port: port,
-        handleSignals: false,
-      ),
-      onStarted: (_) => started = true,
-    );
-    for (var i = 0; i < 1000 && app.engine == null; i++) {
-      await Future<void>.value();
-    }
-    expect(app.engine, isNotNull);
-    await app.shutdown();
-    await serving.timeout(const Duration(seconds: 10));
-    expect(started, isFalse);
-    expect(closed(), 1);
-  });
-
-  test('serve() that cannot bind its port shuts the application down once, '
-      'and says why', () async {
-    final taken = await ServerSocket.bind('127.0.0.1', 0);
-    addTearDown(taken.close);
-    final directory = await Directory.systemTemp.createTemp('daravel_bind_');
-    addTearDown(() => deleteTempDirectory(directory));
-    var closed = 0;
-    final app = Application.configure(basePath: directory.path)
-        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withLogLevel(LogLevel.critical)
-        .withShutdown((_) async => closed++)
-        .create();
-    await expectLater(
-      app.serve(
-        options: ServeOptions(host: '127.0.0.1', port: taken.port),
-      ),
-      throwsA(isA<SocketException>()),
-    );
-    expect(closed, 1);
-  });
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'raw_exchange.dart';
 
@@ -54,9 +55,28 @@ final class ServerProcess {
   /// Whether the process is up.
   bool get running => endedWith == null;
 
-  /// Compiles [script] once to a kernel file (as
-  /// websocket_guard_memory_test does, so starting it takes no second
-  /// compile) and starts it with [arguments].
+  /// The kernel files of the scripts started so far: a test file compiles a
+  /// script once, however many servers it starts.
+  static final Map<String, Future<Uint8List>> _kernels = {};
+
+  static Future<Uint8List> _compile(String script) async {
+    final directory = Directory.systemTemp.createTempSync('daravel_kernel_');
+    try {
+      final dill = File('${directory.path}/server.dill');
+      final compiled = await Process.run(Platform.resolvedExecutable, [
+        ...['compile', 'kernel', script, '-o', dill.path],
+      ]);
+      if (compiled.exitCode != 0) {
+        throw StateError('Could not compile $script: ${compiled.stderr}');
+      }
+      return await dill.readAsBytes();
+    } finally {
+      directory.deleteSync(recursive: true);
+    }
+  }
+
+  /// Starts [script], compiled to a kernel file of the server's own, with
+  /// [arguments].
   ///
   /// The server tells its port with a line `PORT <port>`. One that cannot
   /// (an application served by `Application.serveWith`) gets, when
@@ -75,16 +95,8 @@ final class ServerProcess {
     final scratch = Directory.systemTemp.createTempSync('daravel_write_proc_');
     try {
       final dill = '${scratch.path}${Platform.pathSeparator}server.dill';
-      final compiled = await Process.run(Platform.resolvedExecutable, [
-        'compile',
-        'kernel',
-        script,
-        '-o',
-        dill,
-      ]);
-      if (compiled.exitCode != 0) {
-        throw StateError('Could not compile $script: ${compiled.stderr}');
-      }
+      await File(dill)
+          .writeAsBytes(await (_kernels[script] ??= _compile(script)));
       var given = onPort;
       if (givenPort && given == null) {
         final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
