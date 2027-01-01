@@ -10,6 +10,7 @@ packages/daravel/lib/src/queue/queue_manager.dart
   000000000000 QueueManager._releaseAgain: Unique.LeftAgain
   000000000000 QueueManager._acquireUnique: Unique.Take
   000000000000 QueueManager._giveBackFirst: Unique.Take
+  000000000000 QueueManager._giveBackAgain: Unique.Take
   000000000000 QueueManager._pushHeld: Unique.Push
   000000000000 JobProcessor._release: Unique.Again
   000000000000 JobProcessor._finish: Unique.Done Unique.Ask Unique.Free Unique.Remove

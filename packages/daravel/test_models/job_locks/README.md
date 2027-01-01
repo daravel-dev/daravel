@@ -123,7 +123,7 @@ but for the reasons above.
 A lock without an owner in the payload, of version 1.30 and before: it is given back
 by force. A debounced job. Which connection a statement of a database lock is on, and
 what a rollback or a savepoint does to it: `test/queue/unique_at_dispatch_test.dart`
-has that. The thousand locks at most that are tried again, and the hour for which they
+and `unique_lock_release_test.dart` have that. The thousand locks at most that are tried again, and the hour for which they
 are; that a process which does nothing with the queue does not try. A failed job that
 could not be recorded. How a queue reserves a job, and the stores a lock:
 `test_models/sql_queue` has the first for a database.

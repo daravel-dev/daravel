@@ -2468,7 +2468,12 @@ final class QueueManager {
       _waiting.putIfAbsent(key, () => locks);
     }
     await DatabaseManager.afterwards(
-      () => CancellationToken.uncancellable(() => _release(locks)),
+      () async {
+        await CancellationToken.uncancellable(() => _release(locks));
+        if (locks.isLeft) {
+          _giveBackAgain(locks);
+        }
+      },
       queries: [
         for (final store in {lockStore?.store, lockStore?.lockStore})
           if (store case DatabaseStore(:final db, :final connection))
@@ -2604,7 +2609,7 @@ final class QueueManager {
         ? const Duration(days: 365)
         : job.uniqueFor;
     if (_waiting[uniqueKey] case final left?) {
-      await _giveBackFirst(store, uniqueKey, left);
+      await _giveBackFirst(uniqueKey, left);
     }
     final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
@@ -2642,19 +2647,22 @@ final class QueueManager {
   /// the queue all the same, and gives back the lock of that owner when it
   /// ends. A store that fails now, or does not answer, fails the push, and
   /// [left] waits on.
-  Future<void> _giveBackFirst(
-    CacheRepository store,
-    String uniqueKey,
-    _DispatchLocks left,
-  ) async {
+  Future<void> _giveBackFirst(String uniqueKey, _DispatchLocks left) async {
     await left.unique!.release().timeout(_releaseLimit);
     left._released = true; // What still waits to give it back lets it be.
     if (identical(_waiting[uniqueKey], left)) {
       _waiting.remove(uniqueKey);
     }
     _unreleased.remove(left);
-    if (store.store case DatabaseStore(:final db, :final connection)) {
-      // A rollback of the transaction around this brings it back.
+    left.isLeft = true;
+    _giveBackAgain(left);
+  }
+
+  /// Gives back the lock of [left] once more when the transaction around this
+  /// rolls back, which brings it back in a database store. When that was an
+  /// inner one, this happens in the one around it, which may roll back too.
+  void _giveBackAgain(_DispatchLocks left) {
+    if (lockStore?.store case DatabaseStore(:final db, :final connection)) {
       db.afterRollbackAtOnceOn(connection, () {
         left._released = false;
         return _giveBack(left);
@@ -3818,6 +3826,10 @@ final class _DispatchLocks {
   /// Whether a rollback took the unique lock away, in a database store, from
   /// a job that is still to be pushed.
   bool isLost = false;
+
+  /// Whether its push failed and left the unique lock to a later one, which may
+  /// have given it back in a transaction.
+  bool isLeft = false;
 
   /// Whether there is nothing to give back: false again after a store that
   /// failed, which may still have the unique lock.
