@@ -463,26 +463,61 @@ void main() {
     });
   });
 
-  test('a worker that could not read the restart signal as it began hears of a '
-      'restart that is asked for while it waits', () async {
+  for (final failures in [1, 2, 3]) {
+    test('a worker that could not read the restart signal as it began hears of '
+        'a restart that was asked for before the first read that succeeds '
+        '($failures)', () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        final earlier = DateTime.now().subtract(const Duration(days: 1));
+        await flaky.inner.forever(
+          'daravel:queue:restart',
+          earlier.millisecondsSinceEpoch,
+        );
+        var reads = 0;
+        flaky.onGet = (key) async {
+          if (!key.contains('restart')) {
+            return;
+          }
+          if (++reads <= failures) {
+            throw const FileSystemException('No space left on device');
+          }
+          if (reads == failures + 1) {
+            await Queue.manager.restart();
+            await Queue.push(const Plain('of the next release'));
+          }
+        };
+        final worker = QueueWorker(Queue.manager);
+        final code = await worker
+            .run(const WorkerOptions(sleep: Duration(milliseconds: 5)))
+            .timeout(const Duration(seconds: 5));
+        expect((code, worker.processed), (1, 0));
+      });
+    });
+  }
+
+  test('a worker that could not read the restart signal as it began goes on '
+      'when the last restart was before that', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
-      await flaky.inner.forever('daravel:queue:restart', 10);
+      await Queue.manager.restart();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
       var reads = 0;
       flaky.onGet = (key) async {
         if (key.contains('restart') && ++reads == 1) {
           throw const FileSystemException('No space left on device');
         }
+        if (reads == 3) {
+          await Queue.push(const Plain('of this release'));
+        }
       };
       final worker = QueueWorker(Queue.manager);
-      final run = worker.run(
-        const WorkerOptions(sleep: Duration(milliseconds: 400), maxJobs: 1),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      await flaky.inner.forever('daravel:queue:restart', 11);
-      await Queue.push(const Plain('of the next release'));
-      expect(await run.timeout(const Duration(seconds: 5)), 1);
-      expect(worker.processed, 0);
+      final code = await worker
+          .run(
+            const WorkerOptions(sleep: Duration(milliseconds: 5), maxJobs: 1),
+          )
+          .timeout(const Duration(seconds: 5));
+      expect((code, worker.processed), (0, 1));
     });
   });
 

@@ -3180,7 +3180,8 @@ final class QueueWorker {
         'after retry_after. Set QUEUE_RETRY_AFTER above the timeout.',
       );
     }
-    // The restart signal at start; read again until a read succeeds.
+    // The restart signal at start. While it cannot be read, one is new that was
+    // given since then.
     var (markKnown, restartMark) = await _restartSignal();
     _running = true;
     final forgetContext = Context.keep();
@@ -3208,10 +3209,6 @@ final class QueueWorker {
         // the next release knows.
         var isLast = false;
         var hasWaited = false;
-        if (!markKnown) {
-          // Or one that comes while it waits would be taken for an old one.
-          (markKnown, restartMark) = await _restartSignal();
-        }
         if (!ran) {
           if (_looksOn) {
             await Future<void>.delayed(Duration.zero); // [stop] comes in.
@@ -3245,12 +3242,16 @@ final class QueueWorker {
           );
           return exitMemoryLimit;
         }
-        if (markKnown) {
-          final (read, restart) = await _restartSignal();
-          if (read && restart != null && restart != restartMark) {
+        final (read, restart) = await _restartSignal();
+        if (read) {
+          if (restart != null &&
+              restart != restartMark &&
+              (markKnown || restart >= started.millisecondsSinceEpoch)) {
             _logger?.info('Restart requested; worker stopping.');
             return 1;
           }
+          markKnown = true;
+          restartMark = restart;
         }
         // The store may have taken its time to answer.
         if (isLast || isOver()) {
