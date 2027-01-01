@@ -156,12 +156,12 @@ runs) comes back empty after a crash or a restart, and tells nobody either:
 jobs that waited are gone, also those of requests that were answered, sessions
 and the answers of [`.idempotent()`](routing.md#safe-retries) are forgotten, and
 locks are free while their holders still work. Set `appendonly yes` for a Redis
-that holds more than a cache: when its process is killed it has everything that
-it had answered, and after a power failure all but about the last second
-(`appendfsync everysec`, its default). A job that must not be lost belongs in the
-`database` queue, in the transaction of the rows it is about
-(`beforeCommit()`), or let a scheduled task look for the rows whose job has not
-run and dispatch it again.
+that holds more than a cache. With `appendfsync everysec`, its default, a process
+that is killed loses next to nothing (what it held back for up to two seconds
+because the disk was busy), and a power failure takes about the last second. A
+job that must not be lost belongs in the `database` queue, in the transaction of
+the rows it is about (`beforeCommit()`), or let a scheduled task look for the
+rows whose job has not run and dispatch it again.
 
 ## Sentinel and Cluster
 

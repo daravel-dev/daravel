@@ -162,10 +162,11 @@ juga tidak memberi tahu siapa pun: job yang menunggu hilang, termasuk milik
 request yang sudah dijawab, session dan jawaban
 [`.idempotent()`](routing.md#safe-retries) terlupakan, dan lock bebas sementara
 pemegangnya masih bekerja. Pasang `appendonly yes` untuk Redis yang menyimpan
-lebih dari sekadar cache: bila prosesnya dimatikan, semua yang sudah dijawabnya
-tetap ada, dan setelah listrik padam semuanya kecuali kira-kira detik terakhir
-(`appendfsync everysec`, bawaannya). Job yang tidak boleh hilang tempatnya di
-queue `database`, dalam transaksi baris yang diurusnya (`beforeCommit()`), atau
+lebih dari sekadar cache. Dengan `appendfsync everysec`, bawaannya, proses yang
+dimatikan paksa hampir tidak kehilangan apa pun (hanya yang ditahannya paling
+lama dua detik karena disk sedang sibuk), dan listrik padam menghilangkan
+kira-kira detik terakhir. Job yang tidak boleh hilang tempatnya di queue
+`database`, dalam transaksi baris yang diurusnya (`beforeCommit()`), atau
 biarkan task terjadwal mencari baris yang job-nya belum berjalan lalu
 men-dispatch-nya lagi.
 
