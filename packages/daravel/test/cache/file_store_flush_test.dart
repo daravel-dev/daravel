@@ -53,4 +53,40 @@ void main() {
     await store.flush();
     expect(files(), beside);
   });
+
+  test('a directory of two letters is the store\'s by what is in it', () async {
+    const own = ['be/3f/a1', 'db/schema.sql', 'fe/index.html'];
+    write(own);
+    final store = FileStore(root.path);
+    // Enough for an entry in each of the 256, those three among them.
+    for (var i = 0; i < 3000; i++) {
+      await store.put('key $i', i);
+    }
+    expect(
+      Directory(p.join(root.path, 'db')).listSync(),
+      hasLength(greaterThan(1)),
+    );
+    await store.flush();
+    expect(files(), own);
+    expect(
+      {for (final entry in root.listSync()) p.basename(entry.path)},
+      {'be', 'db', 'fe', 'mutex'},
+      reason: 'a directory of entries alone goes whole',
+    );
+  });
+
+  test('a directory in upper case is flushed too', () async {
+    final store = FileStore(root.path);
+    for (var i = 0; i < 20; i++) {
+      await store.put('key $i', i);
+    }
+    for (final entry in root.listSync()) {
+      final name = p.basename(entry.path);
+      if (name.length == 2) {
+        entry.renameSync(p.join(root.path, name.toUpperCase()));
+      }
+    }
+    await store.flush();
+    expect(files(), isEmpty);
+  });
 }
