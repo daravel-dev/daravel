@@ -619,12 +619,12 @@ final class HorizonConfig implements ConfigSection {
         );
       }
       if (plan.balance == BalanceStrategy.auto &&
-          plan.balanceCooldown <= Duration.zero) {
+          plan.balanceCooldown < const Duration(milliseconds: 1)) {
         issues.add(
           ConfigIssue(
             ConfigIssueLevel.error,
             'Horizon supervisor [${plan.name.value}]: balanceCooldown must '
-            'be more than 0: it is the pause between two rounds of '
+            'be at least 1 ms: it is the pause between two rounds of '
             'balancing.',
           ),
         );

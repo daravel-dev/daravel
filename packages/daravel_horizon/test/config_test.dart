@@ -115,6 +115,11 @@ void main() {
               name: SupervisorName('a'),
               balanceCooldown: Duration.zero,
             ),
+            // A timer counts whole milliseconds: none here either.
+            SupervisorPlan(
+              name: SupervisorName('c'),
+              balanceCooldown: Duration(microseconds: 1),
+            ),
             // Without auto there is no round of it.
             SupervisorPlan(
               name: SupervisorName('b'),
@@ -128,6 +133,7 @@ void main() {
         [for (final i in bad) '${i.level.name}: ${i.message}'],
         [
           allOf(startsWith('error: '), contains('[a]: balanceCooldown must')),
+          allOf(startsWith('error: '), contains('[c]: balanceCooldown must')),
           allOf(startsWith('error: '), contains('HORIZON_KILL_GRACE=-1')),
         ],
       );
