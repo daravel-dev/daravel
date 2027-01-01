@@ -1083,7 +1083,8 @@ Stream<List<int>> sseStream(
   void beat() {
     timer?.cancel();
     final every = heartbeat;
-    if (every != null && every > Duration.zero && !closed) {
+    // Below a millisecond a timer waits for nothing.
+    if (every != null && every >= const Duration(milliseconds: 1) && !closed) {
       timer = Timer(every, () {
         // Not while a response without a byte limit is paused: nothing
         // would count the heartbeats piling up behind it. It goes out when
