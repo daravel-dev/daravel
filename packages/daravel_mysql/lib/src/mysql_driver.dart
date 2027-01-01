@@ -3932,14 +3932,9 @@ final class _MySqlExecutor
     } catch (error, stack) {
       return Future<T>.error(error, stack);
     }
-    if (!limited && timeout == null) {
-      return _connection
-          .execute(sql, values, false, null, true, rows, isScript)
-          .then(read);
-    }
     final Future<my.IResultSet> running;
     final limit = _StatementLimit(this, mayTakeLong: mayTakeLong);
-    if (!limited && mayTakeLong) {
+    if (!limited && (timeout == null || mayTakeLong)) {
       running = _connection.execute(
         sql,
         values,
@@ -3991,6 +3986,7 @@ final class _MySqlExecutor
       );
     }
     Object told(Object error) => switch (error) {
+      _ when !limited && timeout == null => error,
       MySQLServerException(:final errorCode, :final message)
           when serverSide && MySqlDriver.isTimeoutCode(errorCode) =>
         StatementTimeoutException(message, code: errorCode, timeout: timeout),
