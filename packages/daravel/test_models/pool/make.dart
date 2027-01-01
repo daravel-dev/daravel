@@ -279,12 +279,19 @@ void make(String postgres, String model, String to, {String? fault}) {
     '$_names${rest.join('\n')}\n${File('$model/look.txt').readAsStringSync()}',
   );
   var alarm = File('$postgres/pg_alarm.dart').readAsStringSync();
-  alarm = _once(alarm, '_clock.elapsedMicroseconds', 'world.now', 'the clock');
   alarm = _once(
     alarm,
-    'final Stopwatch _clock = Stopwatch()..start();\n',
-    '',
+    '  // The start first: the first reading makes it.\n'
+        '  final start = _start;\n'
+        '  return ProcessClock.now - start;\n',
+    '  return world.now;\n',
     'the clock',
+  );
+  alarm = _once(
+    alarm,
+    'final int _start = ProcessClock.now;\n',
+    '',
+    'the start of the clock',
   );
   alarm = _once(
     alarm,
@@ -301,8 +308,8 @@ void make(String postgres, String model, String to, {String? fault}) {
   File('$to/pg_alarm.dart').writeAsStringSync(
     _once(
       alarm,
-      "import 'dart:async';",
-      "import 'dart:async';\nimport 'sim.dart';",
+      "import '../../foundation/process_clock.dart';",
+      "import 'sim.dart';",
       'the import',
     ),
   );
