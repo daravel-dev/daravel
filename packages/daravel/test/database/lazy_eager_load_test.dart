@@ -56,6 +56,36 @@ final class SignedBook extends Model {
   ModelDefinition<SignedBook> get modelDefinition => definition;
 }
 
+/// A book whose class gives a column another name.
+final class RenamedBook extends Model {
+  static final ModelDefinition<RenamedBook> definition =
+      ModelDefinition<RenamedBook>(
+        table: 'books',
+        factory: RenamedBook.new,
+        timestamps: false,
+        relations: {
+          'author': () => BelongsTo<Author>(
+            () => Author.definition,
+            foreignKey: 'writer_id',
+          ),
+          'siblings': () => HasMany<Book>(
+            () => Book.definition,
+            foreignKey: 'author_id',
+            localKey: 'writer_id',
+          ),
+        },
+      );
+
+  @override
+  ModelDefinition<RenamedBook> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> get attributes {
+    final all = super.attributes;
+    return {...all, 'writer_id': all['author_id']};
+  }
+}
+
 final class Signer extends Model {
   static final ModelDefinition<Signer> definition = ModelDefinition<Signer>(
     table: 'authors',
@@ -202,6 +232,19 @@ void main() {
       ]);
     },
   );
+
+  test('a relation goes by what the class says its attributes are', () async {
+    final book = await RenamedBook.definition.query(db: db).findOrFail(1);
+    for (final name in ['author', 'siblings']) {
+      await RenamedBook.definition.eagerLoad([book], name, db: db);
+    }
+    final id = book.attributes['author_id'];
+    expect((book.relations['author'] as Author?)?.key, id);
+    expect(
+      (book.relations['siblings']! as List<Book>).map((b) => b.key),
+      contains(1),
+    );
+  });
 
   test(
     'a relation that is not there fails in the future of the load',
