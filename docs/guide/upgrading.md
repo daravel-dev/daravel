@@ -91,6 +91,12 @@ Look at these first. No compiler and no start reports them:
 - **Catch a `ConnectionException` where a call with `Http` looks at the status only.** A gzip
   answer that ends in the middle throws one, also with `sink` and `sinkToFile`, which then leave no
   file. It was a successful response with half a body ([HTTP client](http-client.md)).
+- **Write `nullable` where a field with `in:null` may be null**
+  (`git grep -nE "in:([^'|]*,)?null\b"`). Null counted as the text `null` there, and was let through; it is
+  a `422` now, as in Laravel. `not_in:null` is the other way round: it takes null now.
+- **Give a user of Redis' ACL `HGET`, and `ZRANGEBYSCORE` on the `list` engine**, when that user may run single
+  commands only and runs `queue:clear` or `horizon:clear` (`daravel_redis`). Without them the command fails
+  and deletes nothing. Where the unique locks are in Redis too, it needs `GET` as well.
 - **`daravel_permission`: a role or a permission for a model that you have deleted** is a
   `ModelNotFoundException`, a `404` in a request. Rows were written that nobody saw
   ([Permissions](permissions.md#the-model)).
@@ -157,7 +163,9 @@ Look at these first. No compiler and no start reports them:
   file. Those of a `setUpAll` are there for each test.
 - **What a request defers has run when a call of `TestClient` returns**
   (`git grep -nE "takeDeferred|\.defer\(|terminate\("`), as on a server. A test that took it from
-  `request.takeDeferred()` finds nothing left, and one that did not fake what it needs sees it run.
+  `request.takeDeferred()` finds nothing left, and one that did not fake what it needs sees it run. With
+  `DARAVEL_TEST_TRANSPORT=socket` a test whose handler leaves a future that fails, and that nobody awaits, is
+  red now, as it was in process.
 - **A job that calls `ctx.release(delay)` and then throws waits for that `delay`**
   (`git grep -n "ctx.release("`), as in Laravel. It waited for its `backoff`, so without one it ran again
   at once.
@@ -165,6 +173,12 @@ Look at these first. No compiler and no start reports them:
   (`git grep -n "JsonApiRelationship"`), in the clients too; it was there once for each parent. The
   `relationships` of each parent name it as before. And a relation that only `?include=` loaded is no
   longer among the attributes of a resource whose `toArray` is `resource.toJson()`.
+- **Look at an `HttpOverrides` that sets `autoUncompress = false`** (`git grep -n "autoUncompress"`). The body of a
+  gzip answer to `Http` comes uncompressed from it now. For the bytes as they were sent, register an
+  `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Call `await store.pruneExpired()` before you read `MemoryStore.size`**
+  (`git grep -nE "MemoryStore|pruneExpired"`). A full `memory` store drops what has expired in small steps
+  now, so `size` can count entries that are no longer good, and `pruneExpired()` says a larger number.
 - **`daravel_permission` beside Laravel: run `php artisan permission:cache-reset` once**, when the last
   server of 1.37 has stopped. Laravel hears of a change that 1.38 makes; what an older server changed
   can stay unknown to it for up to 24 hours.
@@ -176,7 +190,7 @@ Look at these first. No compiler and no start reports them:
 - **`ClearedLocksQueueDriver` and `ForeignJobException`** are new in `package:daravel`. Rename yours, or hide
   the package's name in the import, where `dart analyze` reports a clash. `QueueManager.retryFailed` throws
   the second for a failed job of Laravel's whose connection is not a `jobs` table here.
-- **`isDownForMaintenance`** is a new parameter of `QueueManager` and `Scheduler`. Give it to one that you
+- **`isDownForMaintenance`** is a new parameter of `QueueManager`, `Scheduler` and `HorizonMaster`. Give it to one that you
   make yourself; without it `dartisan down` does not hold that one.
 
 ## Back to 1.37

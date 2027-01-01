@@ -1,4 +1,0 @@
-### Changed
-
-- A request that validates with `exists`, `unique` or `email` costs less. Rules with one of these three are now planned once for an application's texts, as the others were already, the text of the count is kept, and nothing is built for messages that nobody reads. What is accepted, the 422 answer, the messages, their order and the queries are the same. Counted in instructions, a route that validates two fields, one of them with `exists`, costs 28 to 30 % less than before, on SQLite, PostgreSQL and MySQL.
-- A new model is saved with less work: the row is gone through once, and on a PostgreSQL or MySQL connection that is open its insert needs no query object. Counted in instructions, a route that validates and creates one row costs about 2 % less on PostgreSQL and about 3 % less on MySQL.
