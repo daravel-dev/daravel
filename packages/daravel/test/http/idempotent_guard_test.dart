@@ -134,8 +134,13 @@ void main() {
     // By the clock of the lock no time passes.
     await Future<void>.delayed(const Duration(milliseconds: 3200));
     store.refusesWrites = true;
-    gate.complete();
     expect((await first).status, 503, reason: 'its time was over before');
+    // Then its last tenth is left: it is extended at once, not a beat later.
+    Clock.travel(const Duration(milliseconds: 90));
+    gate.complete();
+    await pumpEventQueue();
+    Clock.travel(const Duration(milliseconds: 20));
+    expect(((await send()).status, runs), (409, 1));
     await staysTaken(const Duration(milliseconds: 500));
     store.refusesWrites = false;
     await lockTime(const Duration(milliseconds: 1500));

@@ -179,6 +179,34 @@ void main() {
     });
   });
 
+  test('a job that is failed without being run, after one that could not reach '
+      'what it needs, is no outage', () {
+    return app.run(() async {
+      await push(3);
+      down = unreachable();
+      final log = MemoryHandler();
+      var asked = 0;
+      final worker = QueueWorker(
+        Queue.manager,
+        logger: Logger(minimumLevel: LogLevel.notice, handlers: [log]),
+      );
+      final running = worker.run(
+        WorkerOptions(
+          sleep: const Duration(milliseconds: 1),
+          failBeforeRun: (_) => asked++ == 0 ? null : StateError('no more'),
+        ),
+      );
+      await until(() async => await failed() == 3 && await Queue.size() == 0);
+      worker.stop();
+      await running;
+      expect(begun, 1);
+      expect(
+        log.records.where((record) => record.message.contains('next one in')),
+        hasLength(1),
+      );
+    });
+  });
+
   test('past its --max-time it takes no further job after a wait', () {
     return app.run(() async {
       await push(2);
