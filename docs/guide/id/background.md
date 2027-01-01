@@ -692,9 +692,9 @@ berhenti:
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
 - `queue:clear` mengembalikan kunci unik dari job yang masih menunggu, yang
   tidak dilakukan Laravel; job yang sedang direservasi worker menyimpan
-  kuncinya sampai selesai. Bila worker itu mati sebelum selesai, atau tidak
-  dapat memberi tahu antrean bagaimana job itu berakhir, tidak ada yang
-  mengembalikan kuncinya: kunci itu tetap ada sampai `uniqueFor` lewat,
+  kuncinya sampai selesai. Bila worker itu mati, atau tidak dapat memberi tahu
+  antrean bagaimana job itu berakhir, sebelum mengembalikan kuncinya, tidak ada
+  lagi yang mengembalikannya: kunci itu tetap ada sampai `uniqueFor` lewat,
   setahun bila job tidak mengaturnya. Job yang di-push sementara itu tetap
   ada, beserta kuncinya, pada antrean `database`; di Redis job itu tetap ada,
   atau terhapus dan kuncinya dikembalikan. Reservasi yang lebih tua dari
