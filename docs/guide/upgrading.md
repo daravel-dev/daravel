@@ -89,6 +89,8 @@ Look at these first. No compiler and no start reports them:
 - **Write the database timeouts as whole seconds** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
   `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, not `30s` or `1.5`. Another value stops the start on PostgreSQL, MySQL and
   MariaDB. It was passed over: the default counted, and for an idle transaction none.
+- **Write `JWT_DENYLIST_MAX_ENTRIES` as 1 or more, and `CACHE_MAX_ENTRIES` and `CACHE_PROCESS_MAX_ENTRIES` as 0 or
+  more.** Another number stops the start. With a denylist of 0 entries a token stayed good after its logout.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
