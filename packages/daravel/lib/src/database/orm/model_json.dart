@@ -478,7 +478,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
   }
   final attributes = model._attributes;
   var appends = model._appendedNames;
-  final relations = model._relations;
+  var relations = model._relations;
   // The one relation most models with any have, taken out of the map once.
   final only = appends == null && model.pivot == null ? relations.only : null;
   if (only != null
@@ -549,6 +549,10 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     }
     live = true;
     plan = plans.plan(definition);
+  }
+  if (live) {
+    // And a relation, into a map of its own.
+    relations = model._relations;
   }
   if (live && _namesMeet(model, plan, attributes, appends)) {
     // Set by an accessor. The whole model starts again, through `toJson`.
