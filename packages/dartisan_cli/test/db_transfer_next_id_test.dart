@@ -5,6 +5,8 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/mysql_waiting.dart';
+
 /// The next row of a copied table gets the id that it would have had in the
 /// source: one that was given before, and whose row is gone, is not given to
 /// another row. Who kept it (a log, a token, another system) would mean that.
@@ -227,9 +229,9 @@ void main() {
           migrate: false,
           tables: const {some, 'xfer_ids_z'},
         ).run();
-        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        await mysqlWaiting(late, 'SELECT COUNT%xfer_ids_z%LOCK IN SHARE MODE%');
         waits = late.table(some).insertGetId({'name': 'late'});
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await mysqlWaiting(target, 'INSERT INTO%$some%');
         throw const FormatException('rolled back');
       });
       await expectLater(over, throwsFormatException);

@@ -6,6 +6,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'support/mysql_waiting.dart';
+
 /// A copy that says that it is done has left the rows of the source in the
 /// target and no others, whoever else writes there.
 void main() {
@@ -105,6 +107,7 @@ void main() {
     }
     Future<Object>? copied;
     Object? refused;
+    final look = open(mysql);
     try {
       // The copy waits for this one when it looks at its last table once more,
       // and has looked at the first one.
@@ -117,7 +120,10 @@ void main() {
           migrate: false,
           tables: tables.toSet(),
         ).run().then<Object>((report) => report, onError: (Object e) => e);
-        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        await mysqlWaiting(
+          look,
+          'SELECT COUNT%xfer_twice_z%LOCK IN SHARE MODE%',
+        );
         await other.table('xfer_twice').insert({'n': 7});
         await other.table('xfer_twice_z').where('n', 7).delete();
       });
@@ -125,11 +131,16 @@ void main() {
       refused = error; // Each waits for the other, and MySQL ends one.
     }
     final end = await copied!;
-    expect(
-      await target.table('xfer_twice').pluck('n'),
-      end is TransferReport ? [1] : [if (refused == null) 7],
-      reason: '$end, $refused',
-    );
+    final rows = await target.table('xfer_twice').pluck('n');
+    final Object? ended;
+    if (end is TransferReport) {
+      expect(rows, [1], reason: '$refused');
+      ended = refused;
+    } else {
+      expect((rows, refused), ([7], null), reason: '$end');
+      ended = end;
+    }
+    expect('$ended', contains('1213'), reason: 'a deadlock, and nothing else');
   }, skip: mysql.isEmpty ? 'no DARAVEL_TEST_MYSQL' : null);
 
   test(
