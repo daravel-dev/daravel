@@ -1123,12 +1123,33 @@ return 1''');
   /// How many calls of [waitForWork] wait for a token, by slot.
   final Map<int?, int> _waiters = {};
 
+  /// The ends of those calls, which [stopWaiting] brings about: a timer that is
+  /// left would keep the process alive.
+  final Set<Completer<void>> _untilOver = {};
+
+  /// Counts [stopWaiting]: a connection that was being opened is not used.
+  int _stops = 0;
+
   /// `BLPOP` on the queues' notify lists, on connections of their own, for
   /// [maxWait] at most and no longer than until the next delayed job is
   /// due, so that one runs on time. In a cluster, queues whose lists live
   /// on different slots wait in one `BLPOP` per slot, together.
   @override
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
+    final over = Completer<void>();
+    _untilOver.add(over);
+    try {
+      await _wait(queues, maxWait, over);
+    } finally {
+      _untilOver.remove(over);
+    }
+  }
+
+  Future<void> _wait(
+    List<String> queues,
+    Duration maxWait,
+    Completer<void> over,
+  ) async {
     var wait = maxWait;
     final now = _now;
     for (final queue in queues) {
@@ -1146,7 +1167,7 @@ return 1''');
         wait = due < wait ? due : wait;
       }
     }
-    if (wait <= Duration.zero) {
+    if (wait <= Duration.zero || over.isCompleted) {
       return;
     }
     final groups = <int?, List<String>>{};
@@ -1157,13 +1178,17 @@ return 1''');
     for (final slot in groups.keys) {
       _waiters[slot] = (_waiters[slot] ?? 0) + 1;
     }
+    final timer = Timer(wait, () {
+      if (!over.isCompleted) over.complete();
+    });
     try {
       await Future.any([
         for (final MapEntry(key: slot, value: keys) in groups.entries)
           _waiting.putIfAbsent(slot, () => _block(slot, keys, wait)),
-        Future<void>.delayed(wait),
+        over.future,
       ]);
     } finally {
+      timer.cancel();
       for (final slot in groups.keys) {
         _waiters[slot] = _waiters[slot]! - 1;
       }
@@ -1171,10 +1196,14 @@ return 1''');
   }
 
   Future<void> _block(int? slot, List<String> keys, Duration wait) async {
+    final stops = _stops;
     try {
-      final blocking = _blocking[slot] ??= await client.dedicated(
-        key: keys.first,
-      );
+      final blocking =
+          _blocking[slot] ?? await client.dedicated(key: keys.first);
+      if (stops != _stops) {
+        return await blocking.close();
+      }
+      _blocking[slot] = blocking;
       final token = await blocking.send([
         'BLPOP',
         ...keys,
@@ -1223,6 +1252,10 @@ return 1''');
 
   @override
   Future<void> stopWaiting() async {
+    _stops++;
+    for (final over in _untilOver) {
+      if (!over.isCompleted) over.complete();
+    }
     final blocking = [..._blocking.values];
     _blocking.clear();
     for (final connection in blocking) {
