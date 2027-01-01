@@ -440,6 +440,9 @@ class MySQLConnection {
   /// find the ones not used for longest ([_longestUnused]).
   int get autoPreparedCacheLooks => _autoPreparedCacheLooks;
 
+  /// Daravel: how many of those are queued to go next. Each keeps its text.
+  int get autoPreparedCacheQueued => _unused.length;
+
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
         hits: _autoPreparedCacheHits,
@@ -2584,6 +2587,7 @@ class MySQLConnection {
       _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
     }
     _autoPreparedStmtCache.clear();
+    _unused.clear();
   }
 
   void _deferPreparedStmtClose(int stmtId) {
@@ -2887,6 +2891,7 @@ class MySQLConnection {
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
       }
+      _unused.clear();
       return _prepare(query, iterable);
     }
   }
