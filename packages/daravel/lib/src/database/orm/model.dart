@@ -1993,6 +1993,7 @@ abstract base class Model extends _ModelHooks {
       return this;
     }
     _requireKey();
+    await _behindWrites();
     if (_unsureKeys != null) {
       await _requireRow();
     }
@@ -2008,10 +2009,20 @@ abstract base class Model extends _ModelHooks {
     return this;
   }
 
+  /// Lets a write of this model that has begun, and that nobody waits for, be
+  /// sent first: it looks at what there is to write two turns after its call,
+  /// and a read that took the values from it meanwhile would have it write
+  /// nothing and say that it did.
+  Future<void> _behindWrites() async {
+    await null;
+    await null;
+  }
+
   /// A fresh copy from the database (or `null` when gone) of the row the
   /// model was read or last saved as.
   Future<Model?> fresh() async {
     _requireKey();
+    await _behindWrites();
     return _unsureKeys == null || await _findRow()
         ? await _query().withTrashed().whereKey(keyForSaveQuery).first()
         : null;
