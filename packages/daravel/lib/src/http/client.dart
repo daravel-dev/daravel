@@ -338,7 +338,7 @@ final class HttpClientFactory {
     final fake = _fake;
     final stubs = {...?fake?._stubs};
     final putBack = [
-      for (final sequence in stubs.values.whereType<ResponseSequence>())
+      for (final sequence in stubs.values.whereType<ResponseSequence>().toSet())
         sequence._hold(),
     ];
     final recorded = [...?fake?.recorded];
