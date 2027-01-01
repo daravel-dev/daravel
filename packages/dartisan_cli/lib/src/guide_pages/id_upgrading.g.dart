@@ -105,6 +105,13 @@ pun.
   yang terputus di tengah kini melempar exception itu, juga dengan `sink` dan `sinkToFile`, yang
   lalu tidak meninggalkan file. Sebelumnya itu respons sukses dengan body separuh
   ([HTTP client](http-client.md)).
+- **Tulis `nullable` bila field dengan `in:null` boleh null**
+  (`git grep -nE "in:([^'|]*,)?null\b"`). Dulu null di sana dianggap teks `null` dan diloloskan; kini itu
+  `422`, seperti di Laravel. Dengan `not_in:null` sebaliknya: null kini diterima.
+- **Beri user ACL Redis perintah `HGET`, dan `ZRANGEBYSCORE` pada engine `list`**, bila user itu hanya boleh
+  memakai perintah satu per satu dan menjalankan `queue:clear` atau `horizon:clear` (`daravel_redis`). Tanpa
+  keduanya command itu gagal dan tidak menghapus apa pun. Bila unique lock juga ada di Redis, `GET` pun
+  diperlukan.
 - **`daravel_permission`: role atau permission untuk model yang sudah Anda hapus** menjadi
   `ModelNotFoundException`, yaitu `404` di sebuah request. Sebelumnya baris yang tidak terlihat
   siapa pun ikut ditulis ([Permissions](permissions.md#model)).
@@ -178,7 +185,9 @@ pun.
 - **Yang ditunda sebuah request sudah berjalan saat panggilan `TestClient` selesai**
   (`git grep -nE "takeDeferred|\.defer\(|terminate\("`), seperti di server. Test yang mengambilnya dari
   `request.takeDeferred()` tidak menemukan apa-apa lagi, dan test yang tidak memasang fake untuk
-  kebutuhannya melihatnya berjalan.
+  kebutuhannya melihatnya berjalan. Dengan `DARAVEL_TEST_TRANSPORT=socket`, test yang handler-nya
+  meninggalkan future yang gagal tanpa ditunggu siapa pun kini merah, seperti yang sudah berlaku di dalam
+  proses.
 - **Job yang memanggil `ctx.release(delay)` lalu melempar exception menunggu selama `delay` itu**
   (`git grep -n "ctx.release("`), seperti di Laravel. Dulu yang dipakai `backoff`-nya, jadi tanpa
   `backoff` job itu langsung berjalan lagi.
@@ -186,6 +195,13 @@ pun.
   (`git grep -n "JsonApiRelationship"`), juga di client; dulu objek itu ada sekali untuk tiap induk.
   `relationships` setiap induk tetap menyebutnya. Relasi yang dimuat hanya karena `?include=` juga
   tidak lagi muncul di antara atribut resource yang `toArray`-nya `resource.toJson()`.
+- **Periksa `HttpOverrides` yang mengisi `autoUncompress = false`** (`git grep -n "autoUncompress"`). Body
+  jawaban gzip untuk `Http` kini sampai dalam keadaan sudah diurai. Untuk mendapat byte seperti yang dikirim,
+  daftarkan `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Panggil `await store.pruneExpired()` sebelum membaca `MemoryStore.size`**
+  (`git grep -nE "MemoryStore|pruneExpired"`). Store `memory` yang penuh kini membuang entri kedaluwarsa
+  sedikit demi sedikit, jadi `size` bisa ikut menghitung entri yang sudah tidak berlaku, dan
+  `pruneExpired()` menyebut angka yang lebih besar.
 - **`daravel_permission` berdampingan dengan Laravel: jalankan `php artisan permission:cache-reset`
   sekali**, setelah server 1.37 yang terakhir berhenti. Laravel mendengar perubahan yang dibuat 1.38;
   yang diubah server lama bisa tidak diketahuinya sampai 24 jam.
@@ -199,7 +215,7 @@ pun.
   milik Anda, atau sembunyikan nama dari package itu di import, bila `dart analyze` melaporkan bentrokan.
   `QueueManager.retryFailed` melempar yang kedua untuk job gagal milik Laravel yang koneksinya bukan
   tabel `jobs` di sini.
-- **`isDownForMaintenance`** adalah parameter baru `QueueManager` dan `Scheduler`. Berikan pada yang Anda
+- **`isDownForMaintenance`** adalah parameter baru `QueueManager`, `Scheduler`, dan `HorizonMaster`. Berikan pada yang Anda
   buat sendiri; tanpa itu `dartisan down` tidak menahannya.
 
 ## Kembali ke 1.37
