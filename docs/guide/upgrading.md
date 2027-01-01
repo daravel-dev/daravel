@@ -80,33 +80,31 @@ Look at these first. No compiler and no start reports them:
   `--memory=128`, not `128M`, and `--max-time=3600`, not `1h`. A worker with a number that is none ran
   without that limit, and nobody was told; now it says so and ends with exit code 64 before its first job.
   `--sleep` and `--max-time` take a fraction of a second, `--sleep=0.5`.
-- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0 stops
-  the start: `pruneExpired()` took every token for expired. So does one above 500000000 (about 950 years), the most
-  that is taken. With `0`, which was refused
-  to every token and pruned them all, tokens count until their own `expires_at` now, as in Sanctum;
-  the same goes for `expiration: Duration.zero` of a guard made in Dart.
+- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0 stops the start:
+  `pruneExpired()` took every token for expired. So does one above 500000000 (about 950 years), the most that is
+  taken. With `0`, which was refused to every token and pruned them all, tokens count until their own `expires_at`
+  now, as in Sanctum; the same goes for `expiration: Duration.zero` of a guard made in Dart.
 - **Look for a job timeout of `0`** (`--timeout=0`, `Duration.zero` in `Job.timeout` or a Horizon plan). It is no
-  limit now, as in Laravel: a job that hangs keeps its worker; under Horizon, on a queue driver
-  of your own that is no `ExtendingQueueDriver`, it still ends with its reservation. Such a job failed at once, and is in `failed_jobs`:
-  look whether its handler did the work before you run `queue:retry`.
+  limit now, as in Laravel: a job that hangs keeps its worker; under Horizon, on a queue driver of your own that is
+  no `ExtendingQueueDriver`, it still ends with its reservation. A job with `0` failed at once before, and is in
+  `failed_jobs`: look whether its handler did the work before you run `queue:retry`.
 - **Write the database timeouts as whole seconds** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
   `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, not `30s` or `1.5`. Another value stops the start on PostgreSQL, MySQL and
   MariaDB. It was passed over: the default counted, and for an idle transaction none.
 - **Write `JWT_DENYLIST_MAX_ENTRIES` as 1 or more, and `CACHE_MAX_ENTRIES` and `CACHE_PROCESS_MAX_ENTRIES` as 0 or
-  more.** Another number stops the start. The same goes for a `CacheConfig` written in
-  Dart. With a denylist of 0 entries a token stayed good after its logout.
+  more.** Another number stops the start. The same goes for a `CacheConfig` written in Dart. With a denylist of 0
+  entries a token stayed good after its logout.
 - **Write these as more than 0**: `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
   `REVERB_APP_ACTIVITY_TIMEOUT` and `REVERB_PULSE_INGEST_INTERVAL`. With 0 the start stops now. It was a loop
   without a pause, no rate limit, and connections that closed after two seconds.
 - **Give a Horizon plan with `BalanceStrategy.auto`, the default, a `balanceCooldown` of a millisecond or more, and
-  `HORIZON_KILL_GRACE` 0 or more**
-  (`git grep -n "balanceCooldown"`). Another value stops the start: it was a loop without a pause, and a job killed
-  before its timeout.
+  `HORIZON_KILL_GRACE` 0 or more** (`git grep -n "balanceCooldown"`). Another value stops the start: it was a loop
+  without a pause, and a job killed before its timeout.
 - **Write `REDIS_MAX_IN_FLIGHT` as 1 or more, and `REDIS_CONNECT_TIMEOUT` as more than 0** (`daravel_redis`).
   Another value stops the start; 0 was never "no limit" there, and nothing reached Redis.
 - **Write `COORDINATOR_LAG_SHED_MS` as a whole number of milliseconds, 1 or more**: `50`, not `50ms` or `0.5`.
-  Another value stops the start. 0 did not switch the shedding off:
-  it refused every broadcast between the isolates of a server. To refuse nothing, write a large number.
+  Another value stops the start. 0 did not switch the shedding off: it refused every broadcast between the isolates
+  of a server. To refuse nothing, write a large number.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
