@@ -17,6 +17,8 @@ Attempt transfer(
   int? status = 201,
   int? id,
   Map<int, int> versions = const {},
+  Moved? asked,
+  String? error,
 }) => Attempt(
   op: 'transfer',
   key: key,
@@ -26,6 +28,8 @@ Attempt transfer(
   status: status,
   id: id,
   versions: versions,
+  asked: asked,
+  error: error,
 );
 
 Attempt order(String key, int begin, {int? status = 201, int? id}) => Attempt(
@@ -38,7 +42,7 @@ Attempt order(String key, int begin, {int? status = 201, int? id}) => Attempt(
   id: id,
 );
 
-Attempt read(int begin, int version) => Attempt(
+Attempt read(int begin, int version, {int? balance}) => Attempt(
   op: 'account',
   account: 1,
   begin: begin,
@@ -46,6 +50,7 @@ Attempt read(int begin, int version) => Attempt(
   took: 10,
   status: 200,
   version: version,
+  balance: balance,
 );
 
 TransferRow moved(int id, String key) =>
@@ -172,12 +177,65 @@ void main() {
   test('a unique job that ran twice, without and with an act before it', () {
     const runs = [(order: 1, at: 1050), (order: 1, at: 1060)];
     expect(judged(runs: runs), ['no: a unique job runs once']);
-    expect(judged(runs: runs, acts: const [Act('queue-kill', 1040, 1040)]), [
+    expect(judged(runs: runs, acts: const [Act('queue-kill', 1055, 1055)]), [
       'may: a unique job runs once',
     ]);
-    expect(judged(runs: runs, acts: const [Act('queue-term', 1040, 1040)]), [
+    expect(judged(runs: runs, acts: const [Act('queue-term', 1055, 1055)]), [
       'no: a unique job runs once',
     ]);
+  });
+
+  test('a transfer of another amount than was asked for, and a read of a '
+      'balance that its version never had', () {
+    List<String> on(Moved asked, int balance) => judged(
+      history: [
+        transfer('t', 1000, id: 1, versions: {1: 2, 2: 2}, asked: asked),
+        order('o', 1000, id: 1),
+        read(2000, 2, balance: balance),
+      ],
+    );
+    const asked = (source: 1, target: 2, amount: 5);
+    expect(on(asked, 95), isEmpty);
+    expect(on((source: 1, target: 2, amount: 50), 95), [
+      'no: a transfer is the one that was asked for',
+    ]);
+    expect(on(asked, 100), ['no: a read shows the balance of its version']);
+  });
+
+  test('an act excuses a second row only when it met a try of the key', () {
+    List<String> on(Act act, {String? error}) => judged(
+      history: [
+        transfer('t', 1000, status: error == null ? 503 : null, error: error),
+        transfer('t', 1300, id: 2),
+        order('o', 1000, id: 1),
+      ],
+      acts: [act],
+      transfers: [moved(1, 't'), moved(2, 't')],
+      balances: {1: (90, 3), 2: (110, 3)},
+    );
+    const no = ['no: one transfer for a key'];
+    const may = ['may: one transfer for a key'];
+    expect(on(const Act('worker-kill', 1005, 1005)), may);
+    expect(on(const Act('worker-kill', 1200, 1200)), no);
+    expect(
+      on(const Act('worker-kill', 1200, 1200), error: Attempt.left),
+      may,
+      reason: 'the server works on for a client that went away',
+    );
+    expect(on(const Act('worker-kill', 1005, 1005), error: 'refused'), no);
+  });
+
+  test('an act excuses a second run only when the first could lose its job '
+      'by it', () {
+    const runs = [(order: 1, at: 8050), (order: 1, at: 18100)];
+    List<String> on(Act act) => judged(runs: runs, acts: [act]);
+    const no = ['no: a unique job runs once'];
+    expect(on(const Act('queue-kill', 8060, 8060)), [
+      'may: a unique job runs once',
+    ]);
+    expect(on(const Act('queue-kill', 4000, 4000)), no);
+    expect(on(const Act('pg-kill', 2000, 4000)), no);
+    expect(on(const Act('queue-kill', 18080, 18080)), no);
   });
 
   test('an order that was told at once has its mail whatever was done, but '
@@ -292,6 +350,31 @@ void main() {
       );
     },
   );
+
+  test('a stack trace is excused only when its line names the store', () {
+    List<bool> excused(List<String> texts) => [
+      for (final text in texts)
+        judgeLog([(level: 'error', text: text, trace: true)]).single.because !=
+            null,
+    ];
+    expect(
+      excused(const [
+        'Unhandled exception HttpException: Service Unavailable',
+        'SocketException: Connection refused',
+        'Connection lost',
+      ]),
+      [false, false, false],
+    );
+    expect(
+      excused(const [
+        'DatabaseUnreachableException: Connection refused (Connection: pgsql)',
+        'Cannot connect to redis://127.0.0.1:1/0: Connection refused',
+        'RedisUnavailableException: LOADING the dataset in memory',
+        'FileSystemException: No space left on device, path = a.log',
+      ]),
+      [true, true, true, true],
+    );
+  });
 
   test('how long an act was noticed ends with the last bad or slow answer '
       'before the next act', () {
