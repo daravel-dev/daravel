@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' hide HttpException;
@@ -50,6 +51,20 @@ void main() {
                 await hold.future;
                 return 'held';
               })
+              ..post(
+                '/streamed',
+                (request) => Response.stream(
+                  Stream.fromIterable([
+                    for (
+                      var left = int.parse(request.query['size'] ?? '$size');
+                      left > 0;
+                      left -= 50000
+                    )
+                      Uint8List(min(left, 50000)),
+                  ]),
+                  contentType: 'application/octet-stream',
+                ),
+              )
               ..post(
                 '/large',
                 (request) => Response.bytes(
@@ -222,17 +237,22 @@ void main() {
     }
   });
 
-  for (final stops in [false, true]) {
+  for (final (path, stops) in const [
+    ('/large', false),
+    ('/large', true),
+    ('/streamed', false),
+    ('/streamed', true),
+  ]) {
     test(
       'a client that is still sending and needs more than a second for an '
       'answer that the system took at once: '
-      '${stops ? 'a stop does not wait for it' : 'it gets all of it'}',
+      '${stops ? 'a stop does not wait for it' : 'it gets all of it'}: $path',
       () async {
         const size = 400000;
         final client = await _Client.connect(await serve(), readsOn: false)
           ..takesAhead(16 << 10)
           ..send(
-            'POST /large?size=$size HTTP/1.1\r\nHost: x\r\n'
+            'POST $path?size=$size HTTP/1.1\r\nHost: x\r\n'
             'Content-Length: 900000\r\n\r\nab',
           );
         await _until(() => client.length > 0);
@@ -258,6 +278,32 @@ void main() {
       testOn: 'linux',
     );
   }
+
+  test(
+    'a client that is still sending gets all of a streamed answer from a '
+    'server that stops, which is counted as one and holds it no longer',
+    () async {
+      final client = await _Client.connect(await serve());
+      client.send(
+        'POST /streamed?size=100000 HTTP/1.1\r\nHost: x\r\n'
+        'Content-Length: 900000\r\n\r\nab',
+      );
+      await _until(() => client.length > 0);
+      final watch = Stopwatch()..start();
+      final stopping = engine.stop();
+      for (var i = 0; i < 20; i++) {
+        client.send('c' * 10000);
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await stopping;
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 1900)));
+      await client.ended;
+      expect(client.length, greaterThan(100000));
+      expect(engine.writeFailures, 0);
+      // Or it had ended before the stop began.
+      expect(ends(), anyOf(isEmpty, {'answered': 1}));
+    },
+  );
 
   group('the last thing a server does is to write', () {
     const post =
