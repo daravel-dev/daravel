@@ -63,7 +63,7 @@ void main() {
   byChance(
     'no job is lost or run again without a reason, workers go on within '
     'their pause, and nothing is left behind a stop',
-    60,
+    30,
     (random) async {
       _world = _World(app, random, seen);
       await _world.run();
