@@ -3023,10 +3023,10 @@ final class WorkerOptions {
   /// How long to wait when the queue is empty.
   final Duration sleep;
 
-  /// Stop after this many jobs (`--max-jobs`).
+  /// Stop after this many jobs (`--max-jobs`); 0 is no limit, as in Laravel.
   final int? maxJobs;
 
-  /// Stop after this long (`--max-time`).
+  /// Stop after this long (`--max-time`); [Duration.zero] is no limit.
   final Duration? maxTime;
 
   /// Stop when the queue is empty (`--stop-when-empty`).
@@ -3230,6 +3230,7 @@ final class QueueWorker {
     final maxTime = options.maxTime;
     bool isOver() =>
         maxTime != null &&
+        maxTime > Duration.zero &&
         DateTime.now().toUtc().difference(started) >= maxTime;
     // Jobs in a row that could not reach what they need.
     var away = 0;
@@ -3243,7 +3244,8 @@ final class QueueWorker {
           processed++;
         }
         final maxJobs = options.maxJobs;
-        if (maxJobs != null && processed >= maxJobs || isOver()) {
+        if (maxJobs != null && maxJobs > 0 && processed >= maxJobs ||
+            isOver()) {
           break;
         }
         // Waits first, as the worker of Laravel does, and looks then whether it
