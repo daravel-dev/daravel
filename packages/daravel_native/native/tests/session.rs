@@ -2428,8 +2428,12 @@ fn who_ends_behind_a_long_body_reads_the_end_of_its_answer() {
         let sender = std::thread::spawn(move || {
             // Once the answer has been read nobody takes the rest of it.
             sends.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
-            let _ = sends.write_all(&vec![b'x'; 3 << 20]);
+            let (body, mut sent) = (vec![b'x'; 3 << 20], 0);
+            while let Ok(n @ 1..) = sends.write(&body[sent..]) {
+                sent += n;
+            }
             let _ = sends.shutdown(Shutdown::Write);
+            sent
         });
         // Dart does not read the body, and answers.
         let id = lab.until(1).id;
@@ -2438,7 +2442,9 @@ fn who_ends_behind_a_long_body_reads_the_end_of_its_answer() {
         lab.say = answer(id, 0, body.len() as u64, &body);
         pause(&mut lab, Duration::from_millis(500));
         let got = lab.rest(&mut c);
-        sender.join().unwrap();
+        // More than is taken of a body that nobody reads.
+        let sent = sender.join().unwrap();
+        assert!(sent > 1 << 20, "{sent}");
         assert!(is_whole(&got, body.len()), "of {length}: {} {:?}", got.len(), &got[got.len() - 30..]);
     }
 }
