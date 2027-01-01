@@ -2464,7 +2464,7 @@ final class QueueManager {
   /// before.
   Future<void> _giveBack(_DispatchLocks locks) async {
     if (locks._released) {
-      return; // Or passed on: the lock is another push's by now.
+      return; // Maybe by another push of its id ([_giveBackFirst]).
     }
     final key = locks.uniqueKey;
     if (key != null) {
@@ -2501,7 +2501,7 @@ final class QueueManager {
   }
 
   /// The locks of jobs that will never be queued and that are not given back
-  /// yet, by lock key: the next push here takes one over, or it would be
+  /// yet, by lock key: the next push here does it first, or it would be
   /// skipped as a duplicate of such a job.
   final Map<String, _DispatchLocks> _waiting = {};
 
@@ -2613,13 +2613,10 @@ final class QueueManager {
     final ttl = job.uniqueFor == Duration.zero
         ? const Duration(days: 365)
         : job.uniqueFor;
-    // As the same owner, whom the store lets take it again. What still waits
-    // to give it back then leaves it alone.
-    final left = _waiting.remove(uniqueKey)?..passOn();
-    // Not only when they are tried again: while the store is down, each push
-    // of one id would leave one more there, until no other has a place.
-    _unreleased.remove(left);
-    final unique = store.lock(uniqueKey, ttl: ttl, owner: left?.unique?.owner);
+    if (_waiting[uniqueKey] case final left?) {
+      await _giveBackFirst(store, uniqueKey, left);
+    }
+    final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
@@ -2649,6 +2646,30 @@ final class QueueManager {
     _logSkipped(job, uniqueId, uniqueKey, ttl);
     return null;
   });
+
+  /// Gives back the lock of [left] before another push takes that of its id.
+  /// Not taken over with its owner: the job of a push that failed may be on
+  /// the queue all the same, and gives back the lock of that owner when it
+  /// ends. A store that fails now fails the push, and [left] waits on.
+  Future<void> _giveBackFirst(
+    CacheRepository store,
+    String uniqueKey,
+    _DispatchLocks left,
+  ) async {
+    await left.unique!.release();
+    left._released = true; // What still waits to give it back lets it be.
+    if (identical(_waiting[uniqueKey], left)) {
+      _waiting.remove(uniqueKey);
+    }
+    _unreleased.remove(left);
+    if (store.store case DatabaseStore(:final db, :final connection)) {
+      // A rollback of the transaction around this brings it back.
+      db.afterRollbackAtOnceOn(connection, () {
+        left._released = false;
+        return _giveBack(left);
+      });
+    }
+  }
 
   /// When a skipped dispatch of a unique lock was last told, by its key.
   final Map<String, DateTime> _skipsTold = {};
@@ -2690,7 +2711,7 @@ final class QueueManager {
     String connection,
     _DispatchLocks locks,
   ) async {
-    _releaseAgain(); // Here: this push has taken over the one of its id.
+    _releaseAgain(); // Here: that of its id is given back.
     try {
       if (locks.isLost) {
         final unique = locks.unique!;
@@ -3772,9 +3793,6 @@ final class _DispatchLocks {
   /// Whether there is nothing to give back: false again after a store that
   /// failed, which may still have the unique lock.
   bool _released = false;
-
-  /// Leaves the lock to another push, which has its owner.
-  void passOn() => _released = true;
 
   /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {

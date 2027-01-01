@@ -88,6 +88,9 @@ final class _Dying implements QueueDriver {
   /// What a push does before it fails.
   void Function()? refuses;
 
+  /// Whether the job is on the queue all the same: only the answer is lost.
+  bool queuesAnyway = false;
+
   @override
   String get name => 'dying';
   @override
@@ -100,6 +103,9 @@ final class _Dying implements QueueDriver {
   }) async {
     if (refuses case final refuses?) {
       refuses();
+      if (queuesAnyway) {
+        await _inner.push(payload, queue: queue, delay: delay);
+      }
       throw StateError('the queue is down');
     }
     return _inner.push(payload, queue: queue, delay: delay);
@@ -214,6 +220,20 @@ void main() {
       expect(await isFree(), isFalse);
       await workOne();
       expect(ran, [2]);
+      expect(await isFree(), isTrue);
+    });
+
+    test('the job of the push that failed is on the queue all the same: it '
+        'leaves the lock of the next dispatch alone', () async {
+      dying.queuesAnyway = true;
+      await outage();
+      expect(await push(2), isNotNull);
+      await workOne();
+      expect(ran, [1]);
+      expect(await isFree(), isFalse, reason: 'the second one still waits');
+      expect(await push(3), isNull);
+      await workOne();
+      expect(ran, [1, 2]);
       expect(await isFree(), isTrue);
     });
 
@@ -378,6 +398,46 @@ void main() {
       );
     });
     expect(await push(2), isNotNull);
+  });
+
+  test('a push that failed left its lock in the database: a rollback of the '
+      'next dispatch brings it back, and it is given back', () async {
+    await boot('dying', store: 'database');
+    Future<List<Object?>> owners() => app.run(
+      () async => [
+        for (final row in await DB.table('cache_locks').get()) row['owner'],
+      ],
+    );
+    await app.run(
+      () => DB.statement(
+        'CREATE TRIGGER keeps BEFORE DELETE ON cache_locks '
+        "BEGIN SELECT RAISE(ABORT, 'read only'); END",
+      ),
+    );
+    dying.refuses = () {};
+    await expectLater(push(1), throwsStateError);
+    dying.refuses = null;
+    final left = (await owners()).single;
+    await app.run(() => DB.statement('DROP TRIGGER keeps'));
+
+    List<Object?>? during;
+    await app.run(
+      () => expectLater(
+        DB.transaction(() async {
+          await Queue.push(const Report(2));
+          during = [
+            for (final row in await DB.table('cache_locks').get()) row['owner'],
+          ];
+          throw const FormatException('no');
+        }),
+        throwsFormatException,
+      ),
+    );
+    expect(during, hasLength(1));
+    expect(during, isNot([left]));
+    await pumpEventQueue();
+    expect(await owners(), isEmpty);
+    expect(await push(3), isNotNull);
   });
 
   test('queue and locks in one database: one transaction', () async {
