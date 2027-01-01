@@ -58,6 +58,7 @@ final class MySqlDriver
         DataExceptionErrors,
         RefusedValueErrors,
         ColumnSelect,
+        // ignore: invalid_use_of_internal_member
         EndsQueries,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
@@ -1751,9 +1752,10 @@ final class MySqlDriver
   int _lent = 0;
 
   /// What comes behind the query that is being asked ([_onReady] takes it).
-  QueryEnding<Object?>? _last;
+  _QueryEnding<Object?>? _last;
 
   @override
+  // ignore: invalid_use_of_internal_member
   set ending(QueryEnding<Object?>? ending) => _last = ending;
 
   /// The pool's connections lent out and free, and the statements still
@@ -1911,7 +1913,7 @@ final class MySqlDriver
     List<Object?> bindings, {
     required bool ownTransaction,
     required bool isQuery,
-    QueryEnding<Object?>? last,
+    _QueryEnding<Object?>? last,
   }) {
     _inFlight++;
     _lent++;
@@ -1950,7 +1952,7 @@ final class MySqlDriver
     FutureOr<T> ended(T value) => !ownTransaction && _isUnsaved(connection)
         ? _save(connection).then((_) => done(value), onError: failed)
         : done(value);
-    final behind = last is QueryEnding<T> ? last : null;
+    final behind = last is _QueryEnding<T> ? last : null;
     final ending = _Ending<T>(ended, failed, behind);
     final Future<T> running;
     try {
@@ -3240,6 +3242,9 @@ final class _StatementCounts {
   int evictions = 0;
 }
 
+// ignore: invalid_use_of_internal_member
+typedef _QueryEnding<T> = QueryEnding<T>;
+
 /// What is done behind the answer to a statement on a connection lent for it
 /// alone: the connection is given back, and then the caller is told.
 final class _Ending<T> {
@@ -3249,7 +3254,7 @@ final class _Ending<T> {
   final Future<T> Function(Object error, StackTrace stack) _error;
 
   /// What the caller of the driver has behind that.
-  final QueryEnding<T>? _last;
+  final _QueryEnding<T>? _last;
 
   FutureOr<T> value(T value) {
     final last = _last;
@@ -3271,7 +3276,7 @@ final class _Ending<T> {
   };
 
   /// [answer], and [last] behind it.
-  static Future<T> _behind<T>(Future<T> answer, QueryEnding<T> last) {
+  static Future<T> _behind<T>(Future<T> answer, _QueryEnding<T> last) {
     // Leads the trace that [last] takes of an error of the server on to who
     // awaits the query: the future they have goes on in this one.
     @pragma('vm:awaiter-link')
@@ -3285,7 +3290,7 @@ final class _Ending<T> {
 
   /// [told]: the closure that calls this has to hold it, for the trace.
   static Never _fail<T>(
-    QueryEnding<T> last,
+    _QueryEnding<T> last,
     Object error,
     StackTrace stack,
     Future<T> told,

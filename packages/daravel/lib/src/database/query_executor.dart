@@ -799,6 +799,7 @@ final class _NoConnectionLeft implements Exception {
 
 /// What is still to be done behind the answer to a query, before its caller is
 /// told: [value] with a result, [error] with what failed.
+@internal
 final class QueryEnding<T> {
   QueryEnding(this.value, this.error);
 
@@ -810,11 +811,14 @@ final class QueryEnding<T> {
 }
 
 /// A driver that waits for the answer to a query with a callback of its own,
-/// and can do what comes behind it there, without a future in between.
+/// and can do what comes behind it there, without a future in between. For the
+/// drivers of the framework.
+@internal
 abstract interface class EndsQueries {
   /// Set for the query that is asked next, and only while it is asked. Who
   /// takes it says so ([QueryEnding.isTaken]) before the call returns; else
-  /// whoever set it does it.
+  /// whoever set it does it. It is that of the query's own type: who takes it
+  /// asks for a `QueryEnding<int>` and the like by name.
   set ending(QueryEnding<Object?>? ending);
 }
 
