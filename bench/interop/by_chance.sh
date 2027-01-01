@@ -29,7 +29,7 @@ DART_IMAGE=${DART_IMAGE:-dart:stable}
 
 # Created here first: a directory Docker creates for a mount is root's.
 mkdir -p "$WORK" || exit 1
-docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src >/dev/null
+docker run --rm -v "$WORK:/w" "$DART_IMAGE" rm -rf /w/src >/dev/null || exit 1
 mkdir -p "$WORK/src" "$WORK/pub-cache" || exit 1
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
   --exclude=node_modules --exclude='docs/reviews' --exclude='docs/external-reviews' -cf - . |
@@ -91,7 +91,9 @@ DOCKER
       -e APP_ENV=local -e APP_KEY="base64:$(printf 'interop-key-%020d' 1 | base64)" \
       -e CACHE_STORE=array -e SESSION_DRIVER=array -e QUEUE_CONNECTION=sync -e LOG_CHANNEL=null \
       "$image" sh -c '
-        timeout 600 dart pub get >/tmp/pub.txt 2>&1 || { tail -5 /tmp/pub.txt; exit 2; }
+        # Twice: a download that hangs is not waited for.
+        timeout -k 15 240 dart pub get >/tmp/pub.txt 2>&1 ||
+          timeout -k 15 240 dart pub get >/tmp/pub.txt 2>&1 || { tail -5 /tmp/pub.txt; exit 2; }
         touch /tmp/chance.sqlite
         exec dart run bin/by_chance.dart --judge="php interop/by_chance.php" "$@"' sh \
       $PARTS --seed="$SEED" --cases="$CASES" --seconds="$SECONDS_EACH" ${CASE:+"--case=$CASE"} || status=1
