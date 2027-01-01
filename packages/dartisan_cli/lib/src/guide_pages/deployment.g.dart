@@ -113,9 +113,9 @@ code 64. Without `arguments:` a `--port=8080` is ignored. The one is
 [swap](#waiting-for-the-outcome).
 
 With `arguments: args`, a server that cannot start (its port is taken, a setting
-is wrong, a provider does not reach its database) writes one line, `Error: …`, to
-stderr and ends with exit code 1, since 1.38.0; `DARAVEL_DEBUG=true` adds the
-stack trace.
+is wrong, a provider does not reach its database) writes `Error: …` to stderr and
+ends with exit code 1, since 1.38.0. That is one line, or a list when the
+configuration check refuses settings; `DARAVEL_DEBUG=true` adds the stack trace.
 
 The bundle holds the executables and their libraries, not the files the
 server reads from disk. `--include` copies those in at the same relative

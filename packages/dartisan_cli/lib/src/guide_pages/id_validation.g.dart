@@ -674,9 +674,11 @@ batas yang diketahui:
 - **`bool`** adalah `boolean` dalam segala hal. Di Laravel, `required_if:flag,true`
   dan sejenisnya hanya mengenali field dengan rule `boolean`: di samping `bool`
   mereka membandingkan `"1"` dengan teks `true`.
-- **`exists` dan `unique` untuk list atau map** menolak, atau menghitung setiap
-  nilainya. Di Laravel objek kosong "already taken", dan list di dalam list
-  adalah error.
+- **`exists` dan `unique` untuk list atau map:** `exists` mencari setiap nilainya,
+  dan menolak yang memuat list atau map. `unique` hanya mencari nilai pertama,
+  seperti di Laravel: untuk sebuah list, pasang pada elemennya (`tags.*`). Yang
+  kosong lolos keduanya. Di Laravel objek kosong "already taken", dan list di
+  dalam list adalah error.
 - **`exists` dan `unique` untuk `1.0` dari JSON**, yaitu cara Dart menulis double
   yang bulat, mencari `1` di MySQL, dan di PostgreSQL untuk field dengan
   `integer` atau `numeric`. Selain itu yang dicari adalah `1.0`, yaitu bentuk

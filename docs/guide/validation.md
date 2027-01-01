@@ -636,8 +636,11 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
 - **`bool`** is `boolean` in every way. In Laravel `required_if:flag,true` and
   the like know a field with the rule `boolean` alone as one: beside `bool` they
   compare `"1"` with the text `true`.
-- **`exists` and `unique` of a list or map** refuse, or count each value. In
-  Laravel an empty object is "already taken", and a list in a list is an error.
+- **`exists` and `unique` of a list or map:** `exists` asks for every value of it,
+  and refuses one that holds a list or a map. `unique` looks for the first value
+  alone, as in Laravel: for a list, put it on the elements (`tags.*`). An empty
+  one passes both. In Laravel an empty object is "already taken", and a list in a
+  list is an error.
 - **`exists` and `unique` of a JSON `1.0`**, which is how Dart writes a whole
   double, look for `1` on MySQL, and on PostgreSQL for a field with `integer` or
   `numeric`. Otherwise they look for `1.0`, which is what such a value becomes
