@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -106,5 +107,70 @@ void main() {
     final task = schedule().call(() => ran.add('report')).named('report');
     await down();
     expect((await app.scheduler().runTask(task)).ran, isTrue);
+  });
+
+  group('a maintenance mode that', () {
+    /// A minute in which a wait of a second or more takes milliseconds.
+    Future<List<String?>> minute(Scheduler scheduler) async {
+      final results = await runZoned(
+        scheduler.run,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) =>
+              parent.createTimer(
+                zone,
+                duration >= const Duration(seconds: 1)
+                    ? const Duration(milliseconds: 20)
+                    : duration,
+                callback,
+              ),
+        ),
+      ).timeout(const Duration(seconds: 5));
+      return [for (final result in results) result.skipped];
+    }
+
+    for (final (fails, looksEach, failing)
+        in <(String, int, Future<bool> Function())>[
+          ('fails', 3, () => Future.error(StateError('the store is gone'))),
+          ('never answers', 1, () => Completer<bool>().future),
+        ]) {
+      test('$fails leaves the tasks as they were', () async {
+        final tasks = Schedule();
+        for (final name in ['one', 'two', 'three']) {
+          tasks.call(() => ran.add(name)).named(name);
+        }
+        tasks.call(() => ran.add('beat')).named('beat').evenInMaintenanceMode();
+        var looks = 0;
+        var look = failing;
+        final log = MemoryHandler();
+        final scheduler = Scheduler(
+          tasks,
+          environment: 'testing',
+          logger: Logger(minimumLevel: LogLevel.error, handlers: [log]),
+          isDownForMaintenance: () {
+            looks++;
+            return look();
+          },
+        );
+        const held = ['maintenance', 'maintenance', 'maintenance', null];
+
+        // Nobody knows: it may be in the middle of a migration.
+        expect(await minute(scheduler), held);
+        expect(ran, ['beat']);
+        expect((looks, log.records.length), (looksEach, looksEach));
+
+        for (final down in [false, true]) {
+          look = () async => down;
+          await minute(scheduler);
+          ran.clear();
+          look = failing;
+          expect(
+            await minute(scheduler),
+            down ? held : List.filled(4, null),
+            reason: 'what it said last holds',
+          );
+          expect(ran, down ? ['beat'] : ['one', 'two', 'three', 'beat']);
+        }
+      });
+    }
   });
 }
