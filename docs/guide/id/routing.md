@@ -577,7 +577,7 @@ ditulis dengan cara berbeda, percobaan itu tetap dihitung: orang yang login
 sebagai `Ana@x.io` tidak membebaskan orang yang mencoba `ana@x.io`.
 
 ## Percobaan ulang yang aman
-<!-- sha256:13991889b0ac -->
+<!-- sha256:241390cf28a2 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang

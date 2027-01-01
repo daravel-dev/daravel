@@ -808,7 +808,15 @@ Handler bisa berjalan dua kali untuk satu key bila
 - proses dimatikan setelah pesanan tersimpan dan sebelum jawabannya tersimpan,
 - lock-nya hilang selagi handler masih berjalan: store dimulai ulang dalam
   keadaan kosong, membuangnya, atau tidak bisa dihubungi lebih lama dari umur
-  lock itu, atau
+  lock itu,
+- server diam lebih lama dari umur lock itu, misalnya mesin virtual yang dijeda,
+  atau handler yang menghitung selama itu tanpa `await`: selama itu tidak ada
+  yang memperpanjang lock-nya. Pekerjaan seperti itu tempatnya di
+  [`Concurrency.run`](background.md) atau di sebuah job,
+- lock-nya ada di store `database`, yang memakai jam server masing-masing, dan jam
+  satu server lebih maju dari jam server lain sebanyak lebih dari dua pertiga
+  `lockFor:` (default 20 detik): lock itu dikiranya sudah habis. Samakan jam semua
+  server (NTP). `redis` memakai jamnya sendiri, atau
 - store mati setelah handler selesai, lebih lama dari waktu server terus
   mencoba.
 
