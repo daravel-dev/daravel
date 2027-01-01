@@ -79,13 +79,12 @@ final class Projection {
     for (final column in columns) {
       switch (column) {
         case SubSelect(:final alias):
-          outputs.add(alias);
+          _output(alias, null);
           aliases.add(alias);
         case RawExpression(:final sql):
-          for (final part in parts(
-            withoutComments(sql, dialect: dialect),
-            backslashEscapes: _backslashes,
-          )) {
+          final text = withoutComments(sql, dialect: dialect);
+          hasUnknown = hasUnknown || _mayHideEntries(text);
+          for (final part in parts(text, backslashEscapes: _backslashes)) {
             _entry(folded(part));
           }
         case String():
@@ -149,6 +148,30 @@ final class Projection {
   /// The names of the listed entries in the rows.
   final Set<String> outputs = {};
 
+  /// Whether the rows may have a name that is not among [outputs]: that of an
+  /// expression without `AS`, which the database gives or the text hides
+  /// (`nick 'name'`, `posts.name::text`, `(posts).*`).
+  bool hasUnknown = false;
+
+  /// What has each of [outputs], in lower case: a column with its table, or
+  /// null for an expression.
+  final Map<String, Set<String?>> _named = {};
+
+  /// Whether [sql], a raw entry without its comments, may have more entries
+  /// than [parts] finds: a quote may begin or end where it sees none (behind a
+  /// backslash, between dollars, in the brackets of a name), and so may a
+  /// comment (`/*! ... */` is none to MySQL, nor is `1--1`).
+  bool _mayHideEntries(String sql) =>
+      sql.contains('--') ||
+      sql.contains('/*') ||
+      sql.contains('*/') ||
+      switch (dialect) {
+        SqlDialect.postgres => sql.contains(r'\') || sql.contains(r'$'),
+        SqlDialect.mysql || SqlDialect.mariadb => sql.contains(r'\'),
+        SqlDialect.sqlite => sql.contains('['),
+        _ => true,
+      };
+
   static const String _q = r'''[`"]?''';
   // An identifier: not a number (`1 AS one` reads no column).
   static const String _name = r'([A-Za-z_]\w*)';
@@ -165,6 +188,11 @@ final class Projection {
   static final RegExp _implicitAlias = RegExp(
     '^(.*[\\w)\'"`])\\s+$_q(\\w+)$_q\$',
     dotAll: true,
+  );
+  // The number of a row, which SQLite calls by the name of the key.
+  static final RegExp _rowNumber = RegExp(
+    '(?:^|\\.)$_q(?:rowid|oid|_rowid_)$_q\$',
+    caseSensitive: false,
   );
   static const Set<String> _keywords = {
     'and', 'asc', 'case', 'desc', 'distinct', 'else', 'end', 'false', 'in', //
@@ -184,10 +212,20 @@ final class Projection {
     }
     if (_reference.firstMatch(text) case final match?) {
       _output(match[2] ?? match[1]!, _qualified(match));
+      // `"name"` is a text to MySQL, and PostgreSQL has called `true` `bool`.
+      hasUnknown =
+          hasUnknown ||
+          _keywords.contains(text.toLowerCase()) ||
+          (_backslashes && text.contains('"')) ||
+          (dialect == SqlDialect.sqlite && _rowNumber.hasMatch(text));
       return;
     }
+    final named = _alias.firstMatch(text);
+    // Without `AS` the last word may be one of the expression
+    // (`posts.name::character varying`).
+    hasUnknown = hasUnknown || named == null;
     final aliased =
-        _alias.firstMatch(text) ??
+        named ??
         switch (_implicitAlias.firstMatch(text)) {
           final match? when !_keywords.contains(match[2]!.toLowerCase()) =>
             match,
@@ -226,6 +264,7 @@ final class Projection {
 
   void _output(String name, String? source) {
     outputs.add(name);
+    (_named[name.toLowerCase()] ??= {}).add(source);
     if (source != null) {
       sources.putIfAbsent(source, () => name);
     }
@@ -273,17 +312,25 @@ final class Projection {
 
   /// Whether what the rows have under the name of [column], which is written
   /// with its table, is that column for certain: nothing else that is selected
-  /// may give that name too. [hasJoins] tells whether the query joins tables.
+  /// may give that name too, and nothing may have a name that is not known.
+  /// [hasJoins] tells whether the query joins tables.
   bool holdsAlone(String column, {required bool hasJoins}) {
     final dot = column.lastIndexOf('.');
     final of = column.substring(0, dot);
     final name = column.substring(dot + 1);
-    return (sources[column] == name || wildcards.contains(of)) &&
+    final named = _named[name.toLowerCase()];
+    return !hasUnknown &&
+        (sources[column] == name || wildcards.contains(of)) &&
         !(isOfAllTables && hasJoins) &&
         wildcards.every((table) => table == of) &&
-        !aliases.contains(name) &&
-        !sources.entries.any((e) => e.value == name && e.key != column);
+        (named == null || named.every((source) => source == column));
   }
+
+  /// Whether one of these entries may have the name [alias] in the rows.
+  bool mayName(String alias) =>
+      hasUnknown ||
+      wildcards.isNotEmpty ||
+      _named.containsKey(alias.toLowerCase());
 
   /// [sql] split at its commas outside parentheses, quotes and comments
   /// (`/* */`, `--`); with [backslashEscapes] (MySQL) a backslash escapes

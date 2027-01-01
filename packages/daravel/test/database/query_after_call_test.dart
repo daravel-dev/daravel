@@ -60,6 +60,35 @@ void main() {
     ..offset(1)
     ..from('others');
 
+  /// A second query is asked where the rows do not have what `select()` named
+  /// with a star.
+  test('a column that the rows lack is read as called', () async {
+    await db.table('others').insert([
+      for (var id = 1; id <= 6; id++) {'id': id, 'shop_id': id, 'name': 'o$id'},
+    ]);
+    await db.statement('ALTER TABLE others ADD COLUMN mail TEXT');
+    await db.statement("UPDATE others SET mail = 'm' || id");
+    for (final (read, answer)
+        in <(Future<Object?> Function(QueryBuilder), Object?)>[
+          ((q) => q.pluck('mail'), ['m1', 'm3', 'm5']),
+          ((q) => q.pluck('mail', 'items.id'), {1: 'm1', 3: 'm3', 5: 'm5'}),
+          ((q) => q.value<String>('mail'), 'm1'),
+        ]) {
+      final query = db
+          .table('items')
+          .join('others', 'others.id', '=', 'items.id')
+          .where('items.shop_id', 1)
+          .orderBy('items.id')
+          .select(['items.*']);
+      final reading = read(query);
+      query
+        ..orWhere('items.shop_id', 2)
+        ..reorder('items.id', 'desc')
+        ..offset(1);
+      expect(await reading, answer);
+    }
+  });
+
   group('a read runs as called:', () {
     final reads = <String, (Future<Object?> Function(QueryBuilder), Object?)>{
       'get': ((q) async => ids(await q.get()), [1, 3, 5]),

@@ -201,6 +201,51 @@ void main() {
     expect((await failed.find(job.uuid))?.id, 1);
   });
 
+  test('migrate names what each of them lacks, and how to add it', () async {
+    for (final sql in [
+      'CREATE TABLE cache (key TEXT PRIMARY KEY, expiration INTEGER)',
+      'CREATE TABLE cache_locks (key TEXT PRIMARY KEY, expiration INTEGER)',
+      'CREATE TABLE jobs (id INTEGER PRIMARY KEY, queue TEXT, payload TEXT, '
+          'attempts INTEGER, available_at INTEGER, created_at INTEGER)',
+      // No batch is made here: only what pruning reads is asked for.
+      'CREATE TABLE job_batches (id TEXT PRIMARY KEY, created_at INTEGER, '
+          'finished_at INTEGER)',
+    ]) {
+      await db.statement(sql);
+    }
+    final told = <String>[];
+    Future<void> migrate() => IOOverrides.runZoned(
+      Migrator(db, migrations).run,
+      stderr: () => _Told(told),
+    );
+
+    await migrate();
+
+    expect(
+      [
+        for (final line in told)
+          RegExp(r'\[(\w+)\] was made without (.*?), which')
+              .firstMatch(line)
+              ?.group(0),
+      ],
+      [
+        for (final (table, column) in [
+          ('cache', 'value'),
+          ('cache_locks', 'owner'),
+          ('jobs', 'reserved_at'),
+          ('job_batches', 'cancelled_at'),
+        ])
+          '[$table] was made without [$column], which',
+      ],
+    );
+    for (final line in told.toList()) {
+      await db.statement(line.split('run: ').last);
+    }
+    told.clear();
+    await migrate();
+    expect(told, isEmpty);
+  });
+
   test('a rollback leaves those with rows', () async {
     final migrator = Migrator(db, migrations);
     await migrator.run();

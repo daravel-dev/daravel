@@ -130,6 +130,24 @@ void main() {
     },
   );
 
+  testThen(
+    'Http.sequence() of a setUpAll begins anew behind a test',
+    before: () => Http.fake({
+      '*a.test/*': Http.sequence([Http.response('one'), Http.response('two')])
+          .whenEmpty(Http.response('none')),
+    }),
+    body: () async {
+      for (final body in ['one', 'two', 'none']) {
+        expect((await Http.get('http://a.test/')).body, body);
+      }
+    },
+    after: () async {
+      for (final body in ['one', 'two', 'none']) {
+        expect((await Http.get('http://a.test/')).body, body);
+      }
+    },
+  );
+
   group('faked once for a group:', () {
     late MemoryDisk shared;
     late MailFake mail;

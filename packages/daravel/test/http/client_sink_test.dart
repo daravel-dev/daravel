@@ -111,6 +111,29 @@ void main() {
       });
     });
 
+    test('a file that cannot be looked for goes too, and the error is that of '
+        'the download', () async {
+      await app.run(() async {
+        Http.fake({'*': Http.response('a body')});
+        final file = File('${temp.path}/a.bin');
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Http.sinkToFile(file).get('https://h.test/a'),
+            throwsA(
+              isA<FileSystemException>().having(
+                (error) => error.message,
+                'message',
+                'disk full',
+              ),
+            ),
+          ),
+          createFile: (path) =>
+              _Held(Zone.root.run(() => File(path)), isHidden: true),
+        );
+        expect(leftIn(temp), isEmpty);
+      });
+    });
+
     test('a stream stub is written as it comes', () async {
       await app.run(() async {
         Http.fake({
@@ -570,25 +593,49 @@ final class _ThrowingDisk implements Disk {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// A file that Windows does not delete before the fifth try.
+/// A file that Windows does not delete before the fifth try; one that
+/// [isHidden] it does not even look for, and its disk is full.
 final class _Held implements File {
-  _Held(this._file);
+  _Held(this._file, {this.isHidden = false});
 
   final File _file;
+  final bool isHidden;
   int _tries = 0;
 
   @override
   String get path => _file.path;
   @override
-  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
-      _file.open(mode: mode);
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    final opened = await _file.open(mode: mode);
+    return isHidden ? _Full(opened) : opened;
+  }
+
   @override
-  Future<bool> exists() => _file.exists();
+  Future<bool> exists() async =>
+      isHidden ? throw FileSystemException('denied', path) : _file.exists();
   @override
   Future<FileSystemEntity> delete({bool recursive = false}) async =>
       ++_tries < 5
       ? throw PathAccessException(path, const OSError('in use', 32))
       : _file.delete();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// An open file that takes nothing.
+final class _Full implements RandomAccessFile {
+  _Full(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) async => throw const FileSystemException('disk full');
+  @override
+  Future<void> close() => _file.close();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -2597,15 +2597,7 @@ final class CreateJobsTable extends Migration implements KeepsTables {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.createIfNotExists('jobs', (table) {
-      table.id();
-      table.string('queue').index();
-      table.longText('payload');
-      table.tinyInteger('attempts').unsigned();
-      table.unsignedInteger('reserved_at').nullable();
-      table.unsignedInteger('available_at');
-      table.unsignedInteger('created_at');
-    });
+    await schema.createIfNotExists('jobs', _defineJobs);
     await schema.createIfNotExists('job_batches', (table) {
       table.string('id').primary();
       table.string('name');
@@ -2621,6 +2613,16 @@ final class CreateJobsTable extends Migration implements KeepsTables {
     await schema.createIfNotExists('failed_jobs', _defineFailedJobs);
   }
 
+  static void _defineJobs(Blueprint table) {
+    table.id();
+    table.string('queue').index();
+    table.longText('payload');
+    table.tinyInteger('attempts').unsigned();
+    table.unsignedInteger('reserved_at').nullable();
+    table.unsignedInteger('available_at');
+    table.unsignedInteger('created_at');
+  }
+
   static void _defineFailedJobs(Blueprint table) {
     table.id();
     table.string('uuid').unique();
@@ -2631,11 +2633,18 @@ final class CreateJobsTable extends Migration implements KeepsTables {
     table.timestamp('failed_at').useCurrent();
   }
 
-  /// `jobs` and `job_batches` have had the same columns in every release.
+  /// Of `job_batches` only what [DatabaseBatchRepository] goes by.
   @internal
   @override
-  Future<List<String>> lacking(SchemaBuilder schema) =>
-      schema.lacking('failed_jobs', _defineFailedJobs);
+  Future<List<String>> lacking(SchemaBuilder schema) async => [
+    ...await schema.lacking('jobs', _defineJobs),
+    ...await schema.lacking('job_batches', (table) {
+      table.integer('cancelled_at').nullable();
+      table.integer('created_at');
+      table.integer('finished_at').nullable();
+    }),
+    ...await schema.lacking('failed_jobs', _defineFailedJobs),
+  ];
 
   /// Drops those without rows that no migration of Laravel's is recorded to
   /// have made: [up] keeps the ones it finds. Its migration of `jobs` makes all

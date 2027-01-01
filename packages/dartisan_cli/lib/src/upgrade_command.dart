@@ -858,9 +858,9 @@ final RegExp _down = RegExp(
 /// `APP_PROCESSES` above 1, `SERVER_SWAP=true` or `--processes` above 1, also as
 /// Kubernetes has a variable (`name:` and `value:`); not in a comment.
 final RegExp _launcher = RegExp(
-  r'''^(?!\s*(?:#|//)).*?(?:\bAPP_PROCESSES["']?(?:\s*[=:]|\s+value:)|'''
+  r'''^(?![^\S\r\n]*(?:#|//)).*?(?:\bAPP_PROCESSES["']?(?:\s*[=:]|\s+value:)|'''
   r'''--processes["']?[=,\s])\s*["']?(?:[2-9]|[1-9]\d)|'''
-  r'''^(?!\s*(?:#|//)).*?\bSERVER_SWAP["']?(?:\s*[=:]|\s+value:)\s*["']?true\b''',
+  r'''^(?![^\S\r\n]*(?:#|//)).*?\bSERVER_SWAP["']?(?:\s*[=:]|\s+value:)\s*["']?true\b''',
   multiLine: true,
   caseSensitive: false,
 );

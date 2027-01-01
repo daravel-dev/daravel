@@ -244,6 +244,31 @@ void _tests(TestServer server) {
     });
   });
 
+  test('a rollback leaves an empty table that another application has '
+      'recorded there under the same name', () async {
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await at(_second, (other) async {
+        await Migrator(other, const [CreateSessionsTable()]).run();
+      });
+      await App.make<Migrator>().run();
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db, 'second'), ['sessions']);
+    });
+  });
+
+  test('a rollback drops the empty tables on a second connection to the '
+      'database of the migrations', () async {
+    _second = _main;
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await App.make<Migrator>().run();
+      expect(await tablesOn(db), _tables);
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db), isEmpty);
+    });
+  });
+
   test('a rollback leaves a table with rows on another connection, and the '
       'log says how to drop it', () async {
     const kept = ['broadcast_servers', 'horizon_monitored_tags', 'sessions'];

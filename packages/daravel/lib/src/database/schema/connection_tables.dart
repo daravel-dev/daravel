@@ -98,9 +98,15 @@ mixin ConnectionTables on Migration {
 
   Future<void> _dropIfEmpty(SchemaBuilder on, String table) async {
     if (await _isEmpty(on, table)) {
+      final config = Container.current.make<DatabaseManager>().config;
+      final recorded = config.connections[config.defaultConnection];
+      final there = config.connections[_elsewhere];
       await on.dropUnlessFilled(
         table,
-        by: name,
+        // Of another database the same name is another application's record.
+        by: recorded != null && (there?.readsTablesOf(recorded) ?? false)
+            ? name
+            : null,
         madeWith: laravelTablesMadeWith,
       );
     }

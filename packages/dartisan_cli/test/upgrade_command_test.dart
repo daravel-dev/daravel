@@ -1141,6 +1141,16 @@ class PlainMail extends Mailable with ShouldQueue {
       ]);
     });
 
+    test('a long stretch of empty lines is read once for that', () {
+      write('deploy.sh', '${'\n' * 100000}# APP_PROCESSES=4\n');
+      write('start.sh', '\n\n  \n\tAPP_PROCESSES=4 bin/server\n');
+      final watch = Stopwatch()..start();
+      expect(upgradeNotes(project.path, from: '1.37.0', to: '1.38.0'), [
+        startsWith('start.sh: a server with APP_PROCESSES'),
+      ]);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
     test('an .env that is a link to a shared one is read for that', () {
       final outside = Directory.systemTemp.createTempSync('upgrade_shared');
       addTearDown(() => outside.deleteSync(recursive: true));

@@ -328,14 +328,19 @@ final class HttpClientFactory {
     breakers.clear();
   }
 
-  /// Remembers the fake in place, its stubs, what it has recorded and
-  /// [preventStrayRequests]; the returned function puts them back. A fake that
+  /// Remembers the fake in place, its stubs, how far a [ResponseSequence] of
+  /// them has come, what the fake has recorded and [preventStrayRequests]; the
+  /// returned function puts them back. A fake that
   /// goes takes the failures with it that [PendingRequest.breaker] counted
   /// (`refreshDatabase` of `daravel_test`).
   @internal
   void Function() hold() {
     final fake = _fake;
     final stubs = {...?fake?._stubs};
+    final putBack = [
+      for (final sequence in stubs.values.whereType<ResponseSequence>())
+        sequence._hold(),
+    ];
     final recorded = [...?fake?.recorded];
     final preventStray = _preventStray;
     return () {
@@ -346,6 +351,9 @@ final class HttpClientFactory {
       fake?._stubs
         ?..clear()
         ..addAll(stubs);
+      for (final sequence in putBack) {
+        sequence();
+      }
       fake?.recorded
         ?..clear()
         ..addAll(recorded);
@@ -2239,6 +2247,18 @@ final class ResponseSequence {
   /// Whether every response was used.
   bool get isEmpty => _responses.isEmpty;
 
+  /// Remembers what is left; the returned function puts it back.
+  void Function() _hold() {
+    final left = [..._responses];
+    final whenEmpty = _whenEmpty;
+    return () {
+      _responses
+        ..clear()
+        ..addAll(left);
+      _whenEmpty = whenEmpty;
+    };
+  }
+
   /// The next response; throws when there is none left.
   ClientResponse next() {
     if (_responses.isNotEmpty) {
@@ -2467,8 +2487,10 @@ final class _FileSink implements _Sink {
       try {
         await temp.delete();
         return;
+      } on io.PathNotFoundException {
+        return;
       } on Object {
-        if (pause > 400 || !await temp.exists()) {
+        if (pause > 400) {
           return;
         }
       }

@@ -73,6 +73,8 @@ final class TimeLimit {
     if (identical(_passed, passed) || _passed == passed) {
       _passed = null;
       _more = null;
+      // A connection that rests would keep the request it ran for.
+      _zone = Zone.root;
     }
   }
 
@@ -125,8 +127,10 @@ final class TimeLimit {
       _wake(now);
       return;
     }
+    final zone = _zone;
     _passed = null;
     _more = null;
-    _zone.runGuarded(passed);
+    _zone = Zone.root;
+    zone.runGuarded(passed);
   }
 }
