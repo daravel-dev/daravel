@@ -7,6 +7,9 @@ import 'package:daravel/daravel.dart';
 /// failed_start_test.dart: the settings come from the environment, and
 /// the arguments go to `Application.serveWith`. With `ASKS_DATABASE` a
 /// provider starts a timer and reads a table while the application boots.
+///
+/// With `THEN=serve` it is a program that takes the next port after a start
+/// that failed, and with `THEN=work` one that has something else to do.
 final class _AsksDatabase extends ServiceProvider {
   @override
   Future<void> boot(Container container) async {
@@ -36,5 +39,19 @@ Application createApp() =>
         .create();
 
 Future<void> main(List<String> arguments) async {
-  exitCode = await Application.serveWith(createApp, arguments: arguments);
+  switch (Platform.environment['THEN']) {
+    case 'serve':
+      exitCode = await Application.serveWith(createApp, arguments: arguments);
+      exitCode = await Application.serveWith(
+        createApp,
+        port: int.parse(Platform.environment['APP_PORT']!) + 1,
+        arguments: arguments,
+      );
+    case 'work':
+      final code = await Application.serveWith(createApp, arguments: arguments);
+      await Future<void>.delayed(const Duration(seconds: 4));
+      stdout.writeln('went on after $code');
+    default:
+      exitCode = await Application.serveWith(createApp, arguments: arguments);
+  }
 }

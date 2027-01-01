@@ -112,6 +112,39 @@ void main() {
     expect(await failed({'ASKS_DATABASE': '1'}), saysOnly('pgsql'));
   });
 
+  test('a program that serves on another port then is not ended', () async {
+    final other = await ServerSocket.bind('127.0.0.1', port);
+    addTearDown(other.close);
+    final server = await start({'THEN': 'serve'});
+    addTearDown(() async {
+      server.kill(ProcessSignal.sigkill);
+      await server.exitCode;
+    });
+    unawaited(server.stdout.drain<void>());
+    await server.stderr
+        .transform(utf8.decoder)
+        .firstWhere((said) => said.contains('port = $port'));
+    // The process had a second to end, and two more.
+    final ended = await server.exitCode
+        .then<int?>((code) => code)
+        .timeout(const Duration(seconds: 5), onTimeout: () => null);
+    expect(ended, isNull);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final request = await client.get('127.0.0.1', port + 1, '/api');
+    expect((await request.close()).statusCode, 200);
+  });
+
+  test('a program with other work after it is not ended', () async {
+    final other = await ServerSocket.bind('127.0.0.1', port);
+    addTearDown(other.close);
+    final server = await start({'THEN': 'work'});
+    unawaited(server.stderr.drain<void>());
+    final said = server.stdout.transform(utf8.decoder).join();
+    expect(await server.exitCode, 0);
+    expect(await said, contains('went on after 1'));
+  });
+
   test('DARAVEL_DEBUG=true keeps the stack trace', () async {
     expect(
       await failed({'APP_ISOLATES': 'many', 'DARAVEL_DEBUG': 'true'}),

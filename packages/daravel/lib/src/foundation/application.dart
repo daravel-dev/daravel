@@ -3210,7 +3210,9 @@ final class Application {
   /// not reach its database) is one line on stderr and the exit code 1, as
   /// `dartisan serve` has it ([commandFailureReport]; `DARAVEL_DEBUG=true`
   /// adds the stack trace). Without them the error is thrown, as is one that
-  /// is not reported that way.
+  /// is not reported that way. A program that sets its `exitCode` to that 1
+  /// and is still running a second later, by what the failed start left, is
+  /// ended, unless it has called this again.
   ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
@@ -3299,9 +3301,15 @@ final class Application {
         }
         _writeToStderr(report);
         // Thrown, the error would end the process, whatever the boot left
-        // running. Not where a program runs this in an isolate of its own.
+        // running. Not where a program runs this in an isolate of its own,
+        // nor where it does not end with what this returns.
         if (Isolate.current.debugName == 'main') {
-          await ExitBackstop.arm(const Duration(seconds: 1), 1, () async {});
+          await ExitBackstop.arm(
+            const Duration(seconds: 1),
+            1,
+            () async {},
+            ifFailed: true,
+          );
         }
         return 1;
       }
@@ -3324,6 +3332,8 @@ final class Application {
       );
     }
     concurrency?.checkBounds('concurrency');
+    // A server before this one may have ended, or failed to start.
+    ExitBackstop.disarm();
     final guard = ServeGuard();
     final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
