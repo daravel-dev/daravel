@@ -58,6 +58,9 @@ final class SwitchedStore implements CacheStore {
   bool waits = false;
   final Completer<void> goesOn = Completer<void>();
 
+  /// Done when that write has its answer, or has failed.
+  final Completer<void> answered = Completer<void>();
+
   /// The key whose write is done at once, and answered with [goesOn].
   String? answersLate;
   final List<Future<void> Function()> late = [];
@@ -69,10 +72,12 @@ final class SwitchedStore implements CacheStore {
     }
     if (key != null && key == hangs) {
       waits = true;
-      return goesOn.future.then((_) {
-        hangs = null;
-        return _write(run, key);
-      });
+      return goesOn.future
+          .then((_) {
+            hangs = null;
+            return _write(run, key);
+          })
+          .whenComplete(answered.complete);
     }
     if (key != null && key == answersLate) {
       return run().then((done) => goesOn.future.then((_) => done));
@@ -453,8 +458,10 @@ void main() {
           ..refuses = list;
         await change();
         shared.goesOn.complete();
-        // The older one fails while its own hour is not over yet.
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // The older one fails while its own hour is not over yet. What the
+        // registrar does about it follows in the same turn of the event loop.
+        await shared.answered.future;
+        await pumpEventQueue();
         // Now it is, and that of the newer one is not.
         wall = wall.add(const Duration(minutes: 2));
         await Future<void>.delayed(const Duration(milliseconds: 2500));
