@@ -51,6 +51,17 @@ final class _Dues {
   bool get isNotEmpty => _heap.isNotEmpty;
   _Entry get first => _heap.first;
 
+  /// Those of [entries] that expire.
+  _Dues.of(Iterable<_Entry> entries) {
+    for (final entry in entries) {
+      if (entry.expiresAt != null) {
+        entry.place = _heap.length;
+        _heap.add(entry);
+      }
+    }
+    _order();
+  }
+
   /// Adds [entry], or moves it after its time has changed.
   void put(_Entry entry) {
     if (entry.place < 0) {
@@ -105,8 +116,12 @@ final class _Dues {
       }
     }
     _heap = kept;
-    for (var i = kept.length ~/ 2 - 1; i >= 0; i--) {
-      _sink(kept[i]);
+    _order();
+  }
+
+  void _order() {
+    for (var i = _heap.length ~/ 2 - 1; i >= 0; i--) {
+      _sink(_heap[i]);
     }
   }
 
@@ -299,20 +314,10 @@ final class MemoryStore
     return _oldest.removeLast();
   }
 
-  _Dues _allDues() {
-    final dues = _Dues();
-    for (final entry in _entries.values) {
-      if (entry.expiresAt != null) {
-        dues.put(entry);
-      }
-    }
-    return dues;
-  }
-
   /// Removes expired entries until there is room, or none is left; a few more
   /// than that, but never all at once when many have expired together.
   void _removeDue() {
-    final dues = _dues ??= _allDues();
+    final dues = _dues ??= _Dues.of(_entries.values);
     final now = _now;
     for (
       var removed = 0;

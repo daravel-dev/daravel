@@ -14,6 +14,8 @@ enum LoopTurn { refused, done, atWork }
 /// How much a worker begins in one turn of the event loop, before it sees to
 /// what has come meanwhile: the reply of a database, a timer, others who
 /// connect. That is [most] at the most, and no more after [us] microseconds.
+/// Who is done at once, without waiting for anything, does not count for
+/// [most]: only the time ends a turn of those.
 @internal
 enum TurnSize {
   /// For `dart:io`. A client that connects takes several turns there, to be

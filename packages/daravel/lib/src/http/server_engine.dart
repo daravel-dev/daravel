@@ -660,9 +660,11 @@ final class ServeOptions {
 
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
-  /// is refused at once with `503 Service Unavailable` and `Retry-After`,
-  /// before routing, middleware or a request scope run, so an overloaded
-  /// worker fails fast instead of queueing until every client times out.
+  /// is refused with `503 Service Unavailable` and `Retry-After`, before
+  /// routing, middleware or a request scope run, so an overloaded worker fails
+  /// fast instead of queueing until every client times out. That is at once,
+  /// but for those an engine has read together (the native one): they have a
+  /// turn of the event loop more, in which the ones before them may end.
   /// The health probes are never refused. `null` (the default) sets no
   /// limit. Under a supervisor the limit is per worker, so the server
   /// takes up to `APP_ISOLATES × HTTP_MAX_IN_FLIGHT` requests at once.
