@@ -155,7 +155,20 @@ final class DatabaseTransfer {
   /// sees what was written before it, and the tables are not of one moment. Nor
   /// are they kept from a `TRUNCATE` there: `LOCK TABLE ... IN ACCESS SHARE
   /// MODE` does that, before the first query of the transaction.
-  Future<TransferReport> run({bool dryRun = false}) async {
+  Future<TransferReport> run({bool dryRun = false}) =>
+      // Another for each run: what it reads with is its own.
+      DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: migrations,
+        migrate: migrate,
+        truncate: truncate,
+        tables: tables,
+        chunk: chunk,
+        log: log,
+      )._run(dryRun: dryRun);
+
+  Future<TransferReport> _run({required bool dryRun}) async {
     // What the callback writes is no part of a transaction of the copy.
     final log = this.log;
     _tell = log == null ? null : Zone.current.bindUnaryCallback(log);
