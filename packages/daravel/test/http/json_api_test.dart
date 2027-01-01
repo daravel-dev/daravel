@@ -326,6 +326,31 @@ final class ChainedArticleResource extends JsonApiResource<Article> {
   };
 }
 
+/// Leads to [shared] by itself (`next`) and over another (`way.next`).
+final class _TwoWays extends JsonApiResource<Author> {
+  _TwoWays(super.resource, this.shared, {required this.longFirst});
+  final JsonApiResource<Author> shared;
+  final bool longFirst;
+
+  @override
+  String toType(Request? request) => 'authors';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) {
+    JsonApiRelationship<Author> to(JsonApiResource<Author> Function() next) =>
+        JsonApiRelationship<Author>(
+          AuthorResource.new,
+          resolver: (_) => next(),
+        );
+    final next = MapEntry('next', to(() => shared));
+    final way = MapEntry(
+      'way',
+      to(() => _TwoWays(Author()..setAttr('id', 9), shared, longFirst: false)),
+    );
+    return Map.fromEntries(longFirst ? [way, next] : [next, way]);
+  }
+}
+
 /// Its declaration holds the author that is loaded when it is made.
 final class HoldingResource extends JsonApiResource<Article> {
   HoldingResource(super.resource);
@@ -881,6 +906,32 @@ void main() {
         // Loaded, so it is there whatever the depth.
         'authors 4',
       ]);
+    });
+
+    test('from the shorter of two ways to one resource', () {
+      JsonApiResource.maxRelationshipDepth(2);
+      for (final longFirst in [true, false]) {
+        ChainedResource.made = 0;
+        final shared = ChainedResource(
+          Author()
+            ..setAttr('id', 2)
+            ..setRelation('next', null),
+        );
+        final payload = _TwoWays(
+          Author()..setAttr('id', 1),
+          shared,
+          longFirst: longFirst,
+        ).toPayload(Request.fake(query: {'include': 'next,way.next'}));
+        expect(
+          [
+            for (final object
+                in (payload['included']! as List).cast<Map<String, Object?>>())
+              object['id'],
+          ],
+          unorderedEquals(['2', '9', '3']),
+          reason: 'the long way first: $longFirst',
+        );
+      }
     });
   });
 

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../../database/orm/model.dart';
 import '../../database/orm/model_collection.dart';
 import '../../database/orm/relations.dart';
@@ -149,8 +151,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   /// Set on included resources: what is loaded shows as well.
   bool _includesLoaded = false;
 
-  /// How many relationships lead to it from the resource that was returned.
-  int _level = 0;
+  /// How many relationships lead to it from the resource that was returned, the
+  /// shortest way; null for that one.
+  int? _level;
 
   List<_Include>? _includes;
 
@@ -190,7 +193,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         query.declared.remove(this) ?? toRelationships(query.request);
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
-    final level = _level;
+    final level = (_level ?? 0) + 1;
     for (final MapEntry(key: name, value: relationship) in declared.entries) {
       // What is loaded has an end. A resolver may make its models anew, each
       // with the next: it is followed as deep as a request can ask.
@@ -198,7 +201,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
           requested[name] ??
           (_includesLoaded &&
                   model.relationLoaded(name) &&
-                  (!relationship.isCustom || level < _depth)
+                  (!relationship.isCustom || level <= _depth)
               ? .none
               : null);
       if (nested == null) {
@@ -213,7 +216,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
       }) {
         included
           .._requested = nested
-          .._level = level + 1;
+          .._level = min(included._level ?? level, level);
         if (!nested.isEmpty) {
           included
             .._includesLoaded = true
