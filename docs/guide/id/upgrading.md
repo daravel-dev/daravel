@@ -112,6 +112,9 @@ pun.
 - **Isi `balanceCooldown` sebuah plan Horizon dengan nilai di atas 0, dan `HORIZON_KILL_GRACE` dengan 0 atau lebih**
   (`git grep -n "balanceCooldown"`). Nilai lain menghentikan start. Dulu akibatnya loop tanpa jeda, dan job yang
   dihentikan paksa sebelum timeout-nya.
+- **Tulis `REDIS_MAX_IN_FLIGHT` sebagai 1 atau lebih, dan `REDIS_CONNECT_TIMEOUT` di atas 0** (`daravel_redis`).
+  Nilai lain menghentikan start; 0 di sana tidak pernah berarti "tanpa batas", dan tidak ada perintah yang sampai
+  ke Redis.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.
