@@ -250,7 +250,9 @@ fn what_a_forced_end_cuts_off() {
 
 #[test]
 fn clients_that_leave_are_gone_but_for_who_was_being_answered() {
-    let mut lab = Lab::new();
+    // None of them is ended by the clock, however long the large answer takes.
+    let long = Duration::from_secs(30);
+    let mut lab = Lab::with(|l| (l.idle, l.head, l.body, l.stall) = (long, long, long, long));
     let (unused, mut idle, mut half, mut asked) = (lab.client(), lab.client(), lab.client(), lab.client());
     let mut writing = lab.client();
     idle.write_all(GET).unwrap();
