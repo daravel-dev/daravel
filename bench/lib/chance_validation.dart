@@ -290,11 +290,12 @@ final class ValidationByChance implements Chance {
     final keys = [...rules.keys];
     for (final (i, key) in keys.indexed) {
       // Laravel leaves what is excluded in sight of the rules after it, and
-      // `required_if:flag,true` knows a `boolean` by this name alone.
+      // `required_if:flag,true` knows a `boolean` by this name alone, also
+      // where the field names itself.
       if (names[i].any({..._excluding, 'bool'}.contains) &&
           texts.indexed.any(
             (other) =>
-                other.$1 != i &&
+                (other.$1 != i || names[i].contains('bool')) &&
                 other.$2.any(
                   (rule) => rule
                       .split(RegExp('[:,]'))
@@ -311,6 +312,17 @@ final class ValidationByChance implements Chance {
         return false;
       }
       final isNumber = names[i].any(_numbers.contains);
+      // Laravel does not find the rules of a key with a dot when it writes the
+      // size that the field was compared with.
+      if (isNumber &&
+          key.contains(r'\.') &&
+          names[i].any(const {'gt', 'gte', 'lt', 'lte'}.contains)) {
+        return false;
+      }
+      if (names[i].any(const {'array', 'list'}.contains) &&
+          _meetsNothing(data, key, keys)) {
+        return false;
+      }
       for (final value in _at(data, key)) {
         if (!_isFair(texts[i], names[i], isNumber, value, data)) {
           return false;
@@ -318,6 +330,31 @@ final class ValidationByChance implements Chance {
       }
     }
     return true;
+  }
+
+  /// Whether an element under [key] is met by none of the rules for what is
+  /// below it. Laravel gives the whole of it then, Daravel none of its keys.
+  static bool _meetsNothing(
+    Map<String, Object?> data,
+    String key,
+    List<String> keys,
+  ) {
+    final below = [
+      for (final other in keys)
+        if (other.startsWith('$key.')) other.substring(key.length + 1),
+    ];
+    return below.isNotEmpty &&
+        below.every((rest) => rest.split('.').contains('*')) &&
+        _at(data, key).any(
+          (value) =>
+              _at(value, '*').isNotEmpty &&
+              below.every(
+                (rest) => _at(
+                  value,
+                  rest.substring(0, rest.lastIndexOf('*') + 1),
+                ).isEmpty,
+              ),
+        );
   }
 
   static bool _isLooseBoolean(Object? value) =>
