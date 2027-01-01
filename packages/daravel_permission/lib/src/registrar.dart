@@ -315,17 +315,21 @@ final class PermissionRegistrar {
   }
 
   Detached<Timer>? _listAgain;
+
+  /// The change that [_listAgain] is for.
+  int _listAgainFor = 0;
   bool _closed = false;
 
   /// Drops the list that a Laravel application keeps, unless that is done.
   /// Apart from [_write], so that neither holds up the other. When it fails,
   /// it is tried again after [wait], then after twice as long, up to a minute,
   /// until the list is gone, this registrar is closed, or an hour has passed
-  /// since it failed first ([since]): a program that does not close it ends
-  /// then too.
+  /// since it failed first ([since], with the change it failed for): a program
+  /// that does not close it ends then too. A newer change that fails has its
+  /// own hour, which a try for an older one does not take away.
   Future<void> _forgetList([
     Duration wait = const Duration(seconds: 1),
-    DateTime? since,
+    (int, DateTime)? since,
   ]) async {
     final change = _listed;
     if (change == 0) {
@@ -337,10 +341,10 @@ final class PermissionRegistrar {
         _listed = 0;
       }
     } on Object catch (error) {
-      if (_closed) {
+      final (failed, first) = since ?? (change, _wallClock());
+      if (_closed || failed < _listAgainFor) {
         rethrow;
       }
-      final first = since ?? _wallClock();
       if (_wallClock().difference(first) >= const Duration(hours: 1)) {
         Container.currentOrNull?.tryMake<Logger>()?.warning(
           'Permission: the list that Laravel keeps in the cache '
@@ -352,6 +356,7 @@ final class PermissionRegistrar {
       }
       final next = wait * 2;
       unawaited(_listAgain?.cancel());
+      _listAgainFor = failed;
       _listAgain = runDetached(
         () => Timer(
           wait,
@@ -359,7 +364,7 @@ final class PermissionRegistrar {
             next > const Duration(minutes: 1)
                 ? const Duration(minutes: 1)
                 : next,
-            first,
+            (failed, first),
           ).ignore(),
         ),
         name: "Laravel's list of permissions",
