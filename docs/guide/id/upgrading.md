@@ -93,7 +93,7 @@ pun.
   `dart analyze` menyebutnya.
 
 ### 1.38: yang gagal saat berjalan
-<!-- sha256:0c91de5d7810 -->
+<!-- sha256:5ca9857d9f12 -->
 
 - **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
   dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
@@ -122,7 +122,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:10f784ea9362 -->
+<!-- sha256:79b9854774c0 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
@@ -213,7 +213,7 @@ pun.
   ([Mail](mail.md#konfigurasi)).
 
 ### 1.38: nama baru
-<!-- sha256:75a4f719c810 -->
+<!-- sha256:2509a88f5658 -->
 
 - **`ClearedLocksQueueDriver` dan `ForeignJobException`** adalah nama baru di `package:daravel`. Ganti nama
   milik Anda, atau sembunyikan nama dari package itu di import, bila `dart analyze` melaporkan bentrokan.
