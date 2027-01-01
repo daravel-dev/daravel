@@ -21,6 +21,9 @@ final class _Driver implements QueryExecutor, EndsQueries {
   QueryEnding<Object?>? now;
   Object? refusal;
 
+  /// Of each query that was answered, whether what is behind it was taken.
+  final List<bool> took = [];
+
   /// What a query fails with, in the future that the call returns.
   Object? failure;
 
@@ -36,6 +39,7 @@ final class _Driver implements QueryExecutor, EndsQueries {
     final answer = Completer<int>.sync();
     asked.add(answer);
     final ending = now;
+    took.add(takes && ending is QueryEnding<int>);
     if (!takes || ending is! QueryEnding<int>) {
       return failure == null ? answer.future : Future.error(failure!);
     }
@@ -70,6 +74,8 @@ void main() {
           onDone: (String sql, SqlDialect dialect) => done.add(sql),
         );
       });
+
+      tearDown(() => expect(driver.took, everyElement(takes)));
 
       test('has it done once, before the caller is told', () async {
         var told = false;

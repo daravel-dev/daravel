@@ -6,8 +6,12 @@ import 'support/fake_mysql.dart';
 
 /// What a query that fails tells, and that its connection is back after it.
 void main() {
-  for (final shares in [false, true]) {
-    group(shares ? 'with shared reads' : 'without shared reads', () {
+  for (final (what, shares, limit) in [
+    ('without shared reads', false, const Duration(seconds: 30)),
+    ('with shared reads', true, const Duration(seconds: 30)),
+    ('without a time limit', false, null),
+  ]) {
+    group(what, () {
       late FakeMySql server;
       late DatabaseManager db;
 
@@ -35,6 +39,7 @@ void main() {
               maxConnections: 2,
               statementTimeoutMode: StatementTimeoutMode.client,
               sharedReads: shares ? 4 : 0,
+              queryTimeout: limit,
             ),
           },
         );
@@ -89,9 +94,20 @@ void main() {
         for (var i = 0; i < 4; i++) {
           await expectLater(
             db.select('SELECT n FROM t'),
-            throwsA(isA<Exception>()),
+            throwsA(
+              isA<QueryException>().having(
+                (it) => it.previous,
+                'previous',
+                isFormatException,
+              ),
+            ),
           ).timeout(const Duration(seconds: 5));
         }
+        // Each time the row was sent.
+        expect(
+          server.texts.where((text) => text == 'SELECT n FROM t'),
+          hasLength(4),
+        );
         await db.select('SELECT 1').timeout(const Duration(seconds: 5));
       });
     });
