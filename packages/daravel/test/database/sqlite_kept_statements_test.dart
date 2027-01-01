@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/database/sqlite_select.dart';
 import 'package:daravel/src/database/transaction_level.dart' show GivenUpLevel;
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
@@ -396,6 +397,24 @@ void main() {
         () => driver.selectColumns(sql, const []),
       ];
       for (final ask in [...ways, ...ways]) {
+  test('a long value is let go of when another is of a rare type', () {
+    final db = sqlite3.openInMemory();
+    addTearDown(db.close);
+    final select = SqliteSelect(
+      db.prepare('SELECT length(?) AS a, length(?) AS b'),
+    );
+    addTearDown(select.close);
+    expect(
+      select.read(['x' * 100000, Uint8List(1)], byPosition: false),
+      isNull,
+    );
+    expect(select.holdsLongText, isFalse);
+    expect(select.read(['x' * 100000, 'b'], byPosition: false), [
+      {'a': 100000, 'b': 1},
+    ]);
+    expect(select.holdsLongText, isFalse);
+  });
+
         expect((await ask()).single['n'], 5);
       }
       expect(driver.keptStatements, 1);

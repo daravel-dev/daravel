@@ -31,6 +31,9 @@ final class SqliteSelect {
   static const int _longText = 4 * 1024;
   bool _holdsLongText = false;
 
+  /// Whether a long text is bound still.
+  bool get holdsLongText => _holdsLongText;
+
   /// How many rows the last run had read when it ended, by an error too.
   int rowsRead = 0;
 
@@ -58,6 +61,10 @@ final class SqliteSelect {
   }) {
     rowsRead = 0;
     if (!_bind(values)) {
+      // Those before the rare one are bound already.
+      if (_holdsLongText) {
+        _letGoOfTexts();
+      }
       return null;
     }
     final raw = _statement.raw;
