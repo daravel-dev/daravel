@@ -54,6 +54,7 @@ final class ConfigValidator {
     _debugInProduction,
     _appKey,
     _previousKeys,
+    _coordinatorLag,
   ];
 
   /// Runs every check and returns all issues (errors first).
@@ -100,6 +101,23 @@ final class ConfigValidator {
         'APP_DEBUG=true while APP_ENV=production. Set APP_DEBUG=false, or set '
         'APP_ALLOW_DEBUG_IN_PRODUCTION=true to override explicitly.',
       ),
+    ];
+  }
+
+  /// From a lag of 0 the coordinator is always saturated, and refuses each
+  /// broadcast between the isolates of a server.
+  static Iterable<ConfigIssue> _coordinatorLag(
+    Env env,
+    ConfigRepository config,
+  ) {
+    const name = 'COORDINATOR_LAG_SHED_MS';
+    final shed = int.tryParse(env.maybeString(name)?.trim() ?? '');
+    return [
+      if (shed != null && shed < 1)
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          '$name must be 1 or more, got $shed.',
+        ),
     ];
   }
 
