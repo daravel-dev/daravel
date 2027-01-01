@@ -86,6 +86,20 @@ void main() {
         isEmpty,
       );
       expect(uri.withoutQuery('ids.0').query['ids'], {'1': '8'});
+      final deep = DaravelUri.of('http://e.test/').withQuery({
+        'rows': [
+          [7, 8],
+          {'by': 'me', 'at': 9},
+        ],
+      });
+      expect(deep.withoutQuery('rows.0.1').query['rows'], [
+        ['7'],
+        {'by': 'me', 'at': '9'},
+      ]);
+      expect(deep.withoutQuery('rows.1.at').query['rows'], [
+        ['7', '8'],
+        {'by': 'me'},
+      ]);
       for (final none in ['filter.none', 'none.status', 'ids.9', 'ids.0.x']) {
         expect(uri.withoutQuery(none).query, uri.query, reason: none);
       }

@@ -212,11 +212,13 @@ Map<String, Object?> _deepCopy(Map<String, Object?> source) => {
     key: value is Map<String, Object?> ? _deepCopy(value) : value,
 };
 
-void _remove(Map<String, Object?> target, String key) {
+/// Removes what [key] names from [target]; whether it was there.
+bool _remove(Map<String, Object?> target, String key) {
   final dot = key.indexOf('.');
   if (dot == -1 || target.containsKey(key)) {
+    final isThere = target.containsKey(key);
     target.remove(key);
-    return;
+    return isThere;
   }
   final name = key.substring(0, dot);
   final below = switch (target[name]) {
@@ -227,14 +229,11 @@ void _remove(Map<String, Object?> target, String key) {
     },
     _ => null,
   };
-  if (below == null) {
-    return;
-  }
-  final before = below.length;
-  _remove(below, key.substring(dot + 1));
-  if (below.length != before) {
+  final isRemoved = below != null && _remove(below, key.substring(dot + 1));
+  if (isRemoved) {
     target[name] = below;
   }
+  return isRemoved;
 }
 
 void _set(Map<String, Object?> target, List<String> path, Object? value) {
