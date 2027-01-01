@@ -1,4 +1,5 @@
 import 'container.dart';
+import 'process_clock.dart';
 
 /// What a request waits on, as `http_request_timeouts_total{waiting_on}`
 /// names it. In the order it is reported when several are open at once: a
@@ -41,8 +42,6 @@ enum WaitKind {
 final class WaitMark {
   WaitMark._(this._scope, this.kind, this.name, this._since, this._previous);
 
-  static final Stopwatch _clock = Stopwatch()..start();
-
   /// Opens a wait on [name] (a connection, a host, a lock: never SQL or a
   /// URL, since it is logged) in the scope of the current zone; null, and
   /// nothing to end, outside one.
@@ -52,13 +51,7 @@ final class WaitMark {
       return null;
     }
     final last = scope.lastWait;
-    final mark = WaitMark._(
-      scope,
-      kind,
-      name,
-      _clock.elapsedMicroseconds,
-      last,
-    );
+    final mark = WaitMark._(scope, kind, name, ProcessClock.now, last);
     last?._next = mark;
     return scope.lastWait = mark;
   }
@@ -85,14 +78,13 @@ final class WaitMark {
   /// Which one: the connection, host, lock or job.
   final String name;
 
-  /// Microseconds on [_clock].
+  /// On [ProcessClock].
   final int _since;
   WaitMark? _previous;
   WaitMark? _next;
 
   /// How long the wait has been open.
-  Duration get waited =>
-      Duration(microseconds: _clock.elapsedMicroseconds - _since);
+  Duration get waited => Duration(microseconds: ProcessClock.now - _since);
 
   /// Ends the wait; called once.
   void leave() {

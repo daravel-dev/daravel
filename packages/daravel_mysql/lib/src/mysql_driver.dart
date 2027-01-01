@@ -3741,7 +3741,6 @@ final class _MySqlExecutor
     if (inTransaction && !own) {
       _note(sql, script: !checked);
     }
-    final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || (!isPlain && changesSplitting(sql));
     if (!isPlain && !changes && bindings.isNotEmpty) {
       _keepPlain(sql);
@@ -3774,8 +3773,11 @@ final class _MySqlExecutor
     }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
-    if (!changes &&
-        (bindings.isNotEmpty || (seen.waiting == 0 && seen.touch(sql)))) {
+    if (!changes && bindings.isNotEmpty) {
+      return _send(sql, values, rows, read, own: own);
+    }
+    final seen = _single[_connection] ??= _SingleStatements();
+    if (!changes && seen.waiting == 0 && seen.touch(sql)) {
       return _send(sql, values, rows, read, own: own);
     }
     return _runInTurn(sql, values, rows, read, checked, own, changes, seen);
@@ -4094,11 +4096,12 @@ final class _MySqlExecutor
   @override
   Future<void>? settleEnds() => _connection.settleEnds();
 
-  /// The savepoints the server took inside a transaction.
-  final Set<String> _savepoints = <String>{};
+  /// The savepoints the server took inside a transaction. Made for the first:
+  /// most of these objects run one statement.
+  late final Set<String> _savepoints = <String>{};
 
   /// Those that went when a statement such as `CREATE` committed.
-  final Set<String> _committed = <String>{};
+  late final Set<String> _committed = <String>{};
 
   /// How many statements may have locked tables, and how many of them came
   /// before the last `UNLOCK TABLES`.

@@ -10,7 +10,6 @@ import 'pg_client.dart';
 /// the isolate share: a batch is written and sent without a pause between.
 final class PgWriter {
   Uint8List _bytes = Uint8List(_usual);
-  late ByteData _data = ByteData.sublistView(_bytes);
   int _at = 0;
 
   static const int _usual = 64 * 1024;
@@ -32,7 +31,6 @@ final class PgWriter {
     _at = 0;
     if (_bytes.length > 1024 * 1024) {
       _bytes = Uint8List(_usual);
-      _data = ByteData.sublistView(_bytes);
     }
   }
 
@@ -42,8 +40,9 @@ final class PgWriter {
   /// Forgets what was written after [length].
   void goBack(int length) => _at = length;
 
-  /// What was written; valid until the next [clear].
-  Uint8List get written => Uint8List.sublistView(_bytes, 0, _at);
+  /// What was written, in a list of its own: `dart:io` copies a view of a
+  /// larger one before it sends it, and sends this as it is.
+  Uint8List get written => _bytes.sublist(0, _at);
 
   void _room(int length) {
     if (_at + length <= _bytes.length) {
@@ -54,17 +53,27 @@ final class PgWriter {
       size *= 2;
     }
     _bytes = Uint8List(size)..setRange(0, _at, _bytes);
-    _data = ByteData.sublistView(_bytes);
   }
 
   void _int16(int value) {
-    _data.setUint16(_at, value);
-    _at += 2;
+    final bytes = _bytes;
+    final at = _at;
+    bytes[at] = value >> 8;
+    bytes[at + 1] = value;
+    _at = at + 2;
   }
 
   void _int32(int value) {
-    _data.setInt32(_at, value);
+    _putInt32(_at, value);
     _at += 4;
+  }
+
+  void _putInt32(int at, int value) {
+    final bytes = _bytes;
+    bytes[at] = value >> 24;
+    bytes[at + 1] = value >> 16;
+    bytes[at + 2] = value >> 8;
+    bytes[at + 3] = value;
   }
 
   void _raw(Uint8List bytes) {
@@ -111,7 +120,7 @@ final class PgWriter {
         'PostgreSQL takes.',
       );
     }
-    _data.setInt32(lengthAt, _at - lengthAt);
+    _putInt32(lengthAt, _at - lengthAt);
   }
 
   /// The message that opens a session.
@@ -130,7 +139,7 @@ final class PgWriter {
       _zero();
     }
     _zero();
-    _data.setInt32(start, _at - start);
+    _putInt32(start, _at - start);
   }
 
   /// PasswordMessage, or a step of SASL, with [body].
@@ -165,8 +174,8 @@ final class PgWriter {
     _room(2 + 4 * parameters.length);
     // The types only when one is not left to the server.
     var typed = false;
-    for (final value in parameters) {
-      typed = typed || isTyped(value);
+    for (var i = 0; i < parameters.length && !typed; i++) {
+      typed = isTyped(parameters[i]);
     }
     _int16(typed ? parameters.length : 0);
     if (typed) {
@@ -192,7 +201,10 @@ final class PgWriter {
     // A format for each, all text until one is not.
     final formats = _at + 2;
     _int16(count);
-    _bytes.fillRange(formats, formats + 2 * count, 0);
+    final bytes = _bytes;
+    for (var at = formats; at < formats + 2 * count; at++) {
+      bytes[at] = 0;
+    }
     _at = formats + 2 * count;
     _room(2);
     _int16(count);
@@ -202,7 +214,7 @@ final class PgWriter {
       _at += 4;
       final value = parameters[i];
       if (value == null) {
-        _data.setInt32(lengthAt, -1);
+        _putInt32(lengthAt, -1);
         continue;
       }
       if (value is String) {
@@ -213,30 +225,24 @@ final class PgWriter {
         final encoded = value is _Encoded ? value : _Encoded.of(value);
         final bytes = encoded.bytes;
         if (bytes == null) {
-          _data.setInt32(lengthAt, -1);
+          _putInt32(lengthAt, -1);
           continue;
         }
         if (encoded.isBinary) {
-          _data.setUint16(formats + 2 * i, 1);
+          _bytes[formats + 2 * i + 1] = 1;
         }
         _raw(bytes);
       }
       if (_at - lengthAt > _maxLength) {
         throw pg.PgException('A value is larger than PostgreSQL takes.');
       }
-      _data.setInt32(lengthAt, _at - lengthAt - 4);
+      _putInt32(lengthAt, _at - lengthAt - 4);
     }
     _room(4);
     _int16(1);
     _int16(1);
     _end(at);
   }
-
-  /// Describe, for the portal that was bound.
-  void describe() => _raw(_describe);
-  static final Uint8List _describe = Uint8List.fromList(const [
-    ...[0x44, 0, 0, 0, 6, 0x50, 0],
-  ]);
 
   /// Describe, for the prepared statement with the name [name] and its zero:
   /// the types of its parameters, then its columns, always as if in text.
@@ -255,6 +261,13 @@ final class PgWriter {
     0,
     _executeAndSync.length - 5,
   );
+
+  /// Describe, for the portal that was bound, then [executeAndSync].
+  void describeExecuteAndSync() => _raw(_describeExecuteAndSync);
+  static final Uint8List _describeExecuteAndSync = Uint8List.fromList([
+    ...const [0x44, 0, 0, 0, 6, 0x50, 0],
+    ..._executeAndSync,
+  ]);
 
   /// [execute], then Sync.
   void executeAndSync() => _raw(_executeAndSync);
@@ -283,7 +296,8 @@ final class PgWriter {
         '$maxParameters at most.',
       );
     }
-    for (final value in bindings) {
+    for (var i = 0; i < bindings.length; i++) {
+      final value = bindings[i];
       if (value != null && value is! String && value is! int) {
         return pgParameters(bindings);
       }

@@ -17,7 +17,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' show ClientSockets, SqlDialect;
 import 'package:daravel/database_driver.dart'
-    show BodyEnds, TransactionEffect, TransactionLevel;
+    show BodyEnds, TransactionEffect, TransactionLevel, pgNow;
 
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
@@ -1032,6 +1032,11 @@ class MySQLConnection {
       } else {
         _handlePacket(buffer, start, end);
       }
+      if (_reply case final _BufferedReply reply
+          when reply._step == _BufferedReply._columns &&
+              _state != _MySQLConnectionState.closed) {
+        offset = reply.passColumns(buffer, offset);
+      }
       if (_state == _MySQLConnectionState.closed) {
         return;
       }
@@ -1417,7 +1422,7 @@ class MySQLConnection {
           return null;
         }
         values = _StmtParams.of(this, params);
-        stmt = _knownStmt((false, query, values.key));
+        stmt = _knownStmt(_StmtKey(query, values.key));
         if (stmt == null) {
           return null;
         }
@@ -2425,7 +2430,7 @@ class MySQLConnection {
     List<dynamic> params,
   ) async {
     final values = _StmtParams.of(this, params);
-    final key = (iterable, query, values.key);
+    final key = _StmtKey(query, values.key, iterable: iterable);
     if (_knownStmt(key) case final known?) {
       return (known, values);
     }
@@ -3914,9 +3919,28 @@ class _NamedParamConversionResult {
   const _NamedParamConversionResult(this.query, this.paramNames);
 }
 
-/// Daravel: what an auto-prepared statement is kept by: whether its rows are
-/// streamed, the SQL, and the types of the parameters.
-typedef _StmtKey = (bool, String, String);
+/// Daravel: what an auto-prepared statement is kept by: the SQL, the types of
+/// the parameters, and whether its rows are streamed.
+final class _StmtKey {
+  _StmtKey(this.query, this.types, {this.iterable = false});
+
+  final String query;
+  final String types;
+  final bool iterable;
+
+  /// Of the hashes that the texts keep: that of a record goes through the
+  /// runtime for each part.
+  @override
+  int get hashCode =>
+      (query.hashCode * 31 + types.hashCode) * 2 + (iterable ? 1 : 0);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _StmtKey &&
+      other.query == query &&
+      other.types == types &&
+      other.iterable == iterable;
+}
 
 /// Daravel: the parameters of a statement as they are sent.
 final class _StmtParams {
@@ -3940,8 +3964,13 @@ final class _StmtParams {
   /// The code of the type of each of [values].
   final Uint8List types;
 
-  /// The same as one character each.
-  late final String key = String.fromCharCodes(types);
+  /// The same as one character each: asked once, to find the statement.
+  String get key =>
+      types.length == 1 ? _ofOne[types[0]] : String.fromCharCodes(types);
+
+  /// Of a single parameter, as most reads have it.
+  static final List<String> _ofOne =
+      List.generate(256, String.fromCharCode, growable: false);
 }
 
 /// Daravel: the turn of a command on its connection.
@@ -4039,7 +4068,7 @@ final class _BufferedReply implements _Reply {
   /// it.
   final _Turn? turn;
 
-  late final Completer<IResultSet> _result = Completer<IResultSet>();
+  final Completer<IResultSet> _result = Completer<IResultSet>();
   Future<IResultSet> get future => _result.future;
 
   /// Whether the server has answered, or cannot any more.
@@ -4184,7 +4213,7 @@ final class _BufferedReply implements _Reply {
       case _rows:
         if (isEof) {
           _addRows();
-          _endResult(_eof(buffer, start, end).statusFlags);
+          _endResult(_statusOf(buffer, start, end));
         } else if (head == 0xff) {
           // It can end a result after some rows: an error raised while a row
           // is computed.
@@ -4205,18 +4234,10 @@ final class _BufferedReply implements _Reply {
         }
       case _columns:
         final columns = _columnsReader!.add(buffer, start, end);
-        if (columns != null) {
-          _resultColumns = columns;
-          _collector =
-              wanted?.collect?.call(columns, wanted!.known, binary: binary);
-          if (_collector == null) {
-            binary ? _binaryRows = [] : _textRows = [];
-          }
-          _step = _columnsEnd;
-        }
+        if (columns != null) _described(columns);
       case _columnsEnd:
         if (isEof) {
-          _eof(buffer, start, end);
+          _statusOf(buffer, start, end);
           _step = _rows;
         } else if (head == 0xff) {
           _refuse(buffer, start, end);
@@ -4249,8 +4270,38 @@ final class _BufferedReply implements _Reply {
     }
   }
 
-  static MySQLPacketEOF _eof(Uint8List buffer, int start, int end) =>
-      MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end));
+  /// Passes over the descriptions of all columns, when they are in [buffer]
+  /// from [offset] on, and the same as the last time. Gives where they end, or
+  /// [offset]: then [read] takes them one after the other.
+  int passColumns(Uint8List buffer, int offset) {
+    final end = _columnsReader!.pass(buffer, offset);
+    if (end != offset) {
+      try {
+        _described(_columnsReader!.known);
+      } catch (e) {
+        fail(e, StackTrace.current);
+        _connection._forceClose();
+      }
+    }
+    return end;
+  }
+
+  void _described(ResultColumns columns) {
+    _resultColumns = columns;
+    _collector = wanted?.collect?.call(columns, wanted!.known, binary: binary);
+    if (_collector == null) {
+      binary ? _binaryRows = [] : _textRows = [];
+    }
+    _step = _columnsEnd;
+  }
+
+  /// The status flags of an EOF packet, which begins with 0xfe and has fewer
+  /// than 9 bytes: behind them and the number of the warnings.
+  static int _statusOf(Uint8List buffer, int start, int end) => end - start < 5
+      // It says what is wrong with it.
+      ? MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end))
+          .statusFlags
+      : buffer[start + 3] | buffer[start + 4] << 8;
 
   void _refuse(Uint8List buffer, int start, int end) {
     final packet =
@@ -4268,7 +4319,7 @@ final class _BufferedReply implements _Reply {
     if (batch == null) {
       stmt?._columns = columns;
     }
-    final count = BigInt.from(columns.packets.length);
+    final count = columns.count;
     final IResultSet result = binary
         ? PreparedStmtResultSet._(
             resultSetPacket: MySQLPacketBinaryResultSet(
@@ -4533,8 +4584,7 @@ final class ReadBatch implements _Reply {
   ReadBatch._(this._connection);
 
   /// The clock of [BatchedRead.begun], in microseconds.
-  static int get now => _clock.elapsedMicroseconds;
-  static final Stopwatch _clock = Stopwatch()..start();
+  static int get now => pgNow();
 
   final MySQLConnection _connection;
   final List<BatchedRead> _reads = [];
@@ -4567,7 +4617,7 @@ final class ReadBatch implements _Reply {
   bool add(BatchedRead read) {
     final values = _StmtParams.of(_connection, read.params);
     final stmt =
-        _connection._knownStmt((false, read.query, values.key), at: _since);
+        _connection._knownStmt(_StmtKey(read.query, values.key), at: _since);
     if (stmt == null ||
         stmt._columns == null ||
         stmt.numOfParams != read.params.length) {
