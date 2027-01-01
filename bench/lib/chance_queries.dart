@@ -125,6 +125,11 @@ final class QueriesByChance implements Chance {
       if (random.chance(40)) _order(random, from),
     ];
     final end = _end(random, from, steps);
+    for (final step in steps) {
+      if (step case ['select', ['rating']]) {
+        step[1] = ['id']; // Nor a double in the select that [_end] adds.
+      }
+    }
     return _case(from, 'table', steps, end.first == 'chunk' ? ['get'] : end);
   }
 
@@ -491,6 +496,12 @@ final class QueriesByChance implements Chance {
           '$to.id',
           random.one(const ['asc', 'desc']),
         ]);
+        if (from != to && const {'posts', 'tags'}.containsAll([from, to])) {
+          // A tag may hang on a post twice: the order says which comes first.
+          (inner['steps']! as List)
+            ..add(['orderBy', 'post_tag.level'])
+            ..add(['orderBy', 'post_tag.note']);
+        }
         if (relation != 'user' && random.chance(40)) {
           (inner['steps']! as List).add(['limit', random.from(1, 3)]);
         }
@@ -704,6 +715,14 @@ final class QueriesByChance implements Chance {
     // database.md: a limit is one of the rows, not of the one number.
     if (const {'count', 'sum', 'avg', 'min', 'max'}.contains(end.first) &&
         !has(const {'groupBy', 'union', 'unionAll'}) &&
+        has(const {'limit', 'offset'})) {
+      return false;
+    }
+    // Laravel counts a union without the order of its first query, whose limit
+    // then takes other rows than the ones of `get()`.
+    if (const {'count', 'sum', 'avg', 'min', 'max'}.contains(end.first) &&
+        !names.contains('groupBy') &&
+        has(const {'union', 'unionAll'}) &&
         has(const {'limit', 'offset'})) {
       return false;
     }
