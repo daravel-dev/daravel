@@ -33,6 +33,7 @@ final class MediaLibraryConfig implements ConfigSection {
   /// below 0, stops the boot with a [ConfigException].
   /// `MEDIA_CONVERSION_MAX_QUEUE=none` (or 0) sets no limit.
   factory MediaLibraryConfig.fromEnv(Env env) {
+    final disk = env.maybeString('MEDIA_DISK');
     final queue = env.maybeString('MEDIA_QUEUE');
     int atLeast(int least, String key, int fallback) {
       final value = env.integer(key, fallback);
@@ -50,7 +51,7 @@ final class MediaLibraryConfig implements ConfigSection {
     );
 
     return MediaLibraryConfig(
-      diskName: env.string('MEDIA_DISK', 'public'),
+      diskName: disk == null || disk.isEmpty ? 'public' : disk,
       maxFileSize: env.integer('MEDIA_MAX_FILE_SIZE', 10 * 1024 * 1024),
       queueName: queue == null || queue.isEmpty ? null : queue,
       queueConversionsByDefault: env.boolean(
