@@ -106,6 +106,7 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   /// [headers] with [name] where it is not there yet: changed in place in a
   /// [response] of the framework's own. Any other gets a copy, once, for the
   /// first that is missing. The [value] is checked unless it [isOurs].
+  @pragma('vm:prefer-inline')
   static Headers _add(
     Response response,
     Headers headers,
