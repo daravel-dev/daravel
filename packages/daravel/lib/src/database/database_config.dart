@@ -289,6 +289,9 @@ final class ConnectionConfig {
       var path = url.substring('sqlite:'.length);
       if (path.startsWith('//')) {
         path = path.substring(2); // sqlite:///abs/path is /abs/path
+        if (Platform.isWindows && RegExp(r'^/[A-Za-z]:').hasMatch(path)) {
+          path = path.substring(1); // and sqlite:///D:/path is D:/path
+        }
       }
       if (path.isEmpty) {
         throw FormatException('No SQLite file in "${redactUrl(url)}".');
