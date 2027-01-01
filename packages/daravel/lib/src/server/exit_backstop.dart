@@ -16,7 +16,8 @@ abstract final class ExitBackstop {
   @visibleForTesting
   static bool enabled = true;
 
-  static final List<Isolate> _counting = [];
+  /// The ports of the ends that are counted down to, and what counts.
+  static final Map<RawReceivePort, Isolate?> _counting = {};
 
   /// How often [disarm] was called.
   static int _disarmed = 0;
@@ -42,13 +43,19 @@ abstract final class ExitBackstop {
     }
     final before = _disarmed;
     final port = RawReceivePort()..keepIsolateAlive = false;
-    port.handler = (Object? _) async {
-      if (before != _disarmed) {
-        return;
+    _counting[port] = null;
+    port.handler = (Object? ends) async {
+      if (ends == false) {
+        _counting.remove(port);
+        return port.close();
       }
       try {
         await report().timeout(const Duration(seconds: 1));
-      } finally {
+      } on Object {
+        // It ends without its report.
+      }
+      // The program may have begun to serve again meanwhile.
+      if (before == _disarmed) {
         exit(code);
       }
     };
@@ -58,8 +65,8 @@ abstract final class ExitBackstop {
       code,
       ifFailed,
     ), debugName: 'daravel-exit');
-    if (before == _disarmed) {
-      _counting.add(counting);
+    if (_counting.containsKey(port)) {
+      _counting[port] = counting;
     } else {
       counting.kill(priority: Isolate.immediate);
     }
@@ -68,8 +75,9 @@ abstract final class ExitBackstop {
   /// The program begins to serve (again), so it is not to end.
   static void disarm() {
     _disarmed++;
-    for (final counting in _counting) {
-      counting.kill(priority: Isolate.immediate);
+    for (final MapEntry(key: port, value: counting) in _counting.entries) {
+      port.close();
+      counting?.kill(priority: Isolate.immediate);
     }
     _counting.clear();
   }
@@ -79,9 +87,9 @@ abstract final class ExitBackstop {
     Timer(limit, () {
       // The process has one for all its isolates.
       if (ifFailed && exitCode == 0) {
-        return;
+        return port.send(false);
       }
-      port.send(null);
+      port.send(true);
       Timer(const Duration(seconds: 2), () async {
         try {
           stderr.writeln(
