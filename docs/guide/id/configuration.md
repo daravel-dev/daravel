@@ -24,6 +24,13 @@ nilai di `#` mana pun (`ab#cd` menjadi `ab`), sedangkan Daravel hanya di `#`
 yang didahului spasi atau tab, jadi keduanya membaca nilai yang berbeda.
 `dartisan doctor` menyebutkan key seperti itu, bukan nilainya (sejak 1.35.0).
 
+Nama tanpa nilai (`APP_ENV=`, `CACHE_PATH=`) berarti nilai bawaan bila tidak ada
+arti lain yang mungkin: `APP_ENV` (`production`), direktori, tabel, host, serta
+nama disk, guard, atau queue. `null` di sana dibaca sama. `CACHE_PREFIX=`,
+`REDIS_PREFIX=` dan `SESSION_SAME_SITE=` memang berarti tidak ada. Di environment
+proses, tanda kutip yang mengapit seluruh nilai dibuang, seperti di Laravel:
+`docker run --env-file` meneruskan tanda kutip dari file-nya.
+
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
 default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,
 `bin/server`) tidak mau start tanpa `APP_KEY`; perintah yang boot tanpa
