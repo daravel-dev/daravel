@@ -317,6 +317,17 @@ final class WritesByChance implements Chance {
 
   @override
   bool isFair(Case one) {
+    // orm.md: `Cast.date` stores the day alone, so another hour of the same
+    // one changes nothing. In Laravel it does.
+    final withHour = [
+      for (final step in one['steps']! as List)
+        if ((step as Map)['values'] case final Map<Object?, Object?> values)
+          for (final key in const ['day', 'born'])
+            if ('${values[key]}'.contains(' ')) key,
+    ];
+    if (withHour.length > 1) {
+      return false;
+    }
     for (final step in one['steps']! as List) {
       if ((step as Map)['ids'] case final Map<Object?, Object?> ids) {
         // JSON has one empty object, and PHP makes a list of it.
