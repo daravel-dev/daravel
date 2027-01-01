@@ -66,6 +66,9 @@ final class _Sqlite implements DatabaseDriver {
   final SqliteDriver _driver;
   var _isLost = false;
 
+  /// What a query waits for.
+  Future<void>? pause;
+
   /// Ends the transaction, as SQLite does on some errors; [close] fails.
   Future<void> lose() async {
     await _driver.execute('ROLLBACK');
@@ -96,7 +99,10 @@ final class _Sqlite implements DatabaseDriver {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _driver.select(sql, bindings);
+  ]) async {
+    await pause;
+    return _driver.select(sql, bindings);
+  }
 
   @override
   Future<int> execute(
@@ -307,30 +313,33 @@ void main() {
       'sqlite:${p.join(dir.path, 'source.sqlite')}',
     );
     await source.table('snap_orders').insert([
-      for (var id = 2; id <= 100; id++) {'id': id, 'customer_id': 1},
+      for (var id = 2; id <= 5; id++) {'id': id, 'customer_id': 1},
     ]);
+    DatabaseTransfer? transfer;
     final customers = Completer<void>();
-    final transfer = DatabaseTransfer(
+    final late = customers.future.then((_) async {
+      await source.table('snap_customers').insert({'id': 2, 'name': 'Late'});
+      await source.table('snap_orders').insert({'id': 6, 'customer_id': 2});
+      return transfer!.run(dryRun: true);
+    });
+    transfer = DatabaseTransfer(
       source: source,
       target: target,
       migrations: _migrations,
-      chunk: 1, // It still reads when the other one has ended.
+      chunk: 1, // The orders are not read at once.
       log: (line) {
         if (line.startsWith('snap_customers')) {
+          // The connection that reads waits until the other run has ended.
+          _opened.last.pause = late;
           customers.complete();
         }
       },
     );
-    final late = customers.future.then((_) async {
-      await source.table('snap_customers').insert({'id': 2, 'name': 'Late'});
-      await source.table('snap_orders').insert({'id': 101, 'customer_id': 2});
-      return transfer.run(dryRun: true);
-    });
     expect((await transfer.run()).rows, {
       'snap_customers': 1,
-      'snap_orders': 100,
+      'snap_orders': 5,
     });
-    expect((await late).rows, containsPair('snap_orders', 101));
+    expect((await late).rows, containsPair('snap_orders', 6));
   });
 
   // A program hands over the manager that all of it uses.
