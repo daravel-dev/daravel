@@ -440,7 +440,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:7edaf3474b16 -->
+<!-- sha256:7992b2634951 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)

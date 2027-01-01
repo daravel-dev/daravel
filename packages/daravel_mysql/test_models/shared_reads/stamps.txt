@@ -55,7 +55,7 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   d450e9ce9484 PreparedStmt._isOld: Kept.Old
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/time_limit.dart
-  44e1f27a4af6 TimeLimit._rang: Shared.Grace
+  743e43123f0d TimeLimit._rang: Shared.Grace
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
   b9cc39324fc0 MySQLConnectionPool.takeReady: Shared.Ask
