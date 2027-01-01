@@ -881,6 +881,7 @@ const Map<String, String> _knownFutureFields = {
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',
   'queue/drivers.dart:_untilSubscribed': 'completed with no error',
+  'queue/drivers.dart:_untilOver': 'completed with no error',
   'queue/queue_manager.dart:_future': 'per PendingDispatch, one owner',
   'queue/queue_manager.dart:_idle': 'completed with no error',
   'schedule/schedule.dart:_ticks': 'the scheduler, one owner',
