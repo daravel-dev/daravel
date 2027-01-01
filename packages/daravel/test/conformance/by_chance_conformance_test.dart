@@ -60,6 +60,13 @@ void main() {
         '{"names":{"1":"Ana","2":"Budi"}}',
       );
     });
+
+    test('a truth value is 1 or 0 as a key, whatever the database', () async {
+      expect(
+        await Response.json({true: 'Ana', false: 'Budi'}).bodyText(),
+        '{"1":"Ana","0":"Budi"}',
+      );
+    });
   });
 
   test('a name that an enum does not have is not stored', () {
@@ -76,6 +83,12 @@ void main() {
           allOf(contains('mid'), contains('_Level')),
         ),
       ),
+    );
+    expect(() => cast.set(1), throwsArgumentError);
+    // It would be read as null too.
+    expect(
+      () => Cast.enumeration([_Level.low]).set(_Level.high),
+      throwsArgumentError,
     );
   });
 }

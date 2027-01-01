@@ -792,7 +792,8 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         '=',
         '${related.table}.$relatedKey',
       )
-      ..select(['${related.table}.*', ..._pivotSelect]);
+      ..select(['${related.table}.*', ..._pivotSelect])
+      ..ast.isRelationsOwn = true;
     return query;
   }
 
@@ -1289,7 +1290,8 @@ class HasManyThrough<R extends Model> extends Relation<R> {
       ..select([
         '${related.table}.*',
         '$throughTable.$firstKey as $throughKeyAlias',
-      ]);
+      ])
+      ..ast.isRelationsOwn = true;
     return query;
   }
 

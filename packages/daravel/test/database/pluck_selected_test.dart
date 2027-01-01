@@ -1,0 +1,143 @@
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+/// What `pluck()` and `value()` read when the query has a `select()`: its rows
+/// when that names the column, else the column in its place.
+void main() {
+  late DatabaseManager db;
+  final asked = <String>[];
+
+  setUp(() async {
+    db = sqliteInMemory();
+    await db.unprepared(
+      'create table users (id integer primary key, name text);'
+      'create table posts '
+      '(id integer primary key, user_id int, title text, meta text);'
+      'create table roles (id integer primary key, name text);'
+      'create table role_user (role_id int, user_id int);'
+      "insert into users values (1, 'Ana'), (2, 'Budi');"
+      "insert into posts values (4, 1, 'a', '{\"lang\":\"id\"}'), "
+      "(5, 1, 'b', '{\"lang\":\"en\"}'), (6, 2, 'a', '{\"lang\":\"id\"}');"
+      "insert into roles values (1, 'Editor'), (2, 'Editor'), (3, 'Admin');"
+      'insert into role_user values (1, 1), (2, 1), (3, 1), (3, 2);',
+    );
+    asked.clear();
+    db.listen((event) => asked.add(event.sql));
+  });
+  tearDown(() => db.closeAll());
+
+  test('a column of another table is not the one of that name', () async {
+    final posts = db
+        .table('posts')
+        .join('users', 'users.id', '=', 'posts.user_id')
+        .select(['posts.id', 'posts.title'])
+        .orderBy('posts.id', 'desc');
+    expect(await posts.pluck('posts.title', 'users.id'), {2: 'a', 1: 'a'});
+    expect(await posts.value<int>('users.id'), 2);
+    expect(await posts.pluck('posts.id'), [6, 5, 4]);
+  });
+
+  test('a raw expression may name several', () async {
+    final posts = db
+        .table('posts')
+        .select([
+          const RawExpression('user_id, count(*) as n, max(id) as last'),
+        ])
+        .groupBy(['user_id'])
+        .orderBy('user_id');
+    expect(await posts.pluck('n', 'user_id'), {1: 2, 2: 1});
+    expect(await posts.pluck('last'), [5, 6]);
+    expect(await posts.value<int>('last'), 5);
+  });
+
+  test('a path, or a name of its own, is asked for at once', () async {
+    final posts = db.table('posts').select(['posts.*']).orderBy('id');
+    expect(await posts.pluck('meta->lang'), ['id', 'en', 'id']);
+    expect(await posts.value<String>('meta->lang'), 'id');
+    expect(await posts.pluck('title as t', 'id as i'), {
+      4: 'a',
+      5: 'b',
+      6: 'a',
+    });
+    expect(asked, hasLength(3));
+  });
+
+  group('the select of a relation is no word of the user:', () {
+    late User user;
+    ModelQuery<Role> roles() => User.roles.queryFor(user, db);
+
+    setUp(() async {
+      user = (await User.definition.query(db: db).find(1))!;
+      asked.clear();
+    });
+
+    test('distinct names are distinct', () async {
+      final names = await roles().distinct().pluck('name') as List<Object?>;
+      expect(names..sort((a, b) => '$a'.compareTo('$b')), ['Admin', 'Editor']);
+    });
+
+    test('only the column is read', () async {
+      expect(await roles().orderBy('roles.id').pluck('roles.name'), [
+        'Editor',
+        'Editor',
+        'Admin',
+      ]);
+      expect(asked.single, isNot(contains('*')));
+    });
+
+    test('but what else it names can be had', () async {
+      expect(await roles().orderBy('roles.id').pluck('name', 'pivot_role_id'), {
+        1: 'Editor',
+        2: 'Editor',
+        3: 'Admin',
+      });
+      expect(
+        await roles()
+            .withCount('users')
+            .orderBy('roles.id')
+            .pluck('users_count', 'id'),
+        {1: 1, 2: 1, 3: 2},
+      );
+    });
+  });
+}
+
+final class User extends Model {
+  static final ModelDefinition<User> definition = ModelDefinition<User>(
+    table: 'users',
+    factory: User.new,
+    timestamps: false,
+    relations: {'roles': () => roles},
+  );
+
+  static BelongsToMany<Role> get roles => BelongsToMany<Role>(
+    () => Role.definition,
+    pivotTable: 'role_user',
+    foreignPivotKey: 'user_id',
+    relatedPivotKey: 'role_id',
+  );
+
+  @override
+  ModelDefinition<User> get modelDefinition => definition;
+}
+
+final class Role extends Model {
+  static final ModelDefinition<Role> definition = ModelDefinition<Role>(
+    table: 'roles',
+    factory: Role.new,
+    timestamps: false,
+    relations: {
+      'users': () => BelongsToMany<User>(
+        () => User.definition,
+        pivotTable: 'role_user',
+        foreignPivotKey: 'role_id',
+        relatedPivotKey: 'user_id',
+      ),
+    },
+  );
+
+  @override
+  ModelDefinition<Role> get modelDefinition => definition;
+}

@@ -570,7 +570,12 @@ final class ValidationByChance implements Chance {
                 ? _sameData(laravel['$i'], daravel[i])
                 : daravel[i] == null,
           ) &&
-          laravel.keys.every((key) => (int.tryParse('$key') ?? -1) >= 0);
+          laravel.keys.every(
+            (key) => switch (int.tryParse('$key')) {
+              final i? => i >= 0 && i < daravel.length,
+              _ => false,
+            },
+          );
     }
     if (laravel is Map && daravel is Map) {
       return laravel.length == daravel.length &&

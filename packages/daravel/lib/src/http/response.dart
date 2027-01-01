@@ -628,7 +628,7 @@ final class Response {
       // Of another key than text, as `pluck('name', 'id')` gives.
       return {
         for (final MapEntry(:key, :value) in value.entries)
-          key == null ? '' : '$key': value,
+          _jsonKey(key): value,
       };
     }
     if (pgValueText(value) case final text?) {
@@ -636,6 +636,17 @@ final class Response {
     }
     throw JsonUnsupportedObjectError(value);
   }
+
+  /// [key] of a map as PHP has it in an array, where that can hold it. An
+  /// object that is no value of a column is an error, as it is for a value.
+  static String _jsonKey(Object? key) => switch (key) {
+    final String text => text,
+    null => '',
+    final bool isTrue => isTrue ? '1' : '0',
+    num() || BigInt() => '$key',
+    DateTime() || Enum() => '${_toEncodable(key)}',
+    _ => pgValueText(key) ?? (throw JsonUnsupportedObjectError(key)),
+  };
 
   /// The bytes of PHP's `json_encode()` for [data] (`phpCompatible`):
   /// escaped slashes and non-ASCII, an empty map as `[]` (an empty PHP

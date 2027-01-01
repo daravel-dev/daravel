@@ -345,6 +345,10 @@ void main() {
           'a': const _NotJson(),
           2: 'two',
         },
+        'a key that is no value of a column': () => {
+          'a': 1,
+          const _NotJson(): 2,
+        },
         'a list in itself': () => selfList,
         'a map in itself': () => {'outer': selfMap},
         'NaN in a toJson result': () => [

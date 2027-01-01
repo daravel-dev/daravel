@@ -187,9 +187,10 @@ final class QueryBuilder implements Subquery {
   QueryBuilder select(List<Object> columns) {
     // Copied first: it may be the list of this query.
     final selected = [for (final column in columns) _kept(column)];
-    _ast.columns
-      ..clear()
-      ..addAll(selected);
+    _ast
+      ..isRelationsOwn = false
+      ..columns.clear()
+      ..columns.addAll(selected);
     return this;
   }
 
@@ -1520,7 +1521,7 @@ final class QueryBuilder implements Subquery {
   /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
     final name = columnName(column, 'column');
-    if (_selects(name)) {
+    if (_readsSelected([name])) {
       final row = await first();
       final key = _nameInRow(name);
       if (row == null || row.containsKey(key)) {
@@ -1545,7 +1546,7 @@ final class QueryBuilder implements Subquery {
     final columnName = _nameInRow(value);
     final keyName = by == null ? null : _nameInRow(by);
     List<Map<String, Object?>>? rows;
-    if (_selects(value) && (by == null || _selects(by))) {
+    if (_readsSelected([value, ?by])) {
       rows = await clone()._get();
       if (rows.isNotEmpty &&
           !(rows.first.containsKey(columnName) &&
@@ -1560,33 +1561,37 @@ final class QueryBuilder implements Subquery {
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
 
-  /// Whether [select] names [column], or takes it with a whole table: then
-  /// [pluck] and [value] read it from those rows, as Laravel does, for it may
-  /// be the alias of an expression (`count(*) as n`). Any other column is
-  /// selected in their place.
-  bool _selects(String column) {
-    final name = _nameInRow(column);
-    final dot = column.lastIndexOf('.');
-    return _ast.columns.any((selected) {
-      final text = switch (selected) {
-        final String text => text,
-        RawExpression(:final sql) => sql,
-        SubSelect(:final alias) => alias,
-        _ => '',
-      };
-      if (text.endsWith('*')) {
-        return dot < 0 ||
-            text == '*' ||
-            text == '${column.substring(0, dot)}.*';
+  /// Whether [select] names one of [columns], and gives the others with it:
+  /// then [pluck] and [value] read its rows, as Laravel does, for it may be
+  /// the alias of an expression (`count(*) as n`). Otherwise [columns] are
+  /// selected in its place.
+  bool _readsSelected(List<String> columns) {
+    if (_ast.columns.isEmpty) {
+      return false;
+    }
+    final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
+    var isNamed = false;
+    for (final column in columns) {
+      final dot = column.lastIndexOf('.');
+      if (column.contains('->') || _as.hasMatch(column)) {
+        if (!_ast.columns.contains(column)) {
+          return false;
+        }
+        isNamed = true;
+      } else if (dot < 0
+          ? selected.outputs.contains(column)
+          : selected.sources[column] == column.substring(dot + 1)) {
+        isNamed = true;
+      } else if (dot < 0
+          ? selected.wildcards.isEmpty
+          : !selected.wildcards.contains(column.substring(0, dot))) {
+        return false;
+      } else if (!_ast.isRelationsOwn) {
+        isNamed = true;
       }
-      return selected is RawExpression
-          ? _as.hasMatch(text) &&
-                text.split(_as).last.replaceAll(_quotes, '') == name
-          : _nameInRow(text) == name;
-    });
+    }
+    return isNamed;
   }
-
-  static final RegExp _quotes = RegExp('[\\s"`]');
 
   /// [column] as [name] when it is a JSON path (`meta->lang`) without an
   /// alias: each database names the column of a path in its own way.

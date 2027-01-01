@@ -1232,16 +1232,13 @@ final class EnumCast<E extends Enum> extends Cast {
     return null;
   }
 
-  /// The name of an enum value. A text that is no name of [values] is an
+  /// The name of an enum value. What is no name of [values] is an
   /// [ArgumentError], as it is a `ValueError` in Laravel: it would be stored,
   /// and read as null from then on.
   @override
   Object? set(Object? value) {
-    if (value is E) {
-      return value.name;
-    }
     final name = value is Enum ? value.name : value;
-    if (name is String && !values.any((known) => known.name == name)) {
+    if (name != null && !values.any((known) => known.name == name)) {
       throw ArgumentError.value(
         name,
         'value',
