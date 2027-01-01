@@ -126,6 +126,53 @@ void main() {
     });
   }
 
+  test('queue:work takes a fraction of a second for --sleep and --max-time, as '
+      "Laravel's does", () async {
+    final watch = Stopwatch()..start();
+    final (code, out) = await run([
+      'queue:work',
+      '--force',
+      '--sleep=0.1',
+      '--max-time=0.5',
+    ]);
+    expect((code, _Note.handled), (0, 1), reason: out);
+    expect(watch.elapsed, greaterThan(const Duration(milliseconds: 490)));
+    // One wait of `--sleep=3`, the default, would already be longer.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+  });
+
+  for (final option in ['sleep', 'max-time']) {
+    for (final value in ['-1', '-0.5', 'NaN', 'Infinity']) {
+      test('queue:work --$option=$value is a usage error', () async {
+        final (code, out) = await run([
+          'queue:work',
+          '--stop-when-empty',
+          '--force',
+          '--$option=$value',
+        ]);
+        expect((code, _Note.handled), (64, 0), reason: out);
+        expect(out, contains('--$option must be a number of seconds'));
+        expect(out, contains('got "$value"'));
+      });
+    }
+  }
+
+  for (final option in ['max-jobs', 'max-time', 'memory']) {
+    test("queue:work --$option=0 is no limit, as Laravel's", () async {
+      final app = downApp();
+      await app.boot();
+      await app.run(() => Queue.push(const _Note()));
+      await app.shutdown();
+      final (code, out) = await run([
+        'queue:work',
+        '--stop-when-empty',
+        '--force',
+        '--$option=0',
+      ]);
+      expect((code, _Note.handled), (0, 2), reason: out);
+    });
+  }
+
   test('schedule:run says what it skips, and runs a task that has '
       'evenInMaintenanceMode', () async {
     final (code, out) = await run(['schedule:run']);

@@ -88,6 +88,11 @@ pun.
   bila keduanya menjalankan server seperti itu dan diberi host name yang sama. Keduanya dianggap
   satu mesin, dan yang kedua tidak mau start, kecuali bila pid server-nya sama di keduanya,
   misalnya 1.
+- **Tulis angka untuk `queue:work` dengan digit saja**, di file unit, konfigurasi Supervisor, dan jadwal
+  (`git grep -nE "queue:work.*--(memory|tries|timeout|sleep|max-jobs|max-time)"`): `--memory=128`,
+  bukan `128M`, dan `--max-time=3600`, bukan `1h`. Dulu worker dengan nilai yang bukan angka berjalan
+  tanpa batas itu, tanpa pemberitahuan; kini ia menyebutkannya dan berakhir dengan exit code 64 sebelum
+  job pertamanya. `--sleep` dan `--max-time` boleh berupa pecahan detik, `--sleep=0.5`.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.
