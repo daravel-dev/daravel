@@ -44,6 +44,20 @@ void main() {
                 contentLength: 8,
               ),
             );
+            router.post(
+              '/cut',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                throw StateError('half way');
+              }(), contentType: 'text/plain'),
+            );
+            router.post(
+              '/upstream',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                throw const SocketException('upstream gone');
+              }(), contentType: 'text/plain'),
+            );
             router.get('/block', (request) async {
               await gate.future;
               return 'released';
@@ -302,4 +316,28 @@ void main() {
       expect(log.records, isEmpty);
     });
   }
+
+  test('a streamed answer that fails half way is told of, and has no orderly '
+      'end, while the client still sends its body', () async {
+    final engine = await serve();
+    final reply = await largePost(engine, '/cut');
+    expect(reply, isNot(endsWith('0\r\n\r\n')));
+    await waitFor(() => engine.inFlight == 0, 'the slot is released');
+    expect(engine.writeFailures, 1);
+    expect(log.records.single.message, contains('half way'));
+  });
+
+  test('a streamed answer whose own source loses a connection is told of: it '
+      'is not the client that left', () async {
+    final engine = await serve();
+    final socket = await stalledPost(engine, '/upstream', declared: 10);
+    final reply = await readUntilClosed(socket);
+    expect(reply, isNot(endsWith('0\r\n\r\n')));
+    await waitFor(() => engine.inFlight == 0, 'the slot is released');
+    expect(engine.writeFailures, 1);
+    expect(
+      log.records.single.message,
+      endsWith(': SocketException: upstream gone'),
+    );
+  });
 }

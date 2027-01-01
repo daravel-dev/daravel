@@ -376,9 +376,10 @@ void main() {
       );
       await both.timeout(check ~/ 2);
       expect(inner.destroyed, 1);
-      expect(asked(), 0);
+      // Once, whether it had closed by itself: then what failed comes first.
+      expect(asked(), 1);
       await after(3);
-      expect(asked(), 0, reason: 'no checks for writes that failed');
+      expect(asked(), 1, reason: 'no checks for writes that failed');
     },
   );
 }

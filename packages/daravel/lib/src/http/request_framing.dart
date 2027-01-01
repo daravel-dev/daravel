@@ -2062,11 +2062,18 @@ final class RequestFramingSocket extends Stream<Uint8List>
     if (_pending.isNotEmpty || _isOwed && _isClosing) {
       _isBroken = true;
     }
+    // A stream that failed has closed the socket, and its error is on its way
+    // to who wrote it: that is the reason, and comes first.
+    final hasFailed = _pending.isNotEmpty && _closedUnderWrite;
     // Before the socket ends, which looks like a client that left.
     _leave();
     _endLinger();
     _inner.destroy();
-    _failPending();
+    if (hasFailed) {
+      Timer.run(_failPending);
+    } else {
+      _failPending();
+    }
   }
 
   /// Whether the last that was done to it was to flush it. `dart:io` does so

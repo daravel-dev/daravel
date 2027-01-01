@@ -1627,10 +1627,20 @@ final class ServerEngine {
     _lagStirred = true;
     return response.withBody(
       StreamBody(
-        body.stream.map((bytes) {
-          _stir();
-          return bytes;
-        }),
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (bytes, sink) {
+            _stir();
+            sink.add(bytes);
+          },
+          // `dart:io` takes these two for a client that left, and keeps them
+          // to itself: here it is what the answer is made of that broke.
+          handleError: (error, stackTrace, sink) => sink.addError(
+            error is SocketException || error is TlsException
+                ? _SourceFailure(error)
+                : error,
+            stackTrace,
+          ),
+        ).bind(body.stream),
         contentLength: body.contentLength,
       ),
     );
@@ -2975,6 +2985,9 @@ final class ServerEngine {
   /// signature or a token. The text ends before each of them.
   @visibleForTesting
   static String writeFailureText(Object error) {
+    if (error case _SourceFailure(:final reason)) {
+      return writeFailureText(reason);
+    }
     var text = '$error';
     for (final (said, quote) in const [
       ('Content size exceeds', '['),
@@ -4158,6 +4171,17 @@ final class _PoolWaits {
 
   final PoolUse use;
   int open = 0;
+}
+
+/// The [reason] why the source of a streamed answer broke, other than by its
+/// client.
+final class _SourceFailure implements Exception {
+  const _SourceFailure(this.reason);
+
+  final Object reason;
+
+  @override
+  String toString() => '$reason';
 }
 
 /// A request body the server takes off the connection and throws away.
