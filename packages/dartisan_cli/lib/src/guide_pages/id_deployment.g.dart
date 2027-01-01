@@ -1854,7 +1854,11 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   punya, `dart:io` menulis `Status 418`). Request HTTP/1.0 dijawabnya dengan
   `HTTP/1.1`; yang meminta `Connection: keep-alive` tetap mempertahankan
   koneksinya, yang lain dijawab dengan `Connection: close`, sedangkan
-  `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. `Content-Type` dikirim
+  `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. Jawaban streaming untuk
+  HTTP/1.0 tidak punya akhir selain akhir koneksinya: yang putus di tengah
+  jalan di sini ditutup dengan tertib, dan kliennya mengira bagian itu
+  seluruhnya. `dart:io` me-reset koneksinya, kecuali di Windows.
+  `Content-Type` dikirim
   apa adanya, seperti di `dart:io`. Nilai field respons yang berisi karakter
   kontrol adalah kesalahan route-nya dan dijawab dengan `500`, seperti di
   `dart:io`; di sini DEL termasuk, sedangkan `dart:io` mengirimnya. Body yang

@@ -1782,7 +1782,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:552850fb1497 -->
+<!-- sha256:0c8aae125fa0 -->
 
 Ini daftar untuk `relic`; daftar untuk core ada
 [di bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang

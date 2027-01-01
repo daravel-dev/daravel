@@ -82,7 +82,7 @@ packages/daravel/lib/src/database/postgres_driver.dart
   c387631eb565 PostgresDriver.hasEnded: Recovery.LostWrite
   245a13064a6c PostgresDriver.mayStillRun: Recovery.LostWrite
   93750a204c79 PostgresDriver.transaction: Recovery.Checkout Recovery.Back
-  7e0f951c5841 PostgresDriver._failedOn: Recovery.LostWrite Recovery.Back
+  1a889757657c PostgresDriver._failedOn: Recovery.LostWrite Recovery.Back
   ec64ac763c30 PostgresDriver._neverSent: Recovery.LostWrite
   538db8424cb9 PostgresDriver._onceMore: Reads.Stopped Reads.Other
   0374f0d613cc _limited: Recovery.Withdraw Recovery.TimeUp

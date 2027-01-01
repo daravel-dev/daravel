@@ -48,7 +48,7 @@ packages/daravel/lib/src/http/server_engine.dart
   257d236721b2 ServerEngine._handle: Serving.Come
   dc77be7aa0af ServerEngine._isExempt: Serving.Exempt
   6f9c4e616ebd ServerEngine._isBehindLoop: Serving.Come
-  abc89bc4a814 ServerEngine._letIn: Serving.LetIn Serving.Woken Serving.Answers Serving.Written Serving.Released
+  ec904c1cc079 ServerEngine._letIn: Serving.LetIn Serving.Woken Serving.Answers Serving.Written Serving.Released
 packages/daravel/lib/src/http/transport_serving.dart
   0a466d35b4e7 _TransportServing._stopTransport: Serving.Grace Serving.Closes Serving.Closed Serving.Fails Serving.Waits Serving.Cut
   d57847b8b5e5 _TransportServing._begin: Serving.Turn

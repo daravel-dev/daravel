@@ -2,8 +2,8 @@
 # somebody last compared the two: see tool/models.dart.
 
 packages/daravel_mysql/lib/src/mysql_driver.dart
-  a5f61aefc576 MySqlDriver._withConnection: Shared.Ask
-  cc60b73299e6 MySqlDriver._onReady: Shared.Ask Shared.Back
+  35377d041a4c MySqlDriver._withConnection: Shared.Ask
+  e815937c8c9b MySqlDriver._onReady: Shared.Ask Shared.Back
   bd3d4f71b4a4 MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
   8bcc6d97486a MySqlDriver._handOn: Shared.HandOn
   ae239e9f916f MySqlDriver._sharedRead: Shared.Use
@@ -50,8 +50,8 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   43ae62c4fecf MySQLConnection._send: Kept.Send
   88b048021112 MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
   0b1a00d4f6a3 MySQLConnection._knownStmt: Kept.One Kept.Add
-  4a4320db045d MySQLConnection._prepareMakingRoom: Kept.Refused
-  9a300a64ca96 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
+  ce48c62b000e MySQLConnection._prepareMakingRoom: Kept.Refused
+  6fea5e96fcc8 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
   d450e9ce9484 PreparedStmt._isOld: Kept.Old
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/time_limit.dart
