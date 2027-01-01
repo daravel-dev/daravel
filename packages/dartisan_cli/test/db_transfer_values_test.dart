@@ -480,5 +480,31 @@ void main() {
         expect(await target.table('xfer_values').count(), 0);
       }
     }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null);
+
+    test('PostgreSQL rounds no second up to the next one', () async {
+      final target = open(postgres);
+      const last = '2024-12-31 23:59:59.999999';
+      for (final (into, value, text) in const [
+        ('TIMESTAMP(0)', last, '2024-12-31 23:59:59'),
+        ('TIMESTAMP(3)', last, '2024-12-31 23:59:59.999'),
+        ('TIMESTAMP', '${last}9', last),
+        ('TIMESTAMP(0) WITH TIME ZONE', last, '2024-12-31 23:59:59+00'),
+        ('TIME(0)', '23:59:59.9', '23:59:59'),
+        ('TEXT', '${last}9', '${last}9'),
+      ]) {
+        final source = open('sqlite::memory:');
+        await make(target, [
+          'CREATE TABLE xfer_values (id INT PRIMARY KEY, v $into)',
+        ]);
+        await make(source, [
+          'CREATE TABLE xfer_values (id INTEGER PRIMARY KEY, v TEXT)',
+          "INSERT INTO xfer_values VALUES (1, '$value')",
+        ]);
+        await copy(source, target);
+        expect(await target.select('SELECT v::text AS v FROM xfer_values'), [
+          {'v': text},
+        ], reason: into);
+      }
+    }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
   });
 }

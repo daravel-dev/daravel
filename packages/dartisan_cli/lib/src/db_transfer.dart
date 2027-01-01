@@ -1018,8 +1018,15 @@ Object? adaptValue(
         _ => value,
       };
     }
-    // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
-    return value is BigInt ? '$value' : value;
+    return switch (value) {
+      // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
+      BigInt() => '$value',
+      String() => _cutSecond(value, t, dialect),
+      DateTime() => value.subtract(
+        Duration(microseconds: _microsBeyond(value, t, dialect)),
+      ),
+      _ => value,
+    };
   }
   if (value is DateTime) {
     final d = value.toUtc();
@@ -1031,35 +1038,47 @@ Object? adaptValue(
         : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
               '${_fraction(d.millisecond * 1000 + d.microsecond, t, dialect)}';
   }
-  if (value is String && dialect.isMySqlFamily) {
-    final digits = _digitsOfSecond(t);
-    return digits == null
-        ? value
-        : value.replaceFirstMapped(
-            _secondFraction,
-            (m) => digits == 0
-                ? ''
-                : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
-          );
-  }
-  return value;
+  return value is String && dialect.isMySqlFamily
+      ? _cutSecond(value, t, dialect)
+      : value;
 }
+
+/// [value] with no more digits behind a second than a column of [type] keeps:
+/// the server would round more of them, up to the next year.
+String _cutSecond(String value, String type, SqlDialect dialect) {
+  final digits = _digitsOfSecond(type, dialect);
+  return digits == null
+      ? value
+      : value.replaceFirstMapped(
+          _secondFraction,
+          (m) => digits == 0
+              ? ''
+              : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
+        );
+}
+
+/// The microseconds of [value] that a column of [type] has no digits for.
+int _microsBeyond(DateTime value, String type, SqlDialect dialect) =>
+    (value.millisecond * 1000 + value.microsecond) %
+    pow(10, 6 - (_digitsOfSecond(type, dialect) ?? 6)).toInt();
 
 /// [micros] as the digits behind a second, cut to those that a column of
 /// [type] keeps.
 String _fraction(int micros, String type, SqlDialect dialect) {
-  final digits = dialect.isMySqlFamily ? _digitsOfSecond(type) ?? 6 : 6;
+  final digits = dialect.isMySqlFamily
+      ? _digitsOfSecond(type, dialect) ?? 6
+      : 6;
   return micros == 0 || digits == 0
       ? ''
       : '.${'$micros'.padLeft(6, '0').substring(0, digits)}';
 }
 
-/// How many digits behind a second a MySQL column of [type] keeps; null for
-/// one that holds no time. The server would round more of them, up to the
-/// next year.
-int? _digitsOfSecond(String type) => switch (_timeType.firstMatch(type)) {
+/// How many digits behind a second a column of [type] of MySQL or PostgreSQL
+/// keeps; null for one that holds no time.
+int? _digitsOfSecond(String type, SqlDialect dialect) => switch (_timeType
+    .firstMatch(type)) {
   null => null,
-  final column => int.parse(column[1] ?? '0'),
+  final column => int.parse(column[1] ?? (dialect.isMySqlFamily ? '0' : '6')),
 };
 
 final RegExp _timeType = RegExp(

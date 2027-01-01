@@ -919,7 +919,8 @@ databases.
   an interval or a range of PostgreSQL arrives as the text that PostgreSQL
   shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL, with the fraction of the second that the column keeps (since
-  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`. The other
+  digits are cut, not rounded, on PostgreSQL too (since 1.38.0).
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column

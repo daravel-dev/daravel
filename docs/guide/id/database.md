@@ -984,7 +984,8 @@ database.
   PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
   Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
   kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
-  `DATETIME` biasa.
+  `DATETIME` biasa. Digit selebihnya dipotong, tidak dibulatkan, juga di
+  PostgreSQL (sejak 1.38.0).
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
