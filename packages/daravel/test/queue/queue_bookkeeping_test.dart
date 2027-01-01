@@ -463,6 +463,52 @@ void main() {
     });
   });
 
+  test('a worker that could not read the restart signal as it began hears of a '
+      'restart that is asked for while it waits', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      await flaky.inner.forever('daravel:queue:restart', 10);
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (key.contains('restart') && ++reads == 1) {
+          throw const FileSystemException('No space left on device');
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final run = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 400), maxJobs: 1),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await flaky.inner.forever('daravel:queue:restart', 11);
+      await Queue.push(const Plain('of the next release'));
+      expect(await run.timeout(const Duration(seconds: 5)), 1);
+      expect(worker.processed, 0);
+    });
+  });
+
+  test('a worker whose --max-time is over once it has read the restart signal '
+      'takes no further job', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (key.contains('restart') && ++reads == 2) {
+          await Queue.push(const Plain('left'));
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final run = worker.run(
+        const WorkerOptions(
+          sleep: Duration(milliseconds: 20),
+          maxTime: Duration(milliseconds: 300),
+        ),
+      );
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
+      expect((worker.processed, await Queue.size()), (0, 1));
+    });
+  });
+
   test('a worker started during an outage waits and recovers', () async {
     await boot();
     await app!.run(() async {

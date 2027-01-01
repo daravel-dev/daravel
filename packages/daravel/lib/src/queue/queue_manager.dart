@@ -3208,6 +3208,10 @@ final class QueueWorker {
         // the next release knows.
         var isLast = false;
         var hasWaited = false;
+        if (!markKnown) {
+          // Or one that comes while it waits would be taken for an old one.
+          (markKnown, restartMark) = await _restartSignal();
+        }
         if (!ran) {
           if (_looksOn) {
             await Future<void>.delayed(Duration.zero); // [stop] comes in.
@@ -3241,15 +3245,15 @@ final class QueueWorker {
           );
           return exitMemoryLimit;
         }
-        final (read, restart) = await _restartSignal();
-        if (read && !markKnown) {
-          markKnown = true;
-          restartMark = restart;
-        } else if (read && restart != null && restart != restartMark) {
-          _logger?.info('Restart requested; worker stopping.');
-          return 1;
+        if (markKnown) {
+          final (read, restart) = await _restartSignal();
+          if (read && restart != null && restart != restartMark) {
+            _logger?.info('Restart requested; worker stopping.');
+            return 1;
+          }
         }
-        if (isLast) {
+        // The store may have taken its time to answer.
+        if (isLast || isOver()) {
           break;
         }
       }
