@@ -57,9 +57,25 @@ void main() {
     );
   }
 
+  /// Takes what a test put into an extension out of it, a run that was cut short
+  /// too: `DROP SCHEMA ... CASCADE` would drop the extension along with it.
+  Future<void> outOfExtension() async {
+    for (final row in await db.select(
+      "SELECT c.relname AS name FROM pg_depend d "
+      "JOIN pg_class c ON d.classid = 'pg_class'::regclass AND d.objid = c.oid "
+      "JOIN pg_namespace n ON n.oid = c.relnamespace "
+      "WHERE d.deptype = 'e' AND n.nspname = '$schemaName'",
+    )) {
+      await db.statement(
+        'ALTER EXTENSION plpgsql DROP TABLE $schemaName.${row['name']}',
+      );
+    }
+  }
+
   setUp(() async {
     db = open(schemaName);
     addTearDown(db.closeAll);
+    await outOfExtension();
     await db.statement('DROP SCHEMA IF EXISTS $schemaName CASCADE');
     await db.statement('CREATE SCHEMA $schemaName');
     addTearDown(() => db.statement('DROP SCHEMA $schemaName CASCADE'));
@@ -113,10 +129,8 @@ void main() {
       await schema.create(table, (t) => t.id());
     }
     // As a table that belongs to an extension.
+    addTearDown(outOfExtension);
     await db.statement('ALTER EXTENSION plpgsql ADD TABLE drop_m');
-    addTearDown(
-      () => db.statement('ALTER EXTENSION plpgsql DROP TABLE drop_m'),
-    );
     await expectLater(schema.dropAllTables(), throwsA(isA<QueryException>()));
     expect(await schema.getTables(), hasLength(3));
   });
