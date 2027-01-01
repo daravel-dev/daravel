@@ -1584,6 +1584,14 @@ final class DbTransferCommand extends DaravelCommand {
       stderr.writeln('Source and target are the same database.');
       return 64;
     }
+    // SQLite makes an empty one of it, whose copy ends well.
+    if (from.driver == 'sqlite' &&
+        from.database != ':memory:' &&
+        !from.database.startsWith('file:') &&
+        !File(from.database).existsSync()) {
+      stderr.writeln('The source file ${from.database} does not exist.');
+      return 1;
+    }
     final db = app.container.make<DatabaseManager>();
     final source = db.forConnection('source', _asSource(from));
     final target = db.forConnection('target', to);
