@@ -179,6 +179,56 @@ void main() {
     await givesTheFirstAnswer();
   });
 
+  group('two late noes', () {
+    Iterable<String> told(MemoryHandler log) => [
+      for (final record in log.records)
+        if (record.message.contains('expired')) record.message,
+    ];
+
+    test('in a row end the extension, and the log says so', () async {
+      final log = await app.run(() async => Log.spy());
+      final waiting = store.refreshes = [];
+      final first = send();
+      await store.asked(3);
+      waiting[0].complete(false);
+      await pumpEventQueue();
+      expect(told(log), isEmpty);
+      waiting[1].complete(false);
+      await pumpEventQueue();
+      expect(told(log), hasLength(1));
+      final asked = waiting.length;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(waiting, hasLength(asked));
+      gate.complete();
+      expect((await first).status, 201);
+    });
+
+    for (final (order, yes) in [
+      ([0, 1, 2], 'before the second'),
+      ([1, 0, 2], 'before both'),
+    ]) {
+      test('do not, when a turn between them was told yes $yes', () async {
+        final log = await app.run(() async => Log.spy());
+        final waiting = store.refreshes = [];
+        final first = send();
+        await store.asked(4);
+        for (final turn in order) {
+          waiting[turn].complete(turn == 1);
+          await pumpEventQueue();
+        }
+        await store.asked(waiting.length + 1);
+        store.refreshes = null;
+        for (final refresh in waiting.skip(3)) {
+          refresh.complete(true);
+        }
+        await staysTaken(const Duration(milliseconds: 300));
+        expect(told(log), isEmpty);
+        gate.complete();
+        expect((await first).status, 201);
+      });
+    }
+  });
+
   test(
     'a server whose clock is ahead by less than two thirds of the time of the '
     'lock finds the key taken, and by more it runs beside, as the guide '
@@ -221,6 +271,13 @@ final class _Store implements LockRefreshingCacheStore, StrictReadCacheStore {
 
   /// The refreshes that wait, when they do: for a no, or to be carried out.
   List<Completer<bool>>? refreshes;
+
+  /// Returns once [count] refreshes wait.
+  Future<void> asked(int count) async {
+    while (refreshes!.length < count) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
 
   @override
   StateScope get scope => StateScope.cluster;
