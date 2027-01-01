@@ -29,6 +29,36 @@ final class ResultColumns {
     for (final bytes in _bytes) ByteData.sublistView(bytes),
   ];
 
+  /// The packets of all columns as they follow the number of them: each of
+  /// [_bytes] behind its length and its place in the answer.
+  late final Uint8List _packed = () {
+    final packed = BytesBuilder(copy: false);
+    for (final (i, bytes) in _bytes.indexed) {
+      final length = bytes.length;
+      packed
+        ..add([length, length >> 8, length >> 16, i + 2])
+        ..add(bytes);
+    }
+    return packed.takeBytes();
+  }();
+
+  /// [_packed], eight bytes at a time, and the last eight of it.
+  late final Int64List _words =
+      _packed.buffer.asInt64List(0, _packed.length ~/ 8);
+  late final int _lastWord =
+      ByteData.sublistView(_packed).getInt64(_packed.length - 8, Endian.host);
+
+  /// Whether [_packed] stands in [data] from [at] on, which has as many bytes.
+  bool _isAt(ByteData data, int at) {
+    final words = _words;
+    for (var i = 0; i < words.length; i++) {
+      if (words[i] != data.getInt64(at + 8 * i, Endian.host)) {
+        return false;
+      }
+    }
+    return data.getInt64(at + _packed.length - 8, Endian.host) == _lastWord;
+  }
+
   /// For each column whether [readTextRow] gives its bytes.
   late final List<bool> binary = [
     for (final column in packets) columnShouldBeBinary(column),
@@ -94,6 +124,29 @@ final class ColumnsReader {
   int _read = 0;
   final List<MySQLColumnDefinitionPacket> _packets = [];
   final List<Uint8List> _bytes = [];
+
+  /// The columns that [pass] has passed over.
+  ResultColumns get known => _known!;
+
+  /// Where in [buffer] the packets of all columns end that begin at [offset],
+  /// when they are those of [known]; else [offset], and nothing is read.
+  int pass(Uint8List buffer, int offset) {
+    if (!_same || _read != 0 || _count == 0) {
+      return offset;
+    }
+    final known = _known!;
+    final end = offset + known._packed.length;
+    if (end > buffer.length) {
+      return offset;
+    }
+    _buffer = buffer;
+    _data = ByteData.sublistView(buffer);
+    if (!known._isAt(_data, offset)) {
+      return offset;
+    }
+    _read = _count;
+    return end;
+  }
 
   /// The next description, the payload `buffer[start..end)`; the columns
   /// once this was the last.

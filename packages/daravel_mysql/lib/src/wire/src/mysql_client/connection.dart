@@ -1032,6 +1032,11 @@ class MySQLConnection {
       } else {
         _handlePacket(buffer, start, end);
       }
+      if (_reply case final _BufferedReply reply
+          when reply._step == _BufferedReply._columns &&
+              _state != _MySQLConnectionState.closed) {
+        offset = reply.passColumns(buffer, offset);
+      }
       if (_state == _MySQLConnectionState.closed) {
         return;
       }
@@ -4205,15 +4210,7 @@ final class _BufferedReply implements _Reply {
         }
       case _columns:
         final columns = _columnsReader!.add(buffer, start, end);
-        if (columns != null) {
-          _resultColumns = columns;
-          _collector =
-              wanted?.collect?.call(columns, wanted!.known, binary: binary);
-          if (_collector == null) {
-            binary ? _binaryRows = [] : _textRows = [];
-          }
-          _step = _columnsEnd;
-        }
+        if (columns != null) _described(columns);
       case _columnsEnd:
         if (isEof) {
           _statusOf(buffer, start, end);
@@ -4247,6 +4244,31 @@ final class _BufferedReply implements _Reply {
           _step = _columns;
         }
     }
+  }
+
+  /// Passes over the descriptions of all columns, when they are in [buffer]
+  /// from [offset] on, and the same as the last time. Gives where they end, or
+  /// [offset]: then [read] takes them one after the other.
+  int passColumns(Uint8List buffer, int offset) {
+    final end = _columnsReader!.pass(buffer, offset);
+    if (end != offset) {
+      try {
+        _described(_columnsReader!.known);
+      } catch (e) {
+        fail(e, StackTrace.current);
+        _connection._forceClose();
+      }
+    }
+    return end;
+  }
+
+  void _described(ResultColumns columns) {
+    _resultColumns = columns;
+    _collector = wanted?.collect?.call(columns, wanted!.known, binary: binary);
+    if (_collector == null) {
+      binary ? _binaryRows = [] : _textRows = [];
+    }
+    _step = _columnsEnd;
   }
 
   /// The status flags of an EOF packet, which begins with 0xfe and has fewer
