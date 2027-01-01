@@ -1567,7 +1567,8 @@ final class JobProcessor {
           queued.payload,
           limit,
           'failed()',
-          job.failed(error, stackTrace),
+          // Of a future with a value (an insert) a timeout wants one too.
+          job.failed(error, stackTrace).then<void>((_) {}),
         );
       }
     } catch (hookError, hookTrace) {
