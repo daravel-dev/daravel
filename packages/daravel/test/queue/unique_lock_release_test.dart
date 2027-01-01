@@ -370,6 +370,17 @@ void main() {
       expect(await isFree(), isTrue);
     });
 
+    test('a dispatch of the id that comes during a try waits for it', () async {
+      await outage();
+      final stalls = locks.stalls = Completer<void>();
+      await workOne();
+      final second = push(2);
+      await pumpEventQueue();
+      stalls.complete();
+      expect(await second, isNotNull);
+      expect(await push(3), isNull);
+    });
+
     for (final silent in [false, true]) {
       test(
         'one lock that the store ${silent ? 'does not answer for' : 'does '

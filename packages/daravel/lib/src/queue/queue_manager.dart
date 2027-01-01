@@ -2468,12 +2468,7 @@ final class QueueManager {
       _waiting.putIfAbsent(key, () => locks);
     }
     await DatabaseManager.afterwards(
-      () {
-        if (identical(_waiting[key], locks)) {
-          _waiting.remove(key);
-        }
-        return CancellationToken.uncancellable(() => _release(locks));
-      },
+      () => CancellationToken.uncancellable(() => _release(locks)),
       queries: [
         for (final store in {lockStore?.store, lockStore?.lockStore})
           if (store case DatabaseStore(:final db, :final connection))
@@ -2488,12 +2483,13 @@ final class QueueManager {
   Future<void> _release(_DispatchLocks locks) async {
     await locks.release();
     final key = locks.uniqueKey;
-    if (locks._released || key == null) {
-      return;
-    }
-    if (_unreleased.length < 1000 || _unreleased.containsKey(locks)) {
+    if (key != null &&
+        !locks._released &&
+        (_unreleased.length < 1000 || _unreleased.containsKey(locks))) {
       _waiting.putIfAbsent(key, () => locks);
       _unreleased.putIfAbsent(locks, Clock.now);
+    } else if (identical(_waiting[key], locks)) {
+      _waiting.remove(key);
     }
   }
 
