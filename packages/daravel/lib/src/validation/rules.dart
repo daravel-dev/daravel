@@ -876,7 +876,17 @@ bool _dependentMatches(ValidationContext c, String other, List<String> values) {
 }
 
 /// What a rule reads of another field, in the keys of [_ofField].
-enum _Reading { empty, nothing, decimal, length, number, date, loose, key }
+enum _Reading {
+  empty,
+  nothing,
+  decimal,
+  length,
+  number,
+  written,
+  date,
+  loose,
+  key,
+}
 
 /// What [read] makes of the field [other] that a rule names; [what] is a
 /// [_Reading], with its arguments. A long text is read once and not once for
@@ -2168,10 +2178,10 @@ final class InRule extends Rule {
         });
   }
 
-  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too), or
-  /// as Dart does: `in:true` lists true here.
+  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too, null
+  /// as nothing), or as Dart does: `in:true` lists true here.
   bool _lists(Object? value) {
-    final text = '$value';
+    final text = value == null ? '' : '$value';
     final form = phpStringForm(value);
     return values.any(
       (v) =>
@@ -3413,10 +3423,24 @@ final class CompareRule extends Rule {
         // Laravel's `getSize` counts the characters of PHP's text of it: `1`
         // or none.
         final bool compared => compared ? 1 : 0,
-        _ => _sizeOfTarget(context, numeric: numeric),
+        // And a number is its text there, as it was sent.
+        _ =>
+          (numeric
+                  ? _ofField(context, _Reading.written, target, _written)
+                  : null) ??
+              _sizeOfTarget(context, numeric: numeric),
       },
     };
   }
+
+  static String? _written(Object? value) => switch (value) {
+    // As PHP writes it: 1 for the `1.0` of a client in Dart.
+    num() => phpNumberString(value),
+    String() when _decimalOf(value) != null => _displayedValue(
+      _withoutOuterSpace(value),
+    ),
+    _ => null,
+  };
 
   num? _sizeOfTarget(ValidationContext c, {required bool numeric}) => _ofField(
     c,
@@ -4113,14 +4137,18 @@ const Object _noMatch = Object();
 ///
 /// With [mysql] a number as its text too, as `prepareValue` does: there a
 /// column of texts is turned into numbers to be compared with one.
+///
+/// A double without a fraction is a whole number, as it is for PHP once it is
+/// bound: JSON that Dart wrote has `1.0`, which a column of integers of
+/// PostgreSQL refuses, and one of texts does not hold.
 Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
   true => '1',
   false => '0',
-  final int number when mysql => '$number',
-  final double number when mysql =>
-    number.abs() < 9007199254740992.0 && number == number.truncateToDouble()
-        ? '${number.toInt()}'
-        : '$number',
+  final double number
+      when number.abs() < 9007199254740992.0 &&
+          number == number.truncateToDouble() =>
+    mysql ? '${number.toInt()}' : number.toInt(),
+  final num number when mysql => '$number',
   _ => value,
 };
 

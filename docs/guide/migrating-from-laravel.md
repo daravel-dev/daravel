@@ -122,6 +122,13 @@ diff laravel.internal.json daravel.internal.json
 In Daravel's tests, the matchers from `package:daravel_test/conformance.dart`
 assert the Laravel shapes directly.
 
+Where an answer can still be another one, the reference says so: for
+[rules](validation.md#where-daravel-differs-from-laravel), for
+[models](orm.md#differences-from-laravel) and for
+[JSON columns](database.md#json-columns). Look there first for an endpoint that
+returns rows without a model, has `exclude_if` in front of a rule that names the
+same field, or gives an eager load a constraint with `orWhere`.
+
 ## 4. Route it at the proxy
 
 ### Caddy

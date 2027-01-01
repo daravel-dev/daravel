@@ -69,6 +69,121 @@ void main() {
     });
   });
 
+  group('a request', () {
+    Future<Map<String, List<String>>> refused(
+      Map<String, Object> rules,
+      Map<String, Object?> data,
+    ) => Validator(data, rules).run();
+
+    test('a size beside `array` or `list` is one of items', () async {
+      for (final (rule, message) in const [
+        ('max:5', 'must not have more than 5 items.'),
+        ('min:2', 'must have at least 2 items.'),
+        ('between:2,4', 'must have between 2 and 4 items.'),
+        ('size:2', 'must contain 2 items.'),
+        ('gt:5', 'must have more than 5 items.'),
+        ('gte:5', 'must have 5 items or more.'),
+        ('lt:0', 'must have less than 0 items.'),
+        ('lte:0', 'must not have more than 0 items.'),
+      ]) {
+        final sent = rule == 'max:5' ? 'abcdef' : 'a';
+        for (final MapEntry(key: type, value: of) in const {
+          'array': 'must be an array.',
+          'list': 'must be a list.',
+        }.entries) {
+          expect(await refused({'tags': '$type|$rule'}, {'tags': sent}), {
+            'tags': ['The tags field $of', 'The tags field $message'],
+          }, reason: '$type|$rule');
+        }
+      }
+      // A number, and the key of a message of its own.
+      expect(await refused({'tags': 'array|max:5'}, {'tags': 7}), {
+        'tags': [
+          'The tags field must be an array.',
+          'The tags field must not have more than 5 items.',
+        ],
+      });
+      // A comparison of numbers keeps the message for them.
+      expect(await refused({'tags': 'array|gt:5'}, {'tags': '1'}), {
+        'tags': [
+          'The tags field must be an array.',
+          'The tags field must be greater than 5.',
+        ],
+      });
+      // With a rule of numbers it is one of a number.
+      expect(await refused({'tags': 'array|integer|max:5'}, {'tags': '7'}), {
+        'tags': [
+          'The tags field must be an array.',
+          'The tags field must not be greater than 5.',
+        ],
+      });
+    });
+
+    test('a comparison shows the other number as it was sent', () async {
+      for (final (sent, shown) in const [
+        ('1.50', '1.50'),
+        ('+5', '+5'),
+        (' 7 ', '7'),
+        (5, '5'),
+        (5.0, '5'),
+        (1e25, '1.0E+25'),
+      ]) {
+        expect(
+          await refused(
+            {'most': 'numeric|gt:least'},
+            {'least': sent, 'most': '1'},
+          ),
+          {
+            'most': ['The most field must be greater than $shown.'],
+          },
+        );
+      }
+    });
+
+    test(
+      'a whole number with a fraction of zero is looked for as one',
+      () async {
+        // `{"id": 1.0}` is what Dart's jsonEncode makes of a double.
+        final db = sqliteInMemory();
+        addTearDown(db.closeAll);
+        await db.unprepared(
+          'create table things (id integer primary key, code varchar(40));'
+          "insert into things values (1, '1'), (2, '2');",
+        );
+        final container = Container()..instance<DatabaseManager>(db);
+        Future<List<String>> failing(String rule, Object? value) async =>
+            (await Validator(
+              {'of': value},
+              {'of': rule},
+              container: container,
+            ).run()).keys.toList();
+        for (final column in ['id', 'code']) {
+          expect(await failing('exists:things,$column', 1.0), isEmpty);
+          expect(await failing('exists:things,$column', [1.0, 2.0]), isEmpty);
+          expect(await failing('unique:things,$column', 1.0), ['of']);
+          expect(await failing('exists:things,$column', 1.5), ['of']);
+        }
+      },
+    );
+
+    test('null is not the text `null` in a list of values', () async {
+      expect(await refused({'kind': 'in:null'}, {'kind': null}), {
+        'kind': ['The selected kind is invalid.'],
+      });
+      expect(await refused({'kind': 'not_in:null'}, {'kind': null}), isEmpty);
+      expect(
+        await refused(
+          {'kind': 'not_in:null'},
+          {
+            'kind': [null],
+          },
+        ),
+        isEmpty,
+      );
+      expect(await refused({'kind': 'in:null'}, {'kind': 'null'}), isEmpty);
+    });
+  });
+
   test('a name that an enum does not have is not stored', () {
     final cast = Cast.enumeration(_Level.values);
     expect(cast.set('high'), 'high');

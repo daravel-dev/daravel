@@ -303,7 +303,9 @@ another form is not a change:
   reads (`1` read, `true` set).
 - Without a cast, numbers compare by their text: `5` and `"5"` are equal,
   `"05"`, `" 5"` and `"5.0"` are not. `Cast.enumeration` and `Cast.custom`
-  compare what they store in the same way.
+  compare what they store in the same way. A text that the enum has no name
+  for is an `ArgumentError` when it is set (a `ValueError` in Laravel), and
+  reads as null in a row that holds it.
 - A value the cast cannot read (`"soon"` in a date) is a change.
 
 Since a cast compares what it reads or writes, as in Laravel, a stored
@@ -611,11 +613,12 @@ starts with `orWhere` is still joined with `AND` (Laravel joins it with
 constraint (`q.whereRaw('a = ? OR b = ?')`) cannot be seen, and the tie to
 the parent then holds for its first branch only: write it in parentheses.
 
-An eager load constraint (`with_({'posts': (q) => ...})`) and the
-conditions added to `relatedQuery` are not grouped by themselves, as in
-Laravel: an `OR` there is not held by the relation's own key (or morph
-type), only by the related model's global scopes and soft deletes, which
-still hold for every branch. Put such an `OR` in a group,
+An eager load constraint (`with_({'posts': (q) => ...})`) is grouped too.
+Laravel does not group it: an `OR` there gets past the relation's own key
+and morph type, so a user can be given the comments of a post with its id.
+The conditions added to `relatedQuery` are not grouped by themselves, as in
+Laravel: an `OR` there is held only by the related model's global scopes and
+soft deletes, which still hold for every branch. Put such an `OR` in a group,
 `q.where((QueryBuilder g) => g.where(a).orWhere(b))`, to keep it to the
 parent's rows.
 
@@ -693,7 +696,8 @@ final users = await User.query()
 
 `*_exists` reads as a `bool`. Sums and averages come back as the driver
 returns them: numbers on SQLite, strings for `DECIMAL`/`numeric` results on
-MySQL and PostgreSQL, as with Laravel's PDO.
+MySQL and PostgreSQL, as with Laravel's PDO. A `select()` after them keeps
+these columns; in Laravel it takes them away.
 
 ### More on relations
 
@@ -720,7 +724,8 @@ await user.sync('roles', {
 `sync` and `toggle` take each id once and write their detaches and attaches in
 one transaction, a savepoint when one is open: a failing insert leaves the pivot
 as it was. As in Laravel, `attached` lists the ids in the order given and
-`detached` in the order the pivot returned them, and `'1'` is the id `1`: the
+`detached` in the order the pivot returned them (in Laravel with the keys they
+had there, so its JSON is an object when a row stays), and `'1'` is the id `1`: the
 ids of a form can be given as they are, and a row that stays keeps its other
 columns. Many rows go in batches the database takes, for `attach` and
 `detach` too.

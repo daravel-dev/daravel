@@ -289,8 +289,9 @@ final class ValidationByChance implements Chance {
     }
     final keys = [...rules.keys];
     for (final (i, key) in keys.indexed) {
-      // Laravel leaves what is excluded in sight of the rules after it.
-      if (names[i].any(_excluding.contains) &&
+      // Laravel leaves what is excluded in sight of the rules after it, and
+      // `required_if:flag,true` knows a `boolean` by this name alone.
+      if (names[i].any({..._excluding, 'bool'}.contains) &&
           texts.indexed.any(
             (other) =>
                 other.$1 != i &&
@@ -336,12 +337,20 @@ final class ValidationByChance implements Chance {
     if (sized && value is bool || sized && value == null) {
       return false;
     }
+    // PHP reads `{}` as it reads `[]`, and here `list` takes only a list.
+    if (value is Map && value.isEmpty && names.contains('list')) {
+      return false;
+    }
     final isWhole = value is List || value is Map;
     // Without `array`, the message speaks of what was sent.
     if (sized &&
         isWhole &&
         !names.contains('array') &&
         !names.contains('list')) {
+      return false;
+    }
+    // Laravel makes a text of each value, and fails on a list.
+    if (isWhole && rules.contains('distinct:ignore_case')) {
       return false;
     }
     // Laravel's message has the length of the other number as a text.
