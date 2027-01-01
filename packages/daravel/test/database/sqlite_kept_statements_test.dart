@@ -300,6 +300,28 @@ void main() {
   });
 
   test('a kept statement holds no lock and no snapshot', () async {
+  test('an error before the first row is told, and the query not run '
+      'again', () async {
+    // Fails with 0; would pass half of the times, were it run again.
+    const sql =
+        "SELECT json_extract(CASE WHEN ? OR (random() & 1) THEN '{}' "
+        "ELSE '{' END, '\$') AS v";
+    var failed = 0;
+    for (var i = 0; i < 1000; i++) {
+      await driver.select(sql, [1]);
+      await driver.select(sql, [1]);
+      try {
+        await driver.select(sql, [0]);
+      } on SqliteException catch (error) {
+        expect(error.message, contains('malformed JSON'));
+        expect(error.operation, 'selecting from statement');
+        failed++;
+      }
+    }
+    // Of 1000 some 500, or 250 when each is tried twice.
+    expect(failed, greaterThan(375));
+  });
+
     final directory = Directory.systemTemp.createTempSync('daravel_kept_');
     addTearDown(() => directory.deleteSync(recursive: true));
     final path = '${directory.path}/kept.sqlite';

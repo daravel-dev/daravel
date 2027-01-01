@@ -596,8 +596,8 @@ final class SqliteDriver
       _known.remove(sql);
       if (error.resultCode == 1 && select.rowsRead == 0) {
         // A table or a column that is gone, mostly: a statement prepared now
-        // says so in its own words.
-        return null;
+        // says so in its own words. It is not run: the query has been.
+        _oneStatement(sql, () => db.prepare(sql, checkNoTail: true)).close();
       }
       _noteFailed(sql, error);
       throw _asOfSelect(error);
