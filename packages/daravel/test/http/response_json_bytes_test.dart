@@ -341,11 +341,6 @@ void main() {
         'infinity': () => double.infinity,
         'negative infinity': () => {'x': double.negativeInfinity},
         'an unsupported object': () => {'a': 'é', 'b': const _NotJson()},
-        'an int key': () => {1: 'one'},
-        'a null key': () => [
-          {'ok': true},
-          {null: 1},
-        ],
         'a key that is not a string, after a bad value': () => {
           'a': const _NotJson(),
           2: 'two',

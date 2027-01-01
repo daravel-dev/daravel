@@ -372,6 +372,14 @@ the other, with the same owner, and a cached number counts up from both.
 migration creates the tables, and roles given by either are seen by the
 other.
 
+`bench/interop/by_chance.sh` lets chance choose the request: rules and their
+input, queries of models and tables, and writes, each asked of a real Laravel
+(`by_chance.php`) and of Daravel (`bin/by_chance.dart`) on one SQLite,
+PostgreSQL or MySQL database. What differs is made as small as it can be and
+printed with its seed: `SEED=` and `CASES=` choose the cases, `PARTS=` and
+`DATABASES=` how much of it, and `CASE='{…}'` asks one again. What the guide
+says is done otherwise is left out (`isFair` in `lib/chance_*.dart`).
+
 `bench/interop/connections.sh` is the capacity test: it builds the interop
 server AOT, opens `COUNT` (10 000) idle Pusher connections with
 `bin/connections.dart`, all on one channel, and prints the server's RSS
