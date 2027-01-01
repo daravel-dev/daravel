@@ -1781,7 +1781,8 @@ bool _exists(String value) {
   final [year, month, day, hour, minute, second] = [
     for (var i = 1; i <= 6; i++) int.parse(parts[i] ?? '0'),
   ];
-  final date = DateTime.utc(year, month, day);
+  // The same days as in that year, which `DateTime` may not reach.
+  final date = DateTime.utc(2000 + year % 400, month, day);
   return date.month == month &&
       date.day == day &&
       (hour < 24 || (hour == 24 && minute == 0 && second == 0)) &&
