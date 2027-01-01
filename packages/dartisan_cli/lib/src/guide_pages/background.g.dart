@@ -627,9 +627,9 @@ does not stop:
   each isolate, and otherwise at `debug`.
 - `queue:clear` gives back the unique locks of the jobs that waited, which
   Laravel's does not; a job that a worker has reserved keeps its lock until it
-  is done. When that worker is killed before, or cannot tell the queue how the job
-  ended, nobody gives the lock back: it stays until `uniqueFor` has passed, for a
-  year when the job sets none. A job that is
+  is done. When that worker is killed, or cannot tell the queue how the job ended,
+  before it has given the lock back, nobody does: it stays until `uniqueFor` has
+  passed, for a year when the job sets none. A job that is
   pushed meanwhile stays, with its lock, on the `database` queue; on Redis it
   stays, or goes and gives its lock back. A reservation older
   than `retry_after` counts as a job that waits: a worker that blocks its

@@ -5,12 +5,15 @@ packages/daravel/lib/src/queue/queue_manager.dart
   c32f76dfbac1 QueueManager._pushFor: Unique.Commits Unique.RollsBack
   79402e34a8a2 QueueManager._takeLocks: Unique.Take Unique.RollsBack
   1ac01aa5f4c3 QueueManager._rollBack: Unique.RollsBack
-  b8fb1d83bc03 QueueManager._giveBack: Unique.Release
-  aa9ae4e0a0e0 QueueManager._release: Unique.Unreleased
-  7897f3a9178e QueueManager._releaseAgain: Unique.LeftAgain
-  88001f690670 QueueManager._acquireUnique: Unique.Take
-  624c4f8587eb QueueManager._giveBackFirst: Unique.Take
-  a7bb37df3b1c QueueManager._giveBackAgain: Unique.Take
+  83c850822465 QueueManager._giveBack: Unique.Release
+  08fb4b60a8f0 QueueManager._release: Unique.Unreleased
+  f986370c4a79 QueueManager._releaseAgain: Unique.LeftAgain
+  ac4b448d2cfc QueueManager._acquireUnique: Unique.Take
+  5e2cae2e9ca5 QueueManager._giveBackFirst: Unique.Take
+  9d14d29b72ac QueueManager._giveBackAgain: Unique.Take
+  577d7e16cf66 QueueManager._lockRows: Unique.Take Unique.RollsBack
+  53594a3f8264 QueueManager._wait: Unique.Unreleased
+  c833e68f2250 QueueManager._waitNoMore: Unique.LeftAgain Unique.Take
   732e8943585d QueueManager._pushHeld: Unique.Push
   2de8ca2a340c JobProcessor._release: Unique.Again
   6f2600f158f0 JobProcessor._finish: Unique.Done Unique.Ask Unique.Free Unique.Remove
