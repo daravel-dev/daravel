@@ -1,5 +1,5 @@
 <!-- source: upgrading.md -->
-<!-- sha256:cbefeb755d1c -->
+<!-- sha256:897a4075925b -->
 # Upgrade ke 1.38
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.37.x dan akan pindah
@@ -93,7 +93,7 @@ pun.
   `dart analyze` menyebutnya.
 
 ### 1.38: yang gagal saat berjalan
-<!-- sha256:3e2a8ab9821a -->
+<!-- sha256:0c91de5d7810 -->
 
 - **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
   dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
@@ -115,7 +115,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:e3ccb5293425 -->
+<!-- sha256:10f784ea9362 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
