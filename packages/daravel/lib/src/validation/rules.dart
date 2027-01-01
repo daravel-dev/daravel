@@ -3424,7 +3424,8 @@ final class CompareRule extends Rule {
         // Laravel's `getSize` counts the characters of PHP's text of it: `1`
         // or none.
         final bool compared => compared ? 1 : 0,
-        // And a number is its text there, as it was sent.
+        final num compared when !numeric => phpNumberString(compared).length,
+        // And to a number it is its text there, as it was sent.
         _ =>
           (numeric
                   ? _ofField(context, _Reading.written, target, _written)
