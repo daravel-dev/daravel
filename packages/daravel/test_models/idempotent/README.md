@@ -18,7 +18,7 @@ then `dart run tool/models.dart --stamp=idempotent`.
 ./check.sh                 # every configuration
 ./check.sh Fails           # one
 ./check.sh Fails Once      # one property of it, with a shortest trace if broken
-./mutants.sh               # each of 20 mistakes must be found
+./mutants.sh               # each of 21 mistakes must be found
 ./witnesses.sh             # the interesting ends can be reached
 ```
 
@@ -52,14 +52,17 @@ cores of a laptop `check.sh` took a minute and a half, `mutants.sh` two minutes 
   (that of the record), `later` (a `409` or a `503` with `Retry-After`), `last`
   (the `409` without), `other` (the `422`).
 - `did` is what its handler did: `no`, `busy`, `refused` (a 4xx, which leaves the
-  key free), `final`, `kept` (and the record is there), `past` (its time is over).
+  key free), `final`, `kept` (and the record is there), `past` (its time is over),
+  `spoilt` (and it was damaged before).
 - `rec` is the record of a key: `full` or `bare` (an answer that was too large, a
   stream), `bad` (damaged), `old` (damaged and past its time, which a file does
   not tell), `mark` (`_ended`, which takes the place of that).
 - Time is no number. A lock ends (`Expire`) only when nobody extends it: the
   holder has let it be, died or stands still, or the store is away. That the
   extension comes in time otherwise, three turns for each `lockFor`, is taken for
-  granted; `Beat` is the turn that fails, or whose no comes late.
+  granted; `Beat` is the turn that fails, or whose no comes late. A second late no,
+  with no yes of a later turn than the first, ends the extension: a store that
+  slow counts as `away`.
 - `lost` says why the run of a request is no longer guarded. Without a reason a
   second run breaks `Once`.
 
