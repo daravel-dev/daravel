@@ -827,7 +827,8 @@ void main() {
           ),
           zoneSpecification: ZoneSpecification(
             createTimer: (self, parent, zone, duration, callback) {
-              if (duration < const Duration(seconds: 5)) {
+              // Five seconds are the time to give one of them back.
+              if (duration <= const Duration(seconds: 5)) {
                 return parent.createTimer(zone, duration, callback);
               }
               waits.add(duration);
