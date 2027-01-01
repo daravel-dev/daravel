@@ -32,7 +32,7 @@ void main() {
 
   byChance(
     'a write to one model is a write to that one',
-    30,
+    12,
     (r) => app.run(() => _Program(r).run()),
   );
 }

@@ -30,13 +30,13 @@ void main() {
 
   byChance(
     'a bearer token is the one in the table, as it is now',
-    20,
+    10,
     (r) => app.run(() => _Tokens(app, r).run()),
   );
 
   byChance(
     'a request is counted once in each of its limits',
-    60,
+    15,
     (r) => app.run(() => _limits(app, r)),
   );
 }

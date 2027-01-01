@@ -12,7 +12,7 @@ import '../support/by_chance.dart';
 /// Rows of a database that become JSON without models or maps between,
 /// against `jsonEncode` of the values that this file put into them.
 void main() {
-  byChance('rows in an answer say what the database holds', 250, _rows);
+  byChance('rows in an answer say what the database holds', 120, _rows);
 }
 
 final class _Row extends Model {

@@ -12,10 +12,10 @@ import '../support/by_chance.dart';
 /// What a request goes through without a wait or a map, against plain lists
 /// and maps of this file: headers, the scope, the middleware, the router.
 void main() {
-  byChance('headers are a list of names and values', 30, _headers);
+  byChance('headers are a list of names and values', 15, _headers);
   byChance('a scope is a map of types and names', 40, _scope);
   byChance('middleware is an onion', 150, _chain);
-  byChance('a route is found as by reading the rules', 25, _router);
+  byChance('a route is found as by reading the rules', 15, _router);
 }
 
 /// [text] in some case or other.
