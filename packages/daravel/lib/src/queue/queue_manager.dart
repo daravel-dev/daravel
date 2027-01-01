@@ -3181,8 +3181,12 @@ final class QueueWorker {
       );
     }
     // The restart signal at start. While it cannot be read, one is new that was
-    // given since then.
+    // given since then, or a little before: the clock of another machine may be
+    // behind, and one restart too many does less harm than one that is missed.
     var (markKnown, restartMark) = await _restartSignal();
+    final since = started
+        .subtract(const Duration(minutes: 1))
+        .millisecondsSinceEpoch;
     _running = true;
     final forgetContext = Context.keep();
     final maxTime = options.maxTime;
@@ -3246,7 +3250,7 @@ final class QueueWorker {
         if (read) {
           if (restart != null &&
               restart != restartMark &&
-              (markKnown || restart >= started.millisecondsSinceEpoch)) {
+              (markKnown || restart >= since)) {
             _logger?.info('Restart requested; worker stopping.');
             return 1;
           }

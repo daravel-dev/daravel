@@ -527,12 +527,40 @@ void main() {
     });
   });
 
+  test(
+    'and of one that a machine whose clock is behind has asked for',
+    () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        var reads = 0;
+        flaky.onGet = (key) async {
+          if (key.contains('restart') && ++reads == 1) {
+            throw const FileSystemException('No space left on device');
+          }
+        };
+        final behind = DateTime.now().subtract(const Duration(seconds: 20));
+        await flaky.inner.forever(
+          'daravel:queue:restart',
+          behind.millisecondsSinceEpoch,
+        );
+        final worker = QueueWorker(Queue.manager);
+        final code = await worker
+            .run(const WorkerOptions(sleep: Duration(milliseconds: 5)))
+            .timeout(const Duration(seconds: 5));
+        expect(code, 1);
+      });
+    },
+  );
+
   test('a worker that could not read the restart signal as it began goes on '
-      'when the last restart was before that', () async {
+      'when the last restart was long before that', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
-      await Queue.manager.restart();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final before = DateTime.now().subtract(const Duration(minutes: 2));
+      await flaky.inner.forever(
+        'daravel:queue:restart',
+        before.millisecondsSinceEpoch,
+      );
       var reads = 0;
       flaky.onGet = (key) async {
         if (key.contains('restart') && ++reads == 1) {
