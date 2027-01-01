@@ -439,6 +439,7 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['pool'],
           connection: db.defaultConnection,
         );
+        _checkTimeouts(connection.options, db.defaultConnection);
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -515,6 +516,26 @@ final class DatabaseConfig implements ConfigSection {
       }
     }
     return const [];
+  }
+
+  /// The drivers pass over a timeout that they cannot read: it would be the
+  /// default one, and for a transaction that is idle none.
+  static void _checkTimeouts(Map<String, Object?> options, String connection) {
+    const most = 0x7fffffffffffffff ~/ Duration.microsecondsPerSecond;
+    for (final (option, setting) in const [
+      ('connect_timeout', 'DB_CONNECT_TIMEOUT'),
+      ('query_timeout', 'DB_QUERY_TIMEOUT'),
+      ('idle_transaction_timeout', 'DB_IDLE_TRANSACTION_TIMEOUT'),
+    ]) {
+      final text = '${options[option] ?? ''}'.trim();
+      final seconds = text.isEmpty ? 0 : int.tryParse(text);
+      if (seconds == null || seconds > most) {
+        throw ConfigException(
+          '$setting ($option of connection [$connection]) must be a whole '
+          'number of seconds, or 0 for none, got "$text".',
+        );
+      }
+    }
   }
 
   /// The drivers that read the `pool` option ([poolSizeOption]).
