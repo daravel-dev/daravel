@@ -1761,7 +1761,7 @@ barisnya, termasuk `users`. Dua hal tetap ada:
   `sessions`, `activity_log`, dan `media`. Tabel ini dihapus hanya bila kosong
   dan `migrations` tidak mencatat migrasi lain yang, menurut namanya, membuat tabel itu, seperti
   `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila
-  tidak dihapus, keluarannya menyebut perintah untuk menghapusnya. `sessions`
+  tidak dihapus, stderr menyebut perintah untuk menghapusnya. `sessions`
   juga tetap ada di project buatan `dartisan new`, sebab `create_users_table` di
   sana bernama sama dengan migrasi yang membuat `sessions` di Laravel. `migrate`
   berikutnya memakai tabel itu apa adanya.

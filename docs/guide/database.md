@@ -1642,7 +1642,7 @@ and goes by name within it, as in Laravel. A table goes with its rows then, also
   `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
   `sessions`, `activity_log` and `media`. It goes only when it is empty and
   `migrations` holds no other migration that makes it by its name, such as Laravel's
-  `..._create_jobs_table`: Laravel would not make it again. Otherwise the output
+  `..._create_jobs_table`: Laravel would not make it again. Otherwise stderr
   has the statement that drops it. `sessions` stays in a project of `dartisan
   new` too, whose `create_users_table` has the name of the one that makes it in
   Laravel. The next `migrate` keeps such a table.

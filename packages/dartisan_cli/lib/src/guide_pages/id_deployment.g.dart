@@ -117,8 +117,9 @@ adalah `serve:swap`, yang tidak melayani apa pun dan meminta server yang
 berjalan melakukan [swap](#menunggu-hasilnya).
 
 Dengan `arguments: args`, server yang tidak bisa start (port-nya sudah dipakai,
-sebuah pengaturan salah, sebuah provider tidak mencapai database-nya) menulis satu
-baris, `Error: …`, ke stderr dan berakhir dengan exit code 1, sejak 1.38.0;
+sebuah pengaturan salah, sebuah provider tidak mencapai database-nya) menulis
+`Error: …` ke stderr dan berakhir dengan exit code 1, sejak 1.38.0. Isinya satu
+baris, atau sebuah daftar bila pemeriksaan konfigurasi menolak pengaturan;
 `DARAVEL_DEBUG=true` menambahkan stack trace.
 
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
