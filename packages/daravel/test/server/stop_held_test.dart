@@ -8,9 +8,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -23,22 +24,38 @@ void main() =>
 
 /// The tests, of the server [script] runs with [environment] added;
 /// [banner] is in the line it logs when it listens. For the engine
-/// `package:daravel_native` runs them on (#762), whose program is not
-/// [compiled]: a kernel file has no native library.
+/// `package:daravel_native` runs them on (#762), which [build]s its program
+/// with its library.
 void stopHeld(
   String script, {
   Map<String, String> environment = const {},
   String? banner,
-  bool compiled = true,
+  BuildProgram build = kernelProgram,
 }) {
   late Directory directory;
-  late String program;
+  late List<String> program;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('daravel_held_');
-    program = compiled ? await compileProgram(script, directory) : script;
+    program = await build(script, directory);
   });
   tearDownAll(() => deleteTempDirectory(directory));
+
+  sideBySide(
+    'a server that something holds',
+    atOnce: 4,
+    limit: const Duration(minutes: 3),
+    (cases) => _held(cases, () => program, environment, banner),
+  );
+}
+
+void _held(
+  Cases cases,
+  List<String> Function() program,
+  Map<String, String> environment,
+  String? banner,
+) {
+  final Cases(:test) = cases;
 
   /// Starts the server, sends [requests], stops it with SIGTERM (unless
   /// [signal] is false), and returns its exit code and output.
@@ -48,8 +65,9 @@ void stopHeld(
     bool signal = true,
   }) async {
     final port = await freePort();
-    final server = await Process.start(Platform.resolvedExecutable, [
-      program,
+    final [executable, ...before] = program();
+    final server = await Process.start(executable, [
+      ...before,
       '$port',
       ...modes,
     ], environment: environment);
