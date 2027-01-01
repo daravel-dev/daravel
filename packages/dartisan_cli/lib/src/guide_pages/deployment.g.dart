@@ -2606,9 +2606,12 @@ compacted copy even while other connections write (copying the file with
 
 ```bash
 dart run bin/dartisan.dart db:backup                  # storage/backups/database-<time>.sqlite
-dart run bin/dartisan.dart db:backup --keep=14        # and delete all but the newest 14
+dart run bin/dartisan.dart db:backup --keep=14        # and delete all but the newest 14 of this database
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
+
+`--keep` counts the files named as the new backup is, whatever the digits of the time in
+the name; the backups of other databases in that directory stay.
 
 Schedule it in `routes/console.dart`, and copy `storage/backups` off the
 server (object storage, another machine):
