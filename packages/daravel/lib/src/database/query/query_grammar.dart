@@ -1398,6 +1398,8 @@ abstract class QueryGrammar {
         ? 'an order by a selected alias beside an aggregate'
         : bounded && query.orders.any(_isOrdinal)
         ? 'an order by the number of a selected column'
+        : query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)
+        ? "a whereRaw('') as its only condition"
         : null;
     if (what != null) {
       throw UnsupportedError(
@@ -1407,6 +1409,11 @@ abstract class QueryGrammar {
       );
     }
   }
+
+  /// A condition without text. Every row is read by it alone, but a write
+  /// would be of every row where one was meant.
+  static bool _isEmptyRaw(WhereClause where) =>
+      where is RawWhere && where.sql.isEmpty;
 
   static final RegExp _aggregate = RegExp(
     r'\b(avg|count|max|min|sum|total|\w+_agg|\w*group_\w+)\s*\(',
