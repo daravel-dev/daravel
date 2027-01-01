@@ -14,7 +14,7 @@ void main() {
         .where((issue) => issue.isError);
   }
 
-  for (final bad in ['0', '-1']) {
+  for (final bad in ['0', '-1', '0.5', '50ms']) {
     test('COORDINATOR_LAG_SHED_MS=$bad stops the start', () {
       expect(
         issues(bad).single.message,

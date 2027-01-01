@@ -119,7 +119,8 @@ pun.
 - **Tulis `REDIS_MAX_IN_FLIGHT` sebagai 1 atau lebih, dan `REDIS_CONNECT_TIMEOUT` di atas 0** (`daravel_redis`).
   Nilai lain menghentikan start; 0 di sana tidak pernah berarti "tanpa batas", dan tidak ada perintah yang sampai
   ke Redis.
-- **Tulis `COORDINATOR_LAG_SHED_MS` sebagai 1 atau lebih.** Angka lain menghentikan start. Dulu 0 tidak mematikan
+- **Tulis `COORDINATOR_LAG_SHED_MS` dalam milidetik bulat, 1 atau lebih**: `50`, bukan `50ms` atau `0.5`. Nilai lain
+  menghentikan start. Dulu 0 tidak mematikan
   penolakan, melainkan menolak setiap broadcast antar-isolate sebuah server. Agar tidak ada yang ditolak, tulis angka
   yang besar.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,

@@ -103,7 +103,8 @@ Look at these first. No compiler and no start reports them:
   before its timeout.
 - **Write `REDIS_MAX_IN_FLIGHT` as 1 or more, and `REDIS_CONNECT_TIMEOUT` as more than 0** (`daravel_redis`).
   Another value stops the start; 0 was never "no limit" there, and nothing reached Redis.
-- **Write `COORDINATOR_LAG_SHED_MS` as 1 or more.** Another number stops the start. 0 did not switch the shedding off:
+- **Write `COORDINATOR_LAG_SHED_MS` as a whole number of milliseconds, 1 or more**: `50`, not `50ms` or `0.5`.
+  Another value stops the start. 0 did not switch the shedding off:
   it refused every broadcast between the isolates of a server. To refuse nothing, write a large number.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
