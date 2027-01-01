@@ -288,10 +288,15 @@ void _script(String root) {
     String list,
     Map<String, String> tests, {
     String tool = '',
+    String? atOnce,
   }) {
     for (final package in ['packages/one', 'packages/two']) {
       Directory('$root/work/$package').createSync(recursive: true);
     }
+    _write('$root/work', {
+      'packages/one/dart_test.yaml': 'tags:\n  concurrency:\n',
+      'packages/two/dart_test.yaml': 'concurrency: 1\ntags:\n',
+    });
     _write('$root/bin', {
       'calls': '',
       'list': list,
@@ -316,6 +321,7 @@ void _script(String root) {
         'RUNNER_TEMP': '$root/bin',
         'DARAVEL_CI_SHARD': '2',
         'DARAVEL_CI_SHARDS': '4',
+        'DARAVEL_CI_AT_ONCE': ?atOnce,
       },
     );
     return (
@@ -340,6 +346,13 @@ void _script(String root) {
   final (green, ran, _) = run(list, const {});
   check('green when every package is', green, 0);
   check('the files of each package, in its folder', ran, '$asked$one$two');
+
+  final (_, sooner, _) = run(list, const {}, atOnce: '3');
+  check(
+    'several files at once, unless the package says how many',
+    sooner,
+    '$asked${one.replaceFirst('test/b', '--concurrency=3 test/b')}$two',
+  );
 
   final (red, all, said) = run(list, {
     'one': "echo '00:01 +0 -1: a test [E]'; echo '  50% of it'; exit 1",
