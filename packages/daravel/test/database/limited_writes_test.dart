@@ -637,6 +637,17 @@ void limitedWriteTests(DatabaseOpener open) {
       db.table('lw_posts').whereRaw('').update({'user_id': 1}),
       throwsUnsupportedError,
     );
+    await expectLater(
+      db.table('lw_posts').whereRaw('').groupBy(['id']).delete(),
+      throwsA(
+        isA<UnsupportedError>().having(
+          (e) => e.message,
+          'message',
+          contains('every row'),
+        ),
+      ),
+      reason: 'not the advice to delete by the keys it reads',
+    );
     expect(await db.table('lw_posts').count(), count);
   });
 
