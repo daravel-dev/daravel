@@ -534,7 +534,7 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 ### Akibat sebuah gangguan
-<!-- sha256:933ec9047972 -->
+<!-- sha256:2758e44dce24 -->
 
 Bukan hanya isolate yang bisa berakhir. Inilah lamanya klien merasakannya ketika
 satu bagian dari sistem yang utuh dimatikan, dihentikan, atau dibekukan: dua
@@ -1936,7 +1936,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:2f41bac98d50 -->
+<!-- sha256:09a06e0c499b -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
