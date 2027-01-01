@@ -232,6 +232,9 @@ final class _World {
   final Set<int> _done = {};
   final Set<int> _failed = {};
 
+  /// Those of both that were taken again with an excuse, until they run.
+  final Set<int> _again = {};
+
   /// The run of each job that has its reservation.
   final Map<int, Object> _running = {};
 
@@ -345,6 +348,9 @@ final class _World {
       !_done.contains(number) && !_failed.contains(number),
       'job $number runs again',
     );
+    if (_again.remove(number)) {
+      _sees('done again');
+    }
     final run = _running[number] = Object();
     final worker = Zone.current[#worker] as _Worker..isBusy = true;
     _tell('job $number begins');
@@ -430,7 +436,7 @@ final class _World {
       } else if (_excused.remove(entry.number)) {
         _running.remove(entry.number);
         if (_done.remove(entry.number) | _failed.remove(entry.number)) {
-          _sees('done again');
+          _again.add(entry.number);
         }
       }
       return QueuedJob(
