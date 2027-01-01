@@ -100,7 +100,7 @@ abstract final class Cache {
   ) => store().flexible<T>(key, window, compute);
 
   /// An atomic lock named by the key, held for the given duration:
-  /// `await Cache.lock('report', 10.seconds).get(() => ...)`.
+  /// `await Cache.lock('report', ttl: 10.seconds).get(() => ...)`.
   static Lock lock(
     String name, {
     Duration ttl = const Duration(seconds: 10),
