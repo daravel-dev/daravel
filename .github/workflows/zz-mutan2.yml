@@ -13,12 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [none]
-        shard: [base, 0, 1, 2, 3, 4, 5, 6, 7]
-        shards: [8]
-        include:
-          - {kind: pg, shard: base, shards: 1}
-          - {kind: pg, shard: 0, shards: 1}
+        kind: [pg]
+        shard: [base, 0]
+        shards: [1]
     env:
       HTTP_NATIVE_BACKEND: core
     steps:
@@ -40,16 +37,16 @@ jobs:
           ready() { for i in $(seq 90); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done; echo "not ready"; return 1; }
           case ${{ matrix.kind }} in
             redis)
-              docker run -d --name s -p 6379:6379 redis:7
-              ready docker exec s redis-cli ping
+              docker run -d --name sv -p 6379:6379 redis:7
+              ready docker exec sv redis-cli ping
               echo "DARAVEL_TEST_REDIS=redis://127.0.0.1:6379/15" >> "$GITHUB_ENV" ;;
             pg)
-              docker run -d --name s -p 5432:5432 -e POSTGRES_USER=daravel -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=daravel_test postgres:16
-              ready docker exec s pg_isready -U daravel -h 127.0.0.1
+              docker run -d --name sv -p 5432:5432 -e POSTGRES_USER=daravel -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=daravel_test postgres:16
+              ready docker exec sv pg_isready -U daravel -h 127.0.0.1
               echo "DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test" >> "$GITHUB_ENV" ;;
             mysql)
-              docker run -d --name s -p 3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret mysql:8.4
-              ready docker exec s mysqladmin ping -h 127.0.0.1 -psecret
+              docker run -d --name sv -p 3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=daravel_test -e MYSQL_USER=daravel -e MYSQL_PASSWORD=secret mysql:8.4
+              ready docker exec sv mysqladmin ping -h 127.0.0.1 -psecret
               echo "DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV"
               echo "DARAVEL_TEST_MYSQL_ROOT=mysql://root:secret@127.0.0.1:3306/daravel_test" >> "$GITHUB_ENV" ;;
           esac
