@@ -3663,9 +3663,11 @@ and the walk ends.
 conditions) after the query's conditions, and put those in parentheses
 first when they are joined by `orWhere` (or another `or*` method):
 `(a OR b) AND id > ?`, so every page continues after the previous one.
-Laravel adds the bound after them as they are. An `OR` written inside raw
-SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
-repeat pages.
+Laravel 12 adds the bound after them as they are, and a walk by cursor can
+then get the same page again and again; Laravel 13.50 puts them in
+parentheses for `cursorPaginate()` too. An `OR` written inside raw SQL
+(`whereRaw`) cannot be seen: write it in parentheses, or the walk can repeat
+pages.
 
 `chunkById()` reads the value to go on from in the last row of each page. A
 query that does not select the column, or a last row with `NULL` in it, is a

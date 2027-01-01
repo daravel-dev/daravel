@@ -3946,10 +3946,12 @@ MariaDB, ascending pada PostgreSQL), dan penelusuran itu tetap berakhir.
 kondisi cursor) setelah kondisi query, dan lebih dulu memberi tanda kurung
 pada kondisi tersebut bila digabung dengan `orWhere` (atau method `or*`
 lain): `(a OR b) AND id > ?`, sehingga setiap halaman berlanjut setelah
-halaman sebelumnya. Laravel menambahkan batas itu setelah kondisinya apa
-adanya. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak dapat
-dikenali: tulis di dalam tanda kurung, atau penelusuran dapat mengulang
-halaman.
+halaman sebelumnya. Laravel 12 menambahkan batas itu setelah kondisinya apa
+adanya, sehingga penelusuran dengan cursor dapat menerima halaman yang sama
+terus-menerus; Laravel 13.50 juga memberi tanda kurung untuk
+`cursorPaginate()`. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak
+dapat dikenali: tulis di dalam tanda kurung, atau penelusuran dapat
+mengulang halaman.
 
 `chunkById()` membaca nilai untuk melanjutkan dari baris terakhir setiap
 halaman. Query yang tidak memilih kolom itu, atau baris terakhir yang berisi
