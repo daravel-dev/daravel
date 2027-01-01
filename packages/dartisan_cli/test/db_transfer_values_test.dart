@@ -8,7 +8,11 @@ import 'package:test/test.dart';
 
 /// What arrives is what the source holds, to the last digit.
 void main() {
-  DatabaseManager open(String url, {String? searchPath}) {
+  DatabaseManager open(
+    String url, {
+    String? searchPath,
+    Map<String, Object?> options = const {},
+  }) {
     final named = connectionFromSpec(
       url,
       const DatabaseConfig(defaultConnection: 'sqlite', connections: {}),
@@ -21,7 +25,7 @@ void main() {
       port: named.port,
       username: named.username,
       password: named.password,
-      options: {...named.options, 'search_path': ?searchPath},
+      options: {...named.options, ...options, 'search_path': ?searchPath},
     );
     final manager = DatabaseManager(
       DatabaseConfig(defaultConnection: 'db', connections: {'db': connection}),
@@ -420,5 +424,137 @@ void main() {
         {'v': '2024-02-01'},
       ]);
     }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
+
+    for (final (name, options) in const [
+      ('', <String, Object?>{}),
+      (', also where its connection is not strict', {'strict': false}),
+    ]) {
+      test('MySQL gives a row with the id 0 no other one$name', () async {
+        final target = open(mysql, options: options);
+        final source = open('sqlite::memory:');
+        await make(target, [
+          'CREATE TABLE xfer_values (id BIGINT AUTO_INCREMENT PRIMARY KEY, '
+              'v INT)',
+        ]);
+        await make(source, [
+          'CREATE TABLE xfer_values (id INTEGER PRIMARY KEY, v INTEGER)',
+          'INSERT INTO xfer_values VALUES (0, 10), (7, 17)',
+        ]);
+        Future<Object?> mode() async =>
+            (await target.select('SELECT @@SESSION.sql_mode AS mode'))
+                .single['mode'];
+        await target.transaction(() async {
+          final before = await mode();
+          await copy(source, target);
+          expect(await mode(), before);
+        });
+        expect(await target.table('xfer_values').orderBy('id').get(), [
+          {'id': 0, 'v': 10},
+          {'id': 7, 'v': 17},
+        ]);
+      }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null);
+    }
+
+    test('MySQL refuses what a column cannot hold, also where its connection '
+        'is not strict', () async {
+      final target = open(mysql, options: {'strict': false});
+      for (final (into, value) in const [
+        ('VARCHAR(5)', "'abcdef'"),
+        ('INT', "'x'"),
+        ('INT', '3000000000'),
+        ('DATETIME', "'2023-02-29 00:00:00'"),
+      ]) {
+        final source = open('sqlite::memory:');
+        await make(target, [
+          'CREATE TABLE xfer_values (id INT PRIMARY KEY, v $into)',
+        ]);
+        await make(source, [
+          'CREATE TABLE xfer_values (id INTEGER PRIMARY KEY, v)',
+          'INSERT INTO xfer_values VALUES (1, $value)',
+        ]);
+        await expectLater(
+          copy(source, target),
+          throwsA(isA<QueryException>()),
+          reason: '$value in $into',
+        );
+        expect(await target.table('xfer_values').count(), 0);
+      }
+    }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null);
+
+    test('PostgreSQL rounds no second up to the next one', () async {
+      final target = open(postgres);
+      const last = '2024-12-31 23:59:59.999999';
+      for (final (into, value, text) in const [
+        ('TIMESTAMP(0)', last, '2024-12-31 23:59:59'),
+        ('TIMESTAMP(3)', last, '2024-12-31 23:59:59.999'),
+        ('TIMESTAMP', '${last}9', last),
+        ('TIMESTAMP(0) WITH TIME ZONE', last, '2024-12-31 23:59:59+00'),
+        ('TIME(0)', '23:59:59.9', '23:59:59'),
+        ('TEXT', '${last}9', '${last}9'),
+      ]) {
+        final source = open('sqlite::memory:');
+        await make(target, [
+          'CREATE TABLE xfer_values (id INT PRIMARY KEY, v $into)',
+        ]);
+        await make(source, [
+          'CREATE TABLE xfer_values (id INTEGER PRIMARY KEY, v TEXT)',
+          "INSERT INTO xfer_values VALUES (1, '$value')",
+        ]);
+        await copy(source, target);
+        expect(await target.select('SELECT v::text AS v FROM xfer_values'), [
+          {'v': text},
+        ], reason: into);
+      }
+    }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
+  });
+
+  group('a text keeps the byte order mark that it begins with,', () {
+    Future<void> kept(DatabaseManager db, String type) async {
+      final target = open('sqlite::memory:');
+      await make(db, [
+        'CREATE TABLE xfer_values (id $type PRIMARY KEY, v $type)',
+      ]);
+      // As a key too: the next page begins behind the one that was read.
+      final rows = [
+        for (final text in const [
+          'a',
+          '\ufeff',
+          '\ufeffa',
+          '\ufeffb',
+          '\ufeffc',
+        ])
+          {'id': text, 'v': '$text;\ufeff'},
+      ];
+      await db.table('xfer_values').insert(rows);
+      await make(target, ['CREATE TABLE xfer_values (id TEXT, v TEXT)']);
+      await copy(db, target);
+      expect(
+        await target.select(
+          'SELECT hex(id) AS id, hex(v) AS v FROM xfer_values ORDER BY id',
+        ),
+        [
+          for (final id in const [
+            '61',
+            'EFBBBF',
+            'EFBBBF61',
+            'EFBBBF62',
+            'EFBBBF63',
+          ])
+            {'id': id, 'v': '${id}3BEFBBBF'},
+        ],
+      );
+    }
+
+    test('SQLite', () => kept(open('sqlite::memory:'), 'VARCHAR(20)'));
+    test(
+      'PostgreSQL',
+      () => kept(open(postgres), 'VARCHAR(20) COLLATE "C"'),
+      skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null,
+    );
+    test(
+      'MySQL',
+      () => kept(open(mysql), 'VARCHAR(20) COLLATE utf8mb4_bin'),
+      skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null,
+    );
   });
 }

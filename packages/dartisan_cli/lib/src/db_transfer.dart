@@ -308,9 +308,15 @@ final class DatabaseTransfer {
     final order = await _parentsFirst(names);
     final columns = <String, List<ColumnInfo>>{};
     final sourceColumns = <String, List<ColumnInfo>>{};
+    final counters = <String, Map<String, _LastGiven>>{};
     for (final table in order) {
       columns[table] = await targetSchema.getColumns(table);
       sourceColumns[table] = await sourceSchema.getColumns(table);
+      // Before the rows: once these are copied, the source may be lost.
+      counters[table] = {
+        for (final c in sourceColumns[table]!)
+          if (c.autoIncrement) c.name: ?await _lastGiven(table, c.name),
+      };
       final dropped = sourceColumns[table]!
           .map((c) => c.name)
           .toSet()
@@ -336,34 +342,36 @@ final class DatabaseTransfer {
         );
       }
     }
-    if (!truncate) {
-      final filled = [
-        for (final table in order)
-          if (await target.table(table).count() > 0) table,
-      ];
-      if (filled.isNotEmpty) {
-        throw StateError(
-          'The target already has rows in ${filled.join(', ')}; pass '
-          '--truncate to replace them.',
-        );
-      }
-    }
+
     if (_reader.dialectOf() == SqlDialect.postgres) {
       await _usePlainTexts(await _reader.executor());
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
+    Object? mode;
+    final given = <String, BigInt>{};
     await target.transaction(() async {
       final executor = await target.executor();
-      if (truncate) {
-        // Only now nobody can add a row before the tables are emptied: SQLite
-        // has one writer, and on PostgreSQL a new foreign key value needs a
-        // lock on its parent.
-        if (dialect == SqlDialect.postgres && order.isNotEmpty) {
-          await executor.execute(
-            'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
+      // Only now nobody can add a row that would be between the copied ones, or
+      // before the tables are emptied: SQLite has one writer, and on PostgreSQL
+      // a new foreign key value needs a lock on its parent.
+      if (dialect == SqlDialect.postgres && order.isNotEmpty) {
+        await executor.execute(
+          'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
+        );
+      }
+      if (!truncate) {
+        final filled = [
+          for (final table in order)
+            if (await target.table(table).count() > 0) table,
+        ];
+        if (filled.isNotEmpty) {
+          throw StateError(
+            'The target already has rows in ${filled.join(', ')}; pass '
+            '--truncate to replace them.',
           );
         }
+      } else {
         final others = await _changedByDelete(order.toSet());
         if (others.isNotEmpty) {
           throw StateError(
@@ -380,7 +388,15 @@ final class DatabaseTransfer {
         case SqlDialect.sqlite:
           await executor.execute('PRAGMA defer_foreign_keys = ON');
         case SqlDialect.mysql || SqlDialect.mariadb:
-          await executor.execute('SET FOREIGN_KEY_CHECKS = 0');
+          // An id of 0 would be a new number otherwise, and a connection that is
+          // not strict cuts a text that is too long and says nothing.
+          mode = (await executor.select('SELECT @@SESSION.sql_mode AS mode'))
+              .single['mode'];
+          await executor.execute(
+            'SET FOREIGN_KEY_CHECKS = 0, SESSION sql_mode = '
+            "CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), "
+            "'STRICT_ALL_TABLES', 'NO_AUTO_VALUE_ON_ZERO')",
+          );
         case SqlDialect.postgres:
           if (_reader.dialectOf() == SqlDialect.postgres) {
             await _usePlainTexts(executor);
@@ -402,12 +418,52 @@ final class DatabaseTransfer {
             sourceColumns[table]!,
             columns[table]!,
             dialect,
+            report.notes,
           );
           _tell?.call('$table: ${report.rows[table]} row(s)');
+        }
+        if (dialect.isMySqlFamily) {
+          // It has no lock for a table inside a transaction: whoever wrote to
+          // one meanwhile is found now, and nobody does before the end.
+          for (final table in order) {
+            final rows = await target.table(table).sharedLock().count();
+            if (rows != report.rows[table]) {
+              throw StateError(
+                '$table of the target has $rows row(s) after '
+                '${report.rows[table]} were copied: somebody else writes to '
+                'it. Nothing was copied.',
+              );
+            }
+          }
+        }
+        if (dialect != SqlDialect.postgres) {
+          for (final table in order) {
+            final last = await _beyondCopied(
+              table,
+              counters[table]!,
+              columns[table]!,
+            );
+            if (last != null) {
+              given[table] = last;
+            }
+          }
+        }
+        if (dialect == SqlDialect.sqlite) {
+          for (final MapEntry(key: table, value: last) in given.entries) {
+            await executor.execute(
+              'DELETE FROM sqlite_sequence WHERE name = ?',
+              [table],
+            );
+            await executor.execute(
+              'INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)',
+              [table, last.toInt()],
+            );
+          }
         }
       }
 
       if (dialect.isMySqlFamily) {
+        final before = "SET FOREIGN_KEY_CHECKS = 1, SESSION sql_mode = '$mode'";
         // Also after an error: inside a transaction of the caller, which may
         // go on, the checks would stay off for its next writes. Outside one
         // the driver closes the connection with the transaction.
@@ -416,7 +472,7 @@ final class DatabaseTransfer {
         } catch (_) {
           try {
             await CancellationToken.uncancellable(
-              () => executor.execute('SET FOREIGN_KEY_CHECKS = 1'),
+              () => executor.execute(before),
             );
           } on Object {
             // The transaction has ended, or the connection is lost: the
@@ -424,7 +480,7 @@ final class DatabaseTransfer {
           }
           rethrow;
         }
-        await executor.execute('SET FOREIGN_KEY_CHECKS = 1');
+        await executor.execute(before);
       } else {
         await copy();
       }
@@ -438,11 +494,105 @@ final class DatabaseTransfer {
           );
         }
         for (final table in order) {
-          await _resetSequences(executor, table, columns[table]!);
+          await _resetSequences(
+            executor,
+            table,
+            columns[table]!,
+            counters[table]!,
+          );
         }
       }
     });
+    if (dialect.isMySqlFamily) {
+      await _countOn(given, report);
+    }
     return report;
+  }
+
+  /// Has MySQL go on after the ids [given] in the source. It ends a transaction
+  /// for that, so it comes last, and is left to a caller who has one open.
+  Future<void> _countOn(
+    Map<String, BigInt> given,
+    TransferReport report,
+  ) async {
+    final grammar = target.grammarFor(null);
+    for (final MapEntry(key: table, value: last) in given.entries) {
+      final sql =
+          'ALTER TABLE ${grammar.wrap(table)} '
+          'AUTO_INCREMENT = ${last + BigInt.one}';
+      Object? error;
+      if (!target.inTransaction) {
+        try {
+          await target.statement(sql);
+          continue;
+        } on QueryException catch (refused) {
+          error = refused.previous;
+        }
+      }
+      report.notes.add(
+        '$table: the next id was ${last + BigInt.one} in the source, and is '
+        'lower here; run $sql${error == null ? '' : ' ($error)'}',
+      );
+    }
+  }
+
+  /// The last id that the source gave to a row of [table], where it is beyond
+  /// those that were copied: its row is gone, and no other one may have it.
+  /// [given] has the last ids of the source by column, and [to] are the columns
+  /// of the target.
+  Future<BigInt?> _beyondCopied(
+    String table,
+    Map<String, _LastGiven> given,
+    List<ColumnInfo> to,
+  ) async {
+    for (final column in to.where((c) => c.autoIncrement)) {
+      final last = given[column.name];
+      if (last == null || last.down) {
+        continue;
+      }
+      final copied = await target.table(table).max(column.name);
+      if (copied == null || last.id > _bigint(copied)) {
+        return last.id;
+      }
+    }
+    return null;
+  }
+
+  /// The last id that the source gave to [column] of [table], as its counter
+  /// has it; null where it has none, or has given none.
+  Future<_LastGiven?> _lastGiven(String table, String column) async {
+    final BigInt? id;
+    var down = false;
+    switch (_reader.dialectOf()) {
+      case SqlDialect.sqlite:
+        final rows = await _reader.select(
+          'SELECT seq FROM sqlite_sequence WHERE name = ?',
+          [table],
+        );
+        id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+      case SqlDialect.postgres:
+        // NULL for a role that may not read the sequence.
+        final rows = await _reader.select(
+          'SELECT s.last_value::text AS seq, s.increment_by < 0 AS down '
+          'FROM pg_sequences s '
+          "WHERE format('%I.%I', s.schemaname, s.sequencename)::regclass = "
+          'pg_get_serial_sequence(?, ?)::regclass',
+          [_pgQuote(table), column],
+        );
+        id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+        down = rows.isNotEmpty && rows.first['down'] == true;
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        // Not from information_schema, which MySQL 8 remembers for a day.
+        final made = await _reader.select(
+          'SHOW CREATE TABLE ${_reader.grammarFor(null).wrap(table)}',
+        );
+        final next = RegExp(
+          r'^\).*?\bAUTO_INCREMENT=(\d+)',
+          multiLine: true,
+        ).firstMatch('${made.first.values.last}');
+        id = next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
+    }
+    return id == null ? null : (id: id, down: down);
   }
 
   /// Has PostgreSQL write a value as a text, or read one, in the same form on
@@ -493,6 +643,7 @@ final class DatabaseTransfer {
     List<ColumnInfo> from,
     List<ColumnInfo> to,
     SqlDialect dialect,
+    List<String> notes,
   ) async {
     // The target computes its generated columns and refuses a value for
     // them; a generated source column is read like any other.
@@ -522,27 +673,107 @@ final class DatabaseTransfer {
     // A page begins behind the last key of the one before it. With an offset
     // the server reads all that comes before once more for each page.
     final key = await _pageKey(table, keys);
+    final grammar = _reader.grammarFor(null);
+    final texts = {
+      for (final c in from)
+        if (written.contains(c.name))
+          c.name: _whole('${_pgQuote(c.name)}::text', c.type)
+        else if ((types.containsKey(c.name) || key.contains(c.name)) &&
+            _mayBeText(c.type))
+          c.name: _whole(
+            // Behind a key that was read as another kind of value there would
+            // be other rows.
+            key.contains(c.name)
+                ? grammar.wrap(c.name)
+                : _kindFor(types[c.name]!, grammar.wrap(c.name)),
+            c.type,
+          ),
+    };
+    // The column itself: what is selected under its name has no index.
+    String ofTable(String column) => '$table.$column';
     final batch = (30000 ~/ names.length).clamp(1, chunk);
+    final rounded = <String, int>{}, noNumbers = <String, int>{};
+    void look(String column, Object? value) {
+      final type = types[column]!;
+      if (dialect == SqlDialect.sqlite) {
+        if (value is double && value.isNaN) {
+          noNumbers[column] = (noNumbers[column] ?? 0) + 1;
+        } else if (value is String && _isRounded(value, type)) {
+          rounded[column] = (rounded[column] ?? 0) + 1;
+        }
+      } else if (dialect.isMySqlFamily && _isOtherNumber(value, type)) {
+        throw StateError(
+          '$table: "$column" has the value $value in the source, and MySQL '
+          'would write another number into its column of $type. Nothing was '
+          'copied.',
+        );
+      }
+    }
+
+    Future<int> done(int copied) async {
+      for (final MapEntry(:key, :value) in rounded.entries) {
+        notes.add(
+          '$table: $value number(s) in $key have more digits than SQLite keeps '
+          'in a column of ${types[key]}; the nearest ones were written',
+        );
+      }
+      for (final MapEntry(:key, :value) in noNumbers.entries) {
+        notes.add('$table: $value NaN in $key, which SQLite holds as NULL');
+      }
+      await _tellZeroDates(table, shared, notes);
+      return copied;
+    }
+
+    Object? adapted(ColumnInfo column, Object? value) {
+      final into = types[column.name]!;
+      Object? sent;
+      try {
+        sent = adaptValue(
+          value,
+          into,
+          dialect,
+          from: hasBits ? column.type : null,
+        );
+      } on JsonUnsupportedObjectError {
+        sent = value;
+      }
+      return switch (sent) {
+        null ||
+        bool() ||
+        num() ||
+        BigInt() ||
+        String() ||
+        DateTime() ||
+        Uint8List() => sent,
+        // A list of dates, of times or of a type that the driver does not read.
+        _ => throw StateError(
+          '$table: "${column.name}" is a list of values that db:transfer cannot '
+          'write into a column of $into. Nothing was copied.',
+        ),
+      };
+    }
+
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
     while (true) {
       var query = rowsOf().select([
-        ...{...names, ...key}.difference(written),
+        for (final name in {...names, ...key})
+          if (!texts.containsKey(name)) name,
       ]);
-      for (final name in written) {
-        query = query.selectRaw('${_pgQuote(name)}::text AS ${_pgQuote(name)}');
+      for (final MapEntry(key: name, value: sql) in texts.entries) {
+        query = query.selectRaw('$sql AS ${grammar.wrap(name)}');
       }
       if (key.isNotEmpty) {
         for (final column in key) {
-          query = query.orderBy(column);
+          query = query.orderBy(ofTable(column));
         }
         if (last != null) {
           query = _behind(query, key, last);
         }
       } else {
         for (final column in keys) {
-          query = query.orderBy(column.name);
+          query = query.orderBy(ofTable(column.name));
         }
         // Rows of tables that inherit from this one may share a key with it.
         if (keys.isEmpty || _reader.dialectOf() == SqlDialect.postgres) {
@@ -552,20 +783,18 @@ final class DatabaseTransfer {
       }
       final rows = await query.limit(chunk).get();
       if (rows.isEmpty) {
-        return copied;
+        return done(copied);
       }
       final converted = [
         for (final row in rows)
           {
             for (final column in shared)
-              column.name: adaptValue(
-                row[column.name],
-                types[column.name]!,
-                dialect,
-                from: hasBits ? column.type : null,
-              ),
+              column.name: adapted(column, row[column.name]),
           },
       ];
+      for (final row in converted) {
+        row.forEach(look);
+      }
       for (var i = 0; i < converted.length; i += batch) {
         final end = i + batch > converted.length ? converted.length : i + batch;
         await target.table(table).insert(converted.sublist(i, end));
@@ -574,10 +803,87 @@ final class DatabaseTransfer {
       offset += rows.length;
       last = [for (final column in key) rows.last[column]];
       if (rows.length < chunk) {
-        return copied;
+        return done(copied);
       }
     }
   }
+
+  /// Notes the dates of MySQL in [columns] of [table] that are none, such as
+  /// `0000-00-00`: they are read as NULL, here and by the application.
+  Future<void> _tellZeroDates(
+    String table,
+    List<ColumnInfo> columns,
+    List<String> notes,
+  ) async {
+    final dates = [
+      for (final c in columns)
+        if (RegExp('^(date|timestamp)').hasMatch(c.type)) c.name,
+    ];
+    if (!_reader.dialectOf().isMySqlFamily || dates.isEmpty) {
+      return;
+    }
+    final wrap = _reader.grammarFor(null).wrap;
+    final counts = (await _reader.select(
+      'SELECT ${[for (final (i, name) in dates.indexed) 'SUM(MONTH(${wrap(name)}) = 0 OR DAYOFMONTH(${wrap(name)}) = 0) AS n$i'].join(', ')} '
+      'FROM ${wrap(table)}',
+    )).single;
+    for (final (i, name) in dates.indexed) {
+      final count = num.parse('${counts['n$i'] ?? 0}').toInt();
+      if (count > 0) {
+        notes.add(
+          '$table: $count date(s) in $name without a month or a day '
+          '(0000-00-00) were copied as NULL',
+        );
+      }
+    }
+  }
+
+  /// Whether a column of the source of [type] may hold a text.
+  bool _mayBeText(String type) => _reader.dialectOf() == SqlDialect.sqlite
+      ? !_isPlain(type)
+      : _textTypes.hasMatch(type);
+
+  static final RegExp _textTypes = RegExp(
+    r'^((var)?char|(tiny|medium|long)?text|enum|set\b|name)',
+    caseSensitive: false,
+  );
+
+  /// The SQL [value] of a column of the source, as a column of [into] needs it.
+  /// SQLite holds a text in a column of bytes, as PHP writes them, and bytes in
+  /// one of text. PostgreSQL reads the first as an escape, `\x41` as one byte,
+  /// and makes `\x6162` of the second; nor need the first be UTF-8.
+  String _kindFor(String into, String value) {
+    if (_reader.dialectOf() != SqlDialect.sqlite ||
+        target.dialectOf() == SqlDialect.sqlite) {
+      return value;
+    }
+    final type = into.toLowerCase();
+    return _byteType.hasMatch(type)
+        ? "CASE typeof($value) WHEN 'text' THEN CAST($value AS BLOB) "
+              'ELSE $value END'
+        : _textTypes.hasMatch(type)
+        ? "CASE typeof($value) WHEN 'blob' THEN CAST($value AS TEXT) "
+              'ELSE $value END'
+        : value;
+  }
+
+  /// The SQL [text] of a column of the source of [type], so that the driver
+  /// gives all of it. Of a text that begins with a byte order mark (U+FEFF) it
+  /// drops that one, and behind a key without it the next page has rows that
+  /// were read before: such a text is read with one more.
+  String _whole(String text, String type) => switch (_reader.dialectOf()) {
+    SqlDialect.sqlite =>
+      "CASE WHEN typeof($text) = 'text' AND unicode($text) = 65279 "
+          'THEN substr($text, 1, 1) || $text ELSE $text END',
+    SqlDialect.postgres =>
+      // A `char(n)` stays one, or it loses its blanks.
+      'CASE WHEN ascii($text::text) = 65279 '
+          'THEN (left($text::text, 1) || $text)::'
+          '${type == 'character' ? 'bpchar' : 'text'} ELSE $text END',
+    SqlDialect.mysql || SqlDialect.mariadb =>
+      "IF(HEX(LEFT(CONVERT($text USING utf8mb4), 1)) = 'EFBBBF', "
+          'CONCAT(LEFT($text, 1), $text), $text)',
+  };
 
   /// The columns of the primary key of [table], as its index has them, where
   /// `>` and `ORDER BY` agree on what follows a key that was read; empty where
@@ -739,8 +1045,10 @@ final class DatabaseTransfer {
   ).hasMatch(type);
 
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
-  /// after the copied ids. An empty table or ids entirely before the
-  /// sequence's range leave the next insert at its configured start.
+  /// after the copied ids, and after those that the source gave to rows that
+  /// are gone. Without either, or with ids entirely before the sequence's
+  /// range, the next insert is at its configured start. [counters] has the last
+  /// ids of the source by column.
   ///
   /// `ALTER SEQUENCE ... RESTART` and not `setval`: it is rolled back with
   /// the transaction, so a transfer that fails on a later table leaves
@@ -749,6 +1057,7 @@ final class DatabaseTransfer {
     QueryExecutor executor,
     String table,
     List<ColumnInfo> columns,
+    Map<String, _LastGiven> counters,
   ) async {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
@@ -769,15 +1078,24 @@ final class DatabaseTransfer {
       final id = _pgQuote(column.name);
       // Ids before the range are left out: they cannot collide with what
       // the sequence gives.
-      final last = (await executor.select(
+      final copied = (await executor.select(
         'SELECT ${descending ? 'MIN' : 'MAX'}($id)::text AS last_id '
         'FROM ${_pgQuote(table)} '
         'WHERE $id ${descending ? '<=' : '>='} \$1::bigint',
         [descending ? own['seqmax'] : own['seqmin']],
       )).single['last_id'];
-      final next = last == null
-          ? _bigint(own['seqstart'])
-          : BigInt.parse('$last') + step;
+      var last = copied == null ? null : _bigint(copied);
+      final counter = counters[column.name];
+      final given = counter?.down == descending ? counter?.id : null;
+      if (given != null &&
+          given >= min &&
+          given <= max &&
+          given + step >= min &&
+          given + step <= max &&
+          (last == null || (descending ? given < last : given > last))) {
+        last = given;
+      }
+      final next = last == null ? _bigint(own['seqstart']) : last + step;
       if (next < min || next > max) {
         throw StateError(
           'The ids copied into $table reach the end of its sequence '
@@ -966,6 +1284,9 @@ final class DatabaseTransfer {
   }
 }
 
+/// The last id that a counter gave, and whether it counts downwards.
+typedef _LastGiven = ({BigInt id, bool down});
+
 /// [value] read from another database, as [dialect] stores a column of
 /// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
 /// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL, with
@@ -998,58 +1319,146 @@ Object? adaptValue(
         bool() => value,
         num() => value != 0,
         BigInt() => value != BigInt.zero,
-        String() => const {
-          '1',
-          't',
-          'true',
-          'y',
-          'yes',
-        }.contains(value.toLowerCase()),
+        String() => switch (value.toLowerCase()) {
+          '1' || 't' || 'true' || 'y' || 'yes' || 'on' => true,
+          '0' || 'f' || 'false' || 'n' || 'no' || 'off' || '' => false,
+          _ => value, // PostgreSQL refuses it.
+        },
         _ => value,
       };
     }
-    // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
-    return value is BigInt ? '$value' : value;
+    return switch (value) {
+      // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
+      BigInt() => '$value',
+      String() => switch (_momentOf(value, t)) {
+        null => _cutSecond(value, t, dialect),
+        final moment => adaptValue(moment, type, dialect),
+      },
+      DateTime() => value.subtract(
+        Duration(microseconds: _microsBeyond(value, t, dialect)),
+      ),
+      _ => value,
+    };
   }
   if (value is DateTime) {
     final d = value.toUtc();
     String two(int v) => v.toString().padLeft(2, '0');
     final date =
-        '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
+        '${d.year < 0 ? '-' : ''}${d.year.abs().toString().padLeft(4, '0')}'
+        '-${two(d.month)}-${two(d.day)}';
     return t == 'date'
         ? date
         : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
               '${_fraction(d.millisecond * 1000 + d.microsecond, t, dialect)}';
   }
-  if (value is String && dialect.isMySqlFamily) {
-    final digits = _digitsOfSecond(t);
-    return digits == null
-        ? value
-        : value.replaceFirstMapped(
-            _secondFraction,
-            (m) => digits == 0
-                ? ''
-                : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
-          );
-  }
-  return value;
+  return value is String && dialect.isMySqlFamily
+      ? _cutSecond(value, t, dialect)
+      : value;
 }
+
+/// Whether MySQL writes another number than [value] into a column of [type],
+/// also in strict mode: it rounds `1.5` for a whole number, and makes 0 of an
+/// infinity.
+bool _isOtherNumber(Object? value, String type) {
+  final number = switch (value) {
+    double() => value,
+    String() => double.tryParse(value),
+    _ => null,
+  };
+  return number != null &&
+      (number.isFinite
+          ? number != number.truncateToDouble() && _wholeType.hasMatch(type)
+          : _numberType.hasMatch(type));
+}
+
+final RegExp _wholeType = RegExp('^((tiny|small|medium|big)?int|bit|year)');
+
+/// Whether SQLite writes another number than the text [value] into a column of
+/// [type]: one that is not of text or bytes makes a double of it, which keeps
+/// about 15 digits.
+bool _isRounded(String value, String type) {
+  final t = type.toLowerCase();
+  if (!t.contains('int') &&
+      (t.isEmpty || RegExp('char|clob|text|blob').hasMatch(t))) {
+    return false;
+  }
+  final number = int.tryParse(value) == null ? double.tryParse(value) : null;
+  return number != null &&
+      !number.isNaN &&
+      _digitsOf(value) != _digitsOf('$number');
+}
+
+/// The digits of the decimal [number] without zeros around them, and the power
+/// of ten that they count; null where it has none.
+(String, int)? _digitsOf(String number) {
+  final parts = RegExp(
+    r'^\s*[+-]?(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$',
+    caseSensitive: false,
+  ).firstMatch(number);
+  if (parts == null) {
+    return null;
+  }
+  final all = '${parts[1]}${parts[2]}'.replaceFirst(RegExp('^0+'), '');
+  final digits = all.replaceFirst(RegExp(r'0+$'), '');
+  return digits.isEmpty
+      ? ('', 0)
+      : (
+          digits,
+          int.parse(parts[3] ?? '0') -
+              parts[2]!.length +
+              all.length -
+              digits.length,
+        );
+}
+
+/// The moment that [value] tells with its offset (`+07:00`), for a column of
+/// [type] without a zone, where PostgreSQL leaves the offset out; null without
+/// one.
+DateTime? _momentOf(String value, String type) =>
+    type.startsWith('timestamp') &&
+        type.endsWith('without time zone') &&
+        _offset.hasMatch(value)
+    ? DateTime.tryParse(value)?.toUtc()
+    : null;
+
+final RegExp _offset = RegExp(r':\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$');
+
+/// [value] with no more digits behind a second than a column of [type] keeps:
+/// the server would round more of them, up to the next year.
+String _cutSecond(String value, String type, SqlDialect dialect) {
+  final digits = _digitsOfSecond(type, dialect);
+  return digits == null
+      ? value
+      : value.replaceFirstMapped(
+          _secondFraction,
+          (m) => digits == 0
+              ? ''
+              : m[0]!.substring(0, min(m[0]!.length, digits + 1)),
+        );
+}
+
+/// The microseconds of [value] that a column of [type] has no digits for.
+int _microsBeyond(DateTime value, String type, SqlDialect dialect) =>
+    (value.millisecond * 1000 + value.microsecond) %
+    pow(10, 6 - (_digitsOfSecond(type, dialect) ?? 6)).toInt();
 
 /// [micros] as the digits behind a second, cut to those that a column of
 /// [type] keeps.
 String _fraction(int micros, String type, SqlDialect dialect) {
-  final digits = dialect.isMySqlFamily ? _digitsOfSecond(type) ?? 6 : 6;
+  final digits = dialect.isMySqlFamily
+      ? _digitsOfSecond(type, dialect) ?? 6
+      : 6;
   return micros == 0 || digits == 0
       ? ''
       : '.${'$micros'.padLeft(6, '0').substring(0, digits)}';
 }
 
-/// How many digits behind a second a MySQL column of [type] keeps; null for
-/// one that holds no time. The server would round more of them, up to the
-/// next year.
-int? _digitsOfSecond(String type) => switch (_timeType.firstMatch(type)) {
+/// How many digits behind a second a column of [type] of MySQL or PostgreSQL
+/// keeps; null for one that holds no time.
+int? _digitsOfSecond(String type, SqlDialect dialect) => switch (_timeType
+    .firstMatch(type)) {
   null => null,
-  final column => int.parse(column[1] ?? '0'),
+  final column => int.parse(column[1] ?? (dialect.isMySqlFamily ? '0' : '6')),
 };
 
 final RegExp _timeType = RegExp(
@@ -1174,6 +1583,14 @@ final class DbTransferCommand extends DaravelCommand {
     if (isOneDatabase(from, to)) {
       stderr.writeln('Source and target are the same database.');
       return 64;
+    }
+    // SQLite makes an empty one of it, whose copy ends well.
+    if (from.driver == 'sqlite' &&
+        from.database != ':memory:' &&
+        !from.database.startsWith('file:') &&
+        !File(from.database).existsSync()) {
+      stderr.writeln('The source file ${from.database} does not exist.');
+      return 1;
     }
     final db = app.container.make<DatabaseManager>();
     final source = db.forConnection('source', _asSource(from));

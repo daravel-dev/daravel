@@ -285,6 +285,33 @@ void main() {
       expect(await posts(), 1);
     });
 
+    test('a source file that is not there is no empty source', () async {
+      final typo = File(p.join(dir.path, 'typo.sqlite'));
+      for (final more in const [
+        <String>[],
+        ['--dry-run'],
+      ]) {
+        final code =
+            await DartisanRunner(
+              () => Application.configure(basePath: dir.path)
+                  .withEnv({
+                    'APP_ENV': 'local',
+                    'DB_CONNECTION': 'sqlite',
+                    'DB_DATABASE': app.path,
+                  })
+                  .withMigrations(migrations)
+                  .create(),
+            ).run([
+              'db:transfer',
+              '--from=sqlite:${typo.path}',
+              '--to=sqlite',
+              ...more,
+            ]);
+        expect(code, 1);
+        expect(typo.existsSync(), isFalse);
+      }
+    });
+
     test('and through a link', () async {
       final link = Link(p.join(dir.path, 'link.sqlite'));
       try {

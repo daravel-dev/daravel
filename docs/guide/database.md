@@ -915,17 +915,41 @@ databases.
   later rows (a category whose parent comes after it) or tables that
   reference each other copy too. Their definitions are restored before
   the commit.
-- **Values.** `0`/`1` become booleans on PostgreSQL. A JSON document, a time,
+- **Values.** `0`/`1` become booleans on PostgreSQL, and a text that it takes
+  for one (`on`, `no`); any other is refused. A JSON document, a time,
   an interval or a range of PostgreSQL arrives as the text that PostgreSQL
   shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL, with the fraction of the second that the column keeps (since
-  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`. The other
+  digits are cut, not rounded, on PostgreSQL too (since 1.38.0).
+- **What the target cannot hold.** A value that the target refuses ends the
+  copy, and the target stays as it was. Where a database would change one and
+  say nothing, the command does (since 1.38.0):
+
+  | Target | Value | What happens |
+  | :-- | :-- | :-- |
+  | SQLite | a number of more than about 15 digits in a `decimal()` column | the nearest one is written, and a note counts them |
+  | SQLite | `NaN` of PostgreSQL | `NULL`, and a note counts them |
+  | any | a date of MySQL without a month or a day (`0000-00-00`) | `NULL`, as Daravel reads it, and a note counts them |
+  | MySQL | `1.5` for a whole number, an infinity | refused |
+  | PostgreSQL | a text with U+0000 | refused |
+
+  These are not told: digits behind the point that a `decimal(8, 2)` does not
+  have are rounded by PostgreSQL and MySQL, and a column of single precision
+  keeps about 7 digits; a `date` column takes the day alone; `-0.0` is `0.0` on
+  SQLite; `jsonb()` and the JSON of MySQL put keys in another order and keep the
+  last of two with one name, and MySQL holds a number in JSON as a double.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+- **Ids.** Rows keep their primary keys, and the next row gets the id that it
+  would have had in the source: one that was given to a row that is gone now is
+  not given again (since 1.38.0), where the source remembers it, as SQLite does
+  for `AUTOINCREMENT` (`id()`) and PostgreSQL for a role that may read the
+  sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT` after the
+  copy; a note gives the statement where it could not be run. PostgreSQL sequences (of
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
@@ -949,9 +973,10 @@ databases.
   on another database. `--tables=users,posts` limits the copy.
   `--truncate` stops when it would delete or change rows of a table that is
   not copied, through a foreign key with `ON DELETE CASCADE`, `SET NULL` or
-  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. On
-  PostgreSQL others can write to the tables that it empties only after the
-  copy has ended. A source and a target that are one database are refused,
+  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. Others
+  can write to the tables of the target only after the copy has ended; on MySQL
+  and MariaDB, which have no such lock, a row that came meanwhile ends the copy
+  with an error (since 1.38.0), and nothing is copied. A source and a target that are one database are refused,
   also by another path of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
   server, or its socket and its port, are not known as one.
 - **A source in use.** All tables are read in one transaction, as they were
@@ -999,7 +1024,7 @@ must do with it depends on where the rows are:
   ```
 
 - **Copied with `db:transfer`**: it moves each sequence behind the highest
-  copied id. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
+  id that was copied or given in the source. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
   for the owner of the sequence; `UPDATE` on it, enough for `setval`, is not
   enough here ("must be owner of sequence", and nothing is copied). Run the
   transfer as the role that owns the tables, or as a member of it

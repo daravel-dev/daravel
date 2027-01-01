@@ -979,18 +979,45 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, begitu juga teks yang
+  diterimanya sebagai boolean (`on`, `no`); teks lain ditolak. Dokumen JSON, jam,
   interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
   PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
   Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
   kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
-  `DATETIME` biasa.
+  `DATETIME` biasa. Digit selebihnya dipotong, tidak dibulatkan, juga di
+  PostgreSQL (sejak 1.38.0).
+- **Yang tidak dapat disimpan target.** Nilai yang ditolak target menghentikan
+  penyalinan, dan target tetap seperti semula. Bila sebuah database akan
+  mengubah nilai tanpa berkata apa pun, perintah ini yang mengatakannya (sejak
+  1.38.0):
+
+  | Target | Nilai | Yang terjadi |
+  | :-- | :-- | :-- |
+  | SQLite | angka lebih dari sekitar 15 digit di kolom `decimal()` | angka terdekat ditulis, dan sebuah catatan menghitungnya |
+  | SQLite | `NaN` dari PostgreSQL | `NULL`, dan sebuah catatan menghitungnya |
+  | semua | tanggal MySQL tanpa bulan atau hari (`0000-00-00`) | `NULL`, seperti dibaca Daravel, dan sebuah catatan menghitungnya |
+  | MySQL | `1.5` untuk bilangan bulat, nilai tak hingga | ditolak |
+  | PostgreSQL | teks dengan U+0000 | ditolak |
+
+  Yang tidak disebutkan: digit di belakang koma yang tidak dimiliki
+  `decimal(8, 2)` dibulatkan oleh PostgreSQL dan MySQL, dan kolom presisi
+  tunggal menyimpan sekitar 7 digit; kolom `date` hanya mengambil harinya;
+  `-0.0` menjadi `0.0` di SQLite; `jsonb()` dan JSON milik MySQL mengubah urutan
+  key dan menyimpan yang terakhir dari dua key bernama sama, dan MySQL menyimpan
+  angka di dalam JSON sebagai double.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
   disalin. Kolom generated di sumber dibaca seperti kolom lain, sehingga
   nilainya sampai ke kolom biasa di target.
-- **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL (dari
+- **Id.** Baris mempertahankan primary key-nya, dan baris berikutnya mendapat id
+  yang akan didapatnya di source: id yang pernah diberikan kepada baris yang
+  kini sudah tidak ada tidak diberikan lagi (sejak 1.38.0), sejauh source
+  mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
+  untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
+  `ALTER TABLE ... AUTO_INCREMENT` setelah penyalinan; sebuah catatan
+  menampilkan pernyataannya bila tidak dapat dijalankan. Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
@@ -1016,8 +1043,10 @@ database.
   membatasi penyalinan. `--truncate` berhenti bila ia akan menghapus atau
   mengubah baris tabel yang tidak ikut disalin, lewat foreign key dengan
   `ON DELETE CASCADE`, `SET NULL`, atau `SET DEFAULT` (sejak 1.37.0): salin
-  tabel itu juga, atau kosongkan sendiri. Di PostgreSQL pihak lain baru bisa
-  menulis ke tabel yang dikosongkan setelah penyalinan selesai. Sumber dan target yang merupakan satu
+  tabel itu juga, atau kosongkan sendiri. Pihak lain baru bisa menulis
+  ke tabel-tabel target setelah penyalinan selesai; di MySQL dan MariaDB, yang
+  tidak punya lock seperti itu, baris yang masuk sementara itu menghentikan
+  penyalinan dengan error (sejak 1.38.0), dan tidak ada yang disalin. Sumber dan target yang merupakan satu
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.
@@ -1067,7 +1096,7 @@ harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
   ```
 
 - **Disalin dengan `db:transfer`**: setiap sequence dipindahkan ke belakang id
-  tertinggi yang disalin. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
+  tertinggi yang disalin atau pernah diberikan di source. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
   PostgreSQL hanya diizinkan bagi pemilik sequence; `UPDATE` padanya, yang
   cukup untuk `setval`, tidak cukup di sini ("must be owner of sequence", dan
   tidak ada yang disalin). Jalankan transfer sebagai role pemilik tabel, atau
