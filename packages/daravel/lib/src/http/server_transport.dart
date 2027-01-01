@@ -31,7 +31,9 @@ abstract interface class ServerTransport {
   /// this is called in. Those it has read in one go it hands over one right
   /// after another, with no `await` in between: by that the engine knows what
   /// came together, and begins no more of it in one turn of the event loop
-  /// than a turn should last.
+  /// than a turn should last. So a request may be begun later than it is handed
+  /// over, and then in the zone in which the server started, not in one of its
+  /// own in which [onExchange] was called.
   ///
   /// Throws [ServerTransportUnavailable] when it cannot serve in this
   /// process (no library for the platform, a CPU or C library it does not
