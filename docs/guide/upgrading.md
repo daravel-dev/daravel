@@ -97,6 +97,8 @@ Look at these first. No compiler and no start reports them:
 - **Give a Horizon plan a `balanceCooldown` above 0, and `HORIZON_KILL_GRACE` 0 or more**
   (`git grep -n "balanceCooldown"`). Another value stops the start: it was a loop without a pause, and a job killed
   before its timeout.
+- **Write `REDIS_MAX_IN_FLIGHT` as 1 or more, and `REDIS_CONNECT_TIMEOUT` as more than 0** (`daravel_redis`).
+  Another value stops the start; 0 was never "no limit" there, and nothing reached Redis.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
