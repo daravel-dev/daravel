@@ -49,7 +49,7 @@ DatabaseManager _manager(String url) => DatabaseManager(
     'mysql': MySqlDriver.fromConfig,
     'mariadb': MySqlDriver.fromConfig,
     'sqlite': (name, config) {
-      final driver = SqliteDriver.fromConfig(name, config);
+      final driver = _Sqlite(SqliteDriver.fromConfig(name, config));
       _opened.add(driver);
       return driver;
     },
@@ -57,7 +57,63 @@ DatabaseManager _manager(String url) => DatabaseManager(
 );
 
 /// The connections of this isolate to SQLite, as they were opened.
-final List<SqliteDriver> _opened = <SqliteDriver>[];
+final List<_Sqlite> _opened = <_Sqlite>[];
+
+/// A connection to SQLite that can be [lose]d.
+final class _Sqlite implements DatabaseDriver {
+  _Sqlite(this._driver);
+
+  final SqliteDriver _driver;
+  var _isLost = false;
+
+  /// Ends the transaction, as SQLite does on some errors; [close] fails.
+  Future<void> lose() async {
+    await _driver.execute('ROLLBACK');
+    _isLost = true;
+  }
+
+  @override
+  Future<void> close() async {
+    await _driver.close();
+    if (_isLost) {
+      throw StateError('lost');
+    }
+  }
+
+  @override
+  SqlDialect get dialect => _driver.dialect;
+
+  @override
+  String get name => _driver.name;
+
+  @override
+  bool get isConnected => _driver.isConnected;
+
+  @override
+  Future<void> connect() => _driver.connect();
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _driver.select(sql, bindings);
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _driver.execute(sql, bindings);
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _driver.insertGetId(sql, bindings);
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _driver.transaction(body);
+}
 
 /// Tells each line that a command prints.
 final class _Lines implements Stdout {
@@ -247,35 +303,70 @@ void main() {
   });
 
   // A program hands over the manager that all of it uses.
-  for (final database in ['source.sqlite', ':memory:']) {
+  for (final (name, settings) in [
+    ('a file', const <String>[]),
+    ('a file without WAL', ['journal_mode = DELETE']),
+    (
+      'a file that no other connection may open',
+      ['journal_mode = DELETE', 'locking_mode = EXCLUSIVE'],
+    ),
+    ('a database in memory', const <String>[]),
+  ]) {
     test('what the program writes to its own source meanwhile is kept: '
-        '$database', () async {
+        '$name', () async {
       final (source, target) = await databases(
-        'sqlite:${database == ':memory:' ? database : p.join(dir.path, database)}',
+        name.contains('memory')
+            ? 'sqlite::memory:'
+            : 'sqlite:${p.join(dir.path, 'source.sqlite')}',
       );
-      Future<void>? written;
-      final write = Zone.current.bindCallback(() {
-        written = source.table('snap_customers').insert({
-          'id': 2,
-          'name': 'Late',
+      for (final setting in settings) {
+        await source.select('PRAGMA $setting');
+      }
+      Future<Object?> mode() async =>
+          (await source.select('PRAGMA journal_mode')).first.values.first;
+      final before = await mode();
+      // Takes the lock that the setting asks for.
+      await source.table('snap_orders').update({'customer_id': 1});
+      // One copy that fails after the write, and one that ends.
+      for (final id in [2, 3]) {
+        Future<void>? written;
+        final write = Zone.current.bindCallback(() {
+          written = source
+              .table('snap_customers')
+              .insert({'id': id, 'name': 'Late'})
+              .then(
+                (_) => source.table('snap_orders').insert({
+                  'id': id,
+                  'customer_id': id,
+                }),
+              );
         });
-      });
-      final report = await DatabaseTransfer(
-        source: source,
-        target: target,
-        migrations: _migrations,
-        log: (line) {
-          if (line.startsWith('snap_customers')) {
-            write();
-          }
-        },
-      ).run();
-      await written;
-      expect(report.rows, {'snap_customers': 1, 'snap_orders': 1});
-      expect(await source.table('snap_customers').pluck('name'), [
-        'Ana',
-        'Late',
-      ]);
+        final copy = DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: _migrations,
+          log: (line) {
+            if (line.startsWith('snap_customers')) {
+              write();
+            } else if (id == 2 && line.startsWith('snap_orders')) {
+              throw StateError('enough');
+            }
+          },
+        ).run();
+        if (id == 2) {
+          await expectLater(copy, throwsStateError);
+          await written;
+        } else {
+          expect((await copy).rows, {'snap_customers': 2, 'snap_orders': 2});
+          await written;
+        }
+        for (final table in ['snap_customers', 'snap_orders']) {
+          expect(await source.table(table).orderBy('id').pluck('id'), [
+            for (var n = 1; n <= id; n++) n,
+          ]);
+        }
+      }
+      expect(await mode(), before);
     });
   }
 
@@ -296,15 +387,14 @@ void main() {
       final (source, target) = await databases(
         'sqlite:${p.join(dir.path, 'source.sqlite')}',
       );
-      Future<int>? ended;
+      Future<void>? ended;
       final report = await DatabaseTransfer(
         source: source,
         target: target,
         migrations: _migrations,
         log: (line) {
           if (line.startsWith('snap_orders')) {
-            // On the connection that reads, as SQLite does on some errors.
-            ended = _opened.last.execute('ROLLBACK');
+            ended = _opened.last.lose(); // The connection that reads.
           }
         },
       ).run();

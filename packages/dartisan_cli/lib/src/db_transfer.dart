@@ -195,54 +195,59 @@ final class DatabaseTransfer {
       return body();
     }
     final dialect = source.dialectOf();
-    // In memory there is no other connection: who writes waits for this one.
-    if (dialect != SqlDialect.sqlite || await _isInMemory()) {
-      final tables = dialect == SqlDialect.postgres
-          ? await reads?.call() ?? const <String>{}
-          : const <String>{};
-      (T,)? done;
-      try {
-        return await source.transaction(() async {
-          if (dialect == SqlDialect.postgres) {
-            final executor = await source.executor();
-            await executor.execute(
-              'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
-            );
-            if (tables.isNotEmpty) {
-              // Before the first query, with which it begins to read.
-              await executor.execute(
-                'LOCK TABLE ${tables.map(_pgQuote).join(', ')} '
-                'IN ACCESS SHARE MODE',
-              );
-            }
-          }
-          final result = await body();
-          done = (result,);
-          return result;
-        });
-      } on Object {
-        // It has only read: how it ends changes nothing.
-        if (done case (final result,)) {
-          return result;
-        }
-        rethrow;
-      }
+    final journal = dialect == SqlDialect.sqlite
+        ? (await source.select('PRAGMA journal_mode')).first.values.first
+        : null;
+    if (journal == 'wal') {
+      return _besideWriters(body);
     }
-    final mode =
-        '${(await source.select('PRAGMA journal_mode')).first.values.first}';
-    if (const {'delete', 'truncate', 'persist'}.contains(mode)) {
+    if (const {'delete', 'truncate', 'persist'}.contains(journal)) {
       log?.call(
         'The source file is not in WAL mode: whoever writes to it waits until '
         'the copy has ended, or fails with "database is locked".',
       );
     }
-    // On that of [source], what the program writes meanwhile would be part of
-    // the transaction, and gone with it.
+    final tables = dialect == SqlDialect.postgres
+        ? await reads?.call() ?? const <String>{}
+        : const <String>{};
+    (T,)? done;
+    try {
+      return await source.transaction(() async {
+        if (dialect == SqlDialect.postgres) {
+          final executor = await source.executor();
+          await executor.execute(
+            'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+          );
+          if (tables.isNotEmpty) {
+            // Before the first query, with which it begins to read.
+            await executor.execute(
+              'LOCK TABLE ${tables.map(_pgQuote).join(', ')} '
+              'IN ACCESS SHARE MODE',
+            );
+          }
+        }
+        final result = await body();
+        done = (result,);
+        return result;
+      });
+    } on Object {
+      // It has only read: how it ends changes nothing.
+      if (done case (final result,)) {
+        return result;
+      }
+      rethrow;
+    }
+  }
+
+  /// [body] in a transaction on a connection of its own to the SQLite file of
+  /// [source]. `source.transaction` takes the lock of the one writer, and would
+  /// keep the application from writing until the copy has ended; after a plain
+  /// `BEGIN` on that connection, what the program writes there meanwhile would
+  /// be part of the transaction, and gone with it.
+  Future<T> _besideWriters<T>(Future<T> Function() body) async {
     // ignore: invalid_use_of_internal_member
     final reader = _reader = source.beside();
     try {
-      // `transaction` begins with the lock of the one writer, and would keep
-      // the application from writing until the copy has ended.
       await reader.statement('BEGIN');
       return await body();
     } finally {
@@ -256,13 +261,8 @@ final class DatabaseTransfer {
   }
 
   /// The connection that the rows are read on: that of [source], but for a file
-  /// of SQLite.
+  /// of SQLite in WAL mode.
   late DatabaseManager _reader = source;
-
-  Future<bool> _isInMemory() async {
-    final files = await source.select('PRAGMA database_list');
-    return '${files.first['file'] ?? ''}'.isEmpty;
-  }
 
   Future<TransferReport> _transfer(
     TransferReport report, {
