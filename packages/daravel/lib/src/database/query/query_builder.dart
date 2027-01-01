@@ -1549,7 +1549,7 @@ final class QueryBuilder implements Subquery {
         _withTable(by) != _withTable(value)) {
       // The rows would have one name for both (`posts.id`, `users.id`).
       final other = columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key';
-      by = '${_withTable(by)} as $other';
+      by = '${by.split(_as).first.trim()} as $other';
     }
     final keyName = by == null ? null : _nameInRow(by);
     List<Map<String, Object?>>? rows;

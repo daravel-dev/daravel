@@ -83,6 +83,25 @@ void main() {
     expect(await odd.pluck('a.pluck_key', 'b.pluck_key'), {2: 6});
   });
 
+  test('a name that two tables have is not guessed at', () async {
+    final posts = db
+        .table('posts')
+        .join('users', 'users.id', '=', 'posts.user_id');
+    for (final key in ['id', 'id as post']) {
+      await expectLater(
+        posts.pluck('users.id', key),
+        throwsA(
+          isA<QueryException>().having(
+            (error) => error.message,
+            'message',
+            contains('ambiguous column name: id'),
+          ),
+        ),
+        reason: key,
+      );
+    }
+  });
+
   test('a column by itself, once with its table, is one', () async {
     final posts = db
         .table('posts')
