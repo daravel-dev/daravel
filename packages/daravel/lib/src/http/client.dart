@@ -2487,8 +2487,10 @@ final class _FileSink implements _Sink {
       try {
         await temp.delete();
         return;
+      } on io.PathNotFoundException {
+        return;
       } on Object {
-        if (pause > 400 || !await temp.exists()) {
+        if (pause > 400) {
           return;
         }
       }
