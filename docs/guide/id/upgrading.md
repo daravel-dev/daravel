@@ -112,6 +112,9 @@ pun.
   `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
   dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
   terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
+- **Tulis jumlah hari `activitylog:clean` sebagai 0 atau lebih** (`daravel_activitylog`): `--days`, dan
+  `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. Nilai di bawah 0 tidak menghapus apa pun dan berakhir
+  dengan 1. Dulu seluruh log terhapus.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form

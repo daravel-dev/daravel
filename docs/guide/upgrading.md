@@ -96,6 +96,9 @@ Look at these first. No compiler and no start reports them:
   crontab): `--keep=14`. With `--keep=14d` the backup is made as before and no old one is deleted, but
   the command says so now and ends with exit code 64, so a scheduled one counts as failed. It ended
   with 0, and the backups piled up.
+- **Write the days of `activitylog:clean` as 0 or more** (`daravel_activitylog`): `--days`, and
+  `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. One below 0 deletes nothing and ends with 1. It deleted the
+  whole log.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
