@@ -4034,7 +4034,7 @@ final class _BufferedReply implements _Reply {
     this.query,
     this.inTransaction = false,
     this.turn,
-  });
+  }) : _result = batch == null ? Completer<IResultSet>() : null;
 
   final MySQLConnection _connection;
 
@@ -4068,8 +4068,9 @@ final class _BufferedReply implements _Reply {
   /// it.
   final _Turn? turn;
 
-  final Completer<IResultSet> _result = Completer<IResultSet>();
-  Future<IResultSet> get future => _result.future;
+  /// Null for a part of a [batch], which has one of its own.
+  final Completer<IResultSet>? _result;
+  Future<IResultSet> get future => _result!.future;
 
   /// Whether the server has answered, or cannot any more.
   bool _isOver = false;
@@ -4101,13 +4102,13 @@ final class _BufferedReply implements _Reply {
           ._stopCommand(answered.future, given, mayKill, query)
           .then<void>((result) {
         _endTurn();
-        _result.complete(result);
+        _result!.complete(result);
       }, onError: (Object error, StackTrace stackTrace) {
         if (inTransaction && turn != null) {
           _connection._noteAfterCallback(error, stackTrace);
         }
         _endTurn();
-        _result.completeError(error, stackTrace);
+        _result!.completeError(error, stackTrace);
       });
     }
 
@@ -4145,7 +4146,7 @@ final class _BufferedReply implements _Reply {
     }
     _endLimit();
     _endTurn();
-    _result.complete(_first);
+    _result!.complete(_first);
   }
 
   @override
@@ -4172,7 +4173,7 @@ final class _BufferedReply implements _Reply {
       }
     }
     _endTurn();
-    _result.completeError(error, stackTrace);
+    _result!.completeError(error, stackTrace);
   }
 
   // The steps of a reply.
