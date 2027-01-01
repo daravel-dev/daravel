@@ -339,7 +339,8 @@ void _script(String root) {
         'RUNNER_TEMP': '$root/bin',
         'DARAVEL_CI_SHARD': '2',
         'DARAVEL_CI_SHARDS': '4',
-        'DARAVEL_CI_AT_ONCE': ?atOnce,
+        // Not that of the job in which this runs.
+        'DARAVEL_CI_AT_ONCE': atOnce ?? '',
       },
     );
     return (
