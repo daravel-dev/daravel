@@ -148,6 +148,7 @@ import '../../daravel/test/http/untold_refusals_test.dart'
     as http_untold_refusals;
 import '../../daravel/test/http/upstream_proxy_test.dart'
     as http_upstream_proxy;
+import '../../daravel/test/http/whole_answers_test.dart' as http_whole_answers;
 import '../../daravel/test/http/auto_concurrency_test.dart'
     as http_auto_concurrency;
 import '../../daravel/test/http/compress_offload_test.dart'
@@ -429,6 +430,7 @@ void main() {
   group('http/unread_body_socket_test.dart', http_unread_body_socket.main);
   group('http/untold_refusals_test.dart', http_untold_refusals.main);
   group('http/upstream_proxy_test.dart', http_upstream_proxy.main);
+  group('http/whole_answers_test.dart', http_whole_answers.main);
   group('http/auto_concurrency_test.dart', http_auto_concurrency.main);
   group('http/compress_offload_test.dart', http_compress_offload.main);
   group('http/drain_in_flight_test.dart', http_drain_in_flight.main);
