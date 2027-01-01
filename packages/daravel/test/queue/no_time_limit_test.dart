@@ -60,9 +60,8 @@ void main() {
 
   Future<void> work(Job job, {Duration? timeout}) => app.run(() async {
     await Queue.dispatch(job);
-    await QueueWorker(Queue.manager).run(
-      WorkerOptions(stopWhenEmpty: true, timeout: timeout),
-    );
+    await QueueWorker(Queue.manager)
+        .run(WorkerOptions(stopWhenEmpty: true, timeout: timeout));
   });
 
   // Laravel: `$options->maxTime && …`, `$options->maxJobs && …`, and
