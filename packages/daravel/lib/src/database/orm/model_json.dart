@@ -309,22 +309,41 @@ final class _JsonPlan {
     if (identical(table, _lastTable)) {
       return _lastColumns;
     }
+    final before = _lastTable;
+    final columns = _lastColumns;
+    _lastColumns = identical(table, _olderTable)
+        ? _olderColumns
+        : _columnsOf(table);
     _lastTable = table;
-    return _lastColumns = _columnsOf(table);
+    _olderTable = before;
+    _olderColumns = columns;
+    return _lastColumns;
   }
 
-  ColumnTable? _lastTable;
-  List<_JsonColumn> _lastColumns = const [];
+  // Two of them: a comment and the one it answers come from two results, and
+  // are written by turns.
+  ColumnTable? _lastTable, _olderTable;
+  List<_JsonColumn> _lastColumns = const [], _olderColumns = const [];
 
   /// The columns of [table] as the writer of Daravel takes them.
   JsonRow row(ColumnTable table) {
     if (identical(table, _lastRowTable)) {
       return _lastRow!;
     }
+    final before = _lastRowTable;
+    final row = _lastRow;
+    _lastRow = identical(table, _olderRowTable) ? _olderRow : _rowOf(table);
+    _lastRowTable = table;
+    _olderRowTable = before;
+    _olderRow = row;
+    return _lastRow!;
+  }
+
+  JsonRow _rowOf(ColumnTable table) {
     final columns = this.table(table);
     final kinds = table.kinds!;
-    _lastRowTable = table;
-    return _lastRow = JsonRow([
+    assert(++JsonModelTally.instance.plans > 0, 'counts');
+    return JsonRow([
       for (var i = 0; i < columns.length; i++)
         (
           key: columns[i].key,
@@ -335,8 +354,8 @@ final class _JsonPlan {
     ]);
   }
 
-  ColumnTable? _lastRowTable;
-  JsonRow? _lastRow;
+  ColumnTable? _lastRowTable, _olderRowTable;
+  JsonRow? _lastRow, _olderRow;
 
   /// The columns of [table] as [writer] wants them.
   Uint8List cells(JsonCells writer, ColumnTable table) {
@@ -522,6 +541,10 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
           continue;
         }
         out.writeKey(column.key);
+        assert(
+          buffer == null || ++JsonModelTally.instance.values > 0,
+          'counts',
+        );
         final raw = attributes.cell(i);
         if (live || !_writeRaw(column.kind, raw, out)) {
           live =
