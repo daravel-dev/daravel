@@ -58,6 +58,7 @@ final class MySqlDriver
         DataExceptionErrors,
         RefusedValueErrors,
         ColumnSelect,
+        EndsQueries,
         UnpreparedExecutor {
   /// A pooled MySQL or MariaDB connection; usually made by
   /// [MySqlDriver.fromConfig] from the `DB_*` settings.
@@ -1749,6 +1750,12 @@ final class MySqlDriver
   /// Of [inFlight], those that have their connection.
   int _lent = 0;
 
+  /// What comes behind the query that is being asked ([_onReady] takes it).
+  QueryEnding<Object?>? _last;
+
+  @override
+  set ending(QueryEnding<Object?>? ending) => _last = ending;
+
   /// The pool's connections lent out and free, and the statements still
   /// waiting for one; null without [metrics] or while not connected
   /// (`db_pool_connections` and `db_pool_waiting`, #689).
@@ -1849,6 +1856,8 @@ final class MySqlDriver
     _ReadText? read,
     bool asColumns = false,
   }) {
+    final last = _last;
+    _last = null;
     try {
       // Before a connection is taken: nothing is waited for between this and
       // the statement. One that has to wait for a connection asks again.
@@ -1870,6 +1879,7 @@ final class MySqlDriver
           bindings,
           ownTransaction: ownTransaction,
           isQuery: isQuery,
+          last: last,
         );
       }
     }
@@ -1901,6 +1911,7 @@ final class MySqlDriver
     List<Object?> bindings, {
     required bool ownTransaction,
     required bool isQuery,
+    QueryEnding<Object?>? last,
   }) {
     _inFlight++;
     _lent++;
@@ -1936,12 +1947,11 @@ final class MySqlDriver
       return value;
     }
 
-    final ending = _Ending<T>(
-      (value) => !ownTransaction && _isUnsaved(connection)
-          ? _save(connection).then((_) => done(value), onError: failed)
-          : done(value),
-      failed,
-    );
+    FutureOr<T> ended(T value) => !ownTransaction && _isUnsaved(connection)
+        ? _save(connection).then((_) => done(value), onError: failed)
+        : done(value);
+    final behind = last is QueryEnding<T> ? last : null;
+    final ending = _Ending<T>(ended, failed, behind);
     final Future<T> running;
     try {
       ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
@@ -1951,6 +1961,7 @@ final class MySqlDriver
     } catch (error, stack) {
       return failed(error, stack);
     }
+    behind?.isTaken = true;
     // Else what the statement waits for does it ([_MySqlExecutor._send]).
     return ending.isTaken
         ? running
@@ -3232,10 +3243,53 @@ final class _StatementCounts {
 /// What is done behind the answer to a statement on a connection lent for it
 /// alone: the connection is given back, and then the caller is told.
 final class _Ending<T> {
-  _Ending(this.value, this.error);
+  _Ending(this._value, this._error, this._last);
 
-  final FutureOr<T> Function(T value) value;
-  final Future<T> Function(Object error, StackTrace stack) error;
+  final FutureOr<T> Function(T value) _value;
+  final Future<T> Function(Object error, StackTrace stack) _error;
+
+  /// What the caller of the driver has behind that.
+  final QueryEnding<T>? _last;
+
+  FutureOr<T> value(T value) {
+    final last = _last;
+    if (last == null) {
+      return _value(value);
+    }
+    final FutureOr<T> ended;
+    try {
+      ended = _value(value);
+    } catch (error, stack) {
+      last.error(error, stack);
+    }
+    return ended is Future<T> ? _behind(ended, last) : last.value(ended);
+  }
+
+  Future<T> error(Object error, StackTrace stack) => switch (_last) {
+    null => _error(error, stack),
+    final last => _behind(_error(error, stack), last),
+  };
+
+  /// [answer], and [last] behind it.
+  static Future<T> _behind<T>(Future<T> answer, QueryEnding<T> last) {
+    // Leads the trace that [last] takes of an error of the server on to who
+    // awaits the query: the future they have goes on in this one.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = answer.then(
+      last.value,
+      onError: (Object error, StackTrace stack) =>
+          _fail(last, error, stack, told),
+    );
+  }
+
+  /// [told]: the closure that calls this has to hold it, for the trace.
+  static Never _fail<T>(
+    QueryEnding<T> last,
+    Object error,
+    StackTrace stack,
+    Future<T> told,
+  ) => last.error(error, stack);
 
   /// Whether whoever waits for the answer does it, in the same callback: then
   /// no future of its own is needed.

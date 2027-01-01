@@ -797,6 +797,27 @@ final class _NoConnectionLeft implements Exception {
       '$_tooManyAdvice';
 }
 
+/// What is still to be done behind the answer to a query, before its caller is
+/// told: [value] with a result, [error] with what failed.
+final class QueryEnding<T> {
+  QueryEnding(this.value, this.error);
+
+  final T Function(T value) value;
+  final Never Function(Object error, StackTrace stack) error;
+
+  /// Whether the driver does it, and the future it gave is the caller's.
+  bool isTaken = false;
+}
+
+/// A driver that waits for the answer to a query with a callback of its own,
+/// and can do what comes behind it there, without a future in between.
+abstract interface class EndsQueries {
+  /// Set for the query that is asked next, and only while it is asked. Who
+  /// takes it says so ([QueryEnding.isTaken]) before the call returns; else
+  /// whoever set it does it.
+  set ending(QueryEnding<Object?>? ending);
+}
+
 /// Wraps an executor so a failing query throws [QueryException], or
 /// [UniqueConstraintViolationException] when [errors] recognises one, as
 /// Laravel's `runQueryCallback` does, or, when [unreachable] says that the
@@ -935,29 +956,37 @@ final class QueryExceptionExecutor
     Future<T> Function() run,
   ) {
     WaitMark? mark;
+    // Leads a trace taken in `onError` on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    final ending = QueryEnding<T>((result) {
+      mark?.leave();
+      _onDone?.call(sql, dialect);
+      return result;
+    }, (error, stack) => _failed(sql, bindings, mark, error, stack, told));
     final Future<T> running;
     try {
       // Work that was given up (a job past its timeout) starts nothing more.
       CancellationToken.current?.throwIfCancelled();
       mark = WaitMark.enter(WaitKind.query, connectionName);
-      running = run();
+      if (inner case final EndsQueries driver) {
+        driver.ending = ending;
+        try {
+          running = run();
+        } finally {
+          driver.ending = null;
+        }
+      } else {
+        running = run();
+      }
     } catch (error, stack) {
       return Future<T>.sync(
         () => _failed(sql, bindings, mark, error, stack, null),
       );
     }
-    // Leads a trace taken in `onError` on to who awaits the query.
-    @pragma('vm:awaiter-link')
-    late final Future<T> told;
-    return told = running.then(
-      (result) {
-        mark?.leave();
-        _onDone?.call(sql, dialect);
-        return result;
-      },
-      onError: (Object error, StackTrace stack) =>
-          _failed(sql, bindings, mark, error, stack, told),
-    );
+    return told = ending.isTaken
+        ? running
+        : running.then(ending.value, onError: ending.error);
   }
 
   /// Throws what the caller of a query that failed with [error] is told.
