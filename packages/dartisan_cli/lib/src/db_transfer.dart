@@ -724,6 +724,35 @@ final class DatabaseTransfer {
       return copied;
     }
 
+    Object? adapted(ColumnInfo column, Object? value) {
+      final into = types[column.name]!;
+      Object? sent;
+      try {
+        sent = adaptValue(
+          value,
+          into,
+          dialect,
+          from: hasBits ? column.type : null,
+        );
+      } on JsonUnsupportedObjectError {
+        sent = value;
+      }
+      return switch (sent) {
+        null ||
+        bool() ||
+        num() ||
+        BigInt() ||
+        String() ||
+        DateTime() ||
+        Uint8List() => sent,
+        // A list of dates, of times or of a type that the driver does not read.
+        _ => throw StateError(
+          '$table: "${column.name}" is a list of values that db:transfer cannot '
+          'write into a column of $into. Nothing was copied.',
+        ),
+      };
+    }
+
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
@@ -760,12 +789,7 @@ final class DatabaseTransfer {
         for (final row in rows)
           {
             for (final column in shared)
-              column.name: adaptValue(
-                row[column.name],
-                types[column.name]!,
-                dialect,
-                from: hasBits ? column.type : null,
-              ),
+              column.name: adapted(column, row[column.name]),
           },
       ];
       for (final row in converted) {

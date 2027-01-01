@@ -113,6 +113,30 @@ void main() {
     }, skip: skip);
   }
 
+  test('a list of PostgreSQL that has no JSON names its column', () async {
+    for (final (type, value) in const [
+      ('date[]', "'{2024-01-02}'"),
+      ('time[]', "'{01:02:03}'"),
+      ('float8[]', "'{NaN}'"),
+      ('inet[]', "'{10.0.0.1}'"),
+      ('char(3)[]', "'{a}'"),
+    ]) {
+      final target = open('sqlite::memory:');
+      await expectLater(
+        send(open(postgres), type, ['NULL', value], target, 'TEXT'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('xfer_told'), contains('"v"'), contains('TEXT')),
+          ),
+        ),
+        reason: type,
+      );
+      expect(await target.table('xfer_told').count(), 0);
+    }
+  }, skip: noPostgres);
+
   test('a NaN of PostgreSQL is NULL for SQLite', () async {
     final report = await send(
       open(postgres),
