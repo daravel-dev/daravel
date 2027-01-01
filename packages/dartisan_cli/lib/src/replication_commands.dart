@@ -7,6 +7,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'number_options.dart';
 
 /// The SQLite file of the default connection, or `null` with a message.
 String? _sqlitePath(Application app) {
@@ -79,16 +80,17 @@ final class DbReplicateCommand extends DaravelCommand {
       return 1;
     }
     final r = argResults!;
+    final interval = seconds('interval') ?? const Duration(seconds: 1);
     final (disk, path) = _replica(this, database);
     final replicator = SqliteReplicator(
       database,
       disk,
       prefix: path,
-      checkpointPages: int.parse(r['checkpoint-pages'] as String),
+      checkpointPages: wholeNumber('checkpoint-pages') ?? 1000,
       snapshotInterval: Duration(
-        minutes: (double.parse(r['snapshot-hours'] as String) * 60).round(),
+        minutes: ((amount('snapshot-hours', unit: 'hours') ?? 24) * 60).round(),
       ),
-      retain: int.parse(r['retain'] as String),
+      retain: wholeNumber('retain') ?? 2,
     );
     void report(ReplicationSync sync) {
       if (sync.newGeneration) {
@@ -124,9 +126,6 @@ final class DbReplicateCommand extends DaravelCommand {
             }
           }),
       ];
-      final interval = Duration(
-        milliseconds: (double.parse(r['interval'] as String) * 1000).round(),
-      );
       while (!stop.isCompleted) {
         try {
           report(await replicator.sync());

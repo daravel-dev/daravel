@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 
 import '../dartisan_cli.dart';
 import 'command_run.dart';
+import 'number_options.dart';
 
 /// `queue:work` — processes jobs until stopped.
 final class QueueWorkCommand extends DaravelCommand {
@@ -21,10 +22,13 @@ final class QueueWorkCommand extends DaravelCommand {
       ..addOption(
         'sleep',
         defaultsTo: '3',
-        help: 'Seconds to sleep when empty.',
+        help: 'Seconds to sleep when empty; a fraction such as 0.5 too.',
       )
-      ..addOption('max-jobs', help: 'Stop after this many jobs.')
-      ..addOption('max-time', help: 'Stop after this many seconds.')
+      ..addOption('max-jobs', help: 'Stop after this many jobs (0 = no limit).')
+      ..addOption(
+        'max-time',
+        help: 'Stop after this many seconds, or a fraction (0 = no limit).',
+      )
       ..addOption(
         'memory',
         help: 'Stop (exit code 12) once memory use reaches this many MB.',
@@ -68,18 +72,10 @@ final class QueueWorkCommand extends DaravelCommand {
     app.giveBackMemory();
     final r = argResults!;
     final connection = r.rest.isEmpty ? null : r.rest.first;
-    int whole(String option, String value) =>
-        int.tryParse(value.trim()) ??
-        usageException('--$option must be an integer, got "$value".');
-    // An empty one is as none: a script whose variable is not set.
-    int? number(String option) {
-      final value = r[option] as String? ?? '';
-      return value.trim().isEmpty ? null : whole(option, value);
-    }
-
-    final tries = number('tries');
-    final timeout = number('timeout');
-    final maxTime = number('max-time');
+    // As Laravel's: 0 is no limit (with --tries, what the job says).
+    T? limit<T extends Object>(T? value, T none) =>
+        value == none ? null : value;
+    final timeout = wholeNumber('timeout');
     final backoff = r['backoff'] as String?;
     final options = WorkerOptions(
       connection: connection,
@@ -88,21 +84,21 @@ final class QueueWorkCommand extends DaravelCommand {
           .map((q) => q.trim())
           .where((q) => q.isNotEmpty)
           .toList(),
-      tries: tries == null || tries == 0 ? null : tries,
+      tries: limit(wholeNumber('tries'), 0),
       backoff: backoff == null
           ? null
           : [
               if (backoff.trim().isNotEmpty)
                 for (final delay in backoff.split(','))
-                  Duration(seconds: whole('backoff', delay)),
+                  Duration(seconds: parseWholeNumber('backoff', delay)),
             ],
       timeout: timeout == null ? null : Duration(seconds: timeout),
-      sleep: Duration(seconds: number('sleep') ?? 3),
-      maxJobs: r['once'] as bool ? 1 : number('max-jobs'),
-      maxTime: maxTime == null ? null : Duration(seconds: maxTime),
+      sleep: seconds('sleep') ?? const Duration(seconds: 3),
+      maxJobs: r['once'] as bool ? 1 : limit(wholeNumber('max-jobs'), 0),
+      maxTime: limit(seconds('max-time'), Duration.zero),
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
       force: r['force'] as bool,
-      memory: number('memory'),
+      memory: limit(wholeNumber('memory'), 0),
     );
     // ignore: invalid_use_of_internal_member (a scheduled worker)
     final scheduler = Scheduler.current;

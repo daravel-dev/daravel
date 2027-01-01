@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
 import 'migrate_locked.dart';
+import 'number_options.dart';
 
 /// `dartisan db:seed [--class=Name] [--all]` — runs database seeders.
 final class DbSeedCommand extends DaravelCommand {
@@ -209,6 +210,7 @@ final class DbTableCommand extends DaravelCommand {
     if (args.rest.length != 1) {
       usageException('Pass the table name.');
     }
+    final limit = wholeNumber('limit') ?? 0;
     final table = args.rest.single;
     final columns = await describeTable(DB.manager, table);
     if (columns == null) {
@@ -216,7 +218,6 @@ final class DbTableCommand extends DaravelCommand {
       return 1;
     }
     stdout.write(renderTable(columns));
-    final limit = int.tryParse(args['limit'] as String) ?? 0;
     if (limit > 0) {
       final rows = await DB.table(table).limit(limit).get();
       if (rows.isNotEmpty) {
@@ -517,7 +518,8 @@ final class DbBackupCommand extends DaravelCommand {
       'Backed up to ${p.relative(target, from: app.basePath)} '
       '(${(size / 1024).toStringAsFixed(1)} KB).',
     );
-    final keep = int.tryParse(args['keep'] as String? ?? '');
+    // Not before the backup: a typo here must not cost the one of tonight.
+    final keep = wholeNumber('keep');
     if (keep != null && keep > 0) {
       for (final path in pruneBackups(p.dirname(target), keep)) {
         stdout.writeln('Removed ${p.relative(path, from: app.basePath)}');
