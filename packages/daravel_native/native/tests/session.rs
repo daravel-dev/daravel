@@ -2159,10 +2159,14 @@ fn the_last_word_arrives_though_only_the_clock_sent_it() {
     let mut from = TcpStream::connect(l.local_addr().unwrap()).unwrap();
     let _to = l.accept().unwrap().0;
     from.set_nonblocking(true).unwrap();
-    let mut takes = 0;
-    while let Ok(n) = from.write(&[b'x'; 65536]) {
-        takes += n;
-        std::thread::sleep(Duration::from_millis(1));
+    let (mut takes, mut full) = (0, 0);
+    while full < 3 {
+        // It makes more room for a while yet after it has taken no more once.
+        match from.write(&[b'x'; 65536]) {
+            Ok(n) => (takes, full) = (takes + n, 0),
+            Err(_) => full += 1,
+        }
+        std::thread::sleep(Duration::from_millis(if full == 0 { 1 } else { 50 }));
     }
     let mut lab = Lab::new();
     let mut c = lab.client();
@@ -2170,10 +2174,12 @@ fn the_last_word_arrives_though_only_the_clock_sent_it() {
     let id = lab.until(1).id;
     lab.say = record(13, &[&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat());
     lab.turn();
-    let all = takes;
+    // It may take a little more the next time.
+    let all = takes + (32 << 10);
     let b = [&5u64.to_le_bytes()[..], &(all as u32).to_le_bytes(), &[0; 4], &vec![b'x'; all]].concat();
     lab.say = [record(6, &b), record(7, &5u64.to_le_bytes())].concat();
     pause(&mut lab, Duration::from_millis(9500));
+    assert_eq!(lab.core.sockets(true), 1, "the system took all {all} of it, and nothing waits");
     let mut got = vec![0; 100 << 10];
     c.read_exact(&mut got).unwrap();
     pause(&mut lab, Duration::from_millis(1000));
