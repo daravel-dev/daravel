@@ -418,12 +418,17 @@ void main() {
       expect(streamed.hasBody, isFalse);
       expect(streamed.contentLength, isNull);
       // Nor when a middleware took the body away before the kernel does.
-      final twice = Response.stream(
+      final emptied = Response.stream(
         const Stream<List<int>>.empty(),
         contentType: 'text/plain',
-      ).withoutBody().withoutBody().toTransport(head: true, close: false);
+      ).withoutBody();
+      final twice = emptied.withoutBody().toTransport(head: true, close: false);
       expect(twice.hasBody, isFalse);
       expect(twice.contentLength, isNull);
+      // To a GET it is an empty answer, whose client has to hear where it ends.
+      final empty = emptied.toTransport(head: false, close: false);
+      expect(empty.hasBody, isTrue);
+      expect(empty.contentLength, 0);
     });
 
     test('HEAD: what the engine answers itself has no body either', () async {

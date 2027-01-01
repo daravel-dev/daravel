@@ -191,6 +191,13 @@ const List<Case> cases = <Case>[
     length: 2048,
   ),
   Case(
+    'a stream that was taken away, of a GET',
+    'GET /stream-emptied',
+    status: 200,
+    length: 0,
+    declares: 0,
+  ),
+  Case(
     'no body with a negative length',
     'GET /negative-length-empty',
     status: 200,

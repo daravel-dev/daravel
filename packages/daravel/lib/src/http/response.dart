@@ -979,12 +979,13 @@ final class Response {
   /// nobody knows.
   bool _endsWithHead(bool head) =>
       !_statusHasBody ||
-      switch (body) {
-        EmptyBody(_isUnsized: final unsized) => unsized,
-        StreamBody(:final contentLength) =>
-          head && (contentLength == null || contentLength < 0),
-        BytesBody() => false,
-      };
+      head &&
+          switch (body) {
+            EmptyBody(_isUnsized: final unsized) => unsized,
+            StreamBody(:final contentLength) =>
+              contentLength == null || contentLength < 0,
+            BytesBody() => false,
+          };
 
   /// The status and the headers, but for the length.
   void _writeHead(HttpResponse out) {
