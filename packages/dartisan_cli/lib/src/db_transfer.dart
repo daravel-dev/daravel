@@ -395,7 +395,7 @@ final class DatabaseTransfer {
     final ofCaller = target.inTransaction;
     if (dialect.isMySqlFamily && !ofCaller) {
       await _refuseUnlessFree(order);
-      await _countBefore(order, counters, columns);
+      await _countBefore(order, counters, columns, report.notes);
     }
     await _keepingSettings(
       target,
@@ -594,6 +594,7 @@ final class DatabaseTransfer {
     List<String> tables,
     Map<String, Map<String, _LastGiven>> counters,
     Map<String, List<ColumnInfo>> columns,
+    List<String> notes,
   ) async {
     for (final table in tables) {
       for (final column in columns[table]!.where((c) => c.autoIncrement)) {
@@ -610,8 +611,14 @@ final class DatabaseTransfer {
         }
         try {
           await target.statement(_countFrom(table, last.id + BigInt.one));
-        } on QueryException {
-          // It is tried once more after the copy, and is a note then.
+        } on QueryException catch (refused) {
+          // It is tried once more after the copy: too late for such a row.
+          notes.add(
+            '$table: the next id could not be set to ${last.id + BigInt.one} '
+            'before the copy (${refused.previous}); a row that somebody else '
+            'wrote meanwhile may have the id of one that is deleted in the '
+            'source',
+          );
         }
       }
     }
