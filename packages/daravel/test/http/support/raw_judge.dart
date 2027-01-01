@@ -64,14 +64,14 @@ final class RawPeer {
   final Completer<void> _word = Completer<void>();
 
   /// Runs [steps] on a new connection to [port] and reads until the server
-  /// ends the connection, [isEnough] says that what came is all, or nothing
-  /// ended it within [patience]. With [closes] its side is closed after the
+  /// ends the connection, [isEnough] says that what came is all (never, without
+  /// it), or nothing ended it within [patience]. With [closes] its side is closed after the
   /// last step; with [readsLate] it reads nothing before that, as a client
   /// that first writes and then reads.
   static Future<Heard> run(
     int port,
     List<Step> steps, {
-    required bool Function(Uint8List got) isEnough,
+    bool Function(Uint8List got)? isEnough,
     bool closes = false,
     bool readsLate = false,
     Duration patience = const Duration(seconds: 15),
@@ -120,7 +120,7 @@ final class RawPeer {
     _writable = null;
   }
 
-  void _on(RawSocketEvent event, bool Function(Uint8List got) isEnough) {
+  void _on(RawSocketEvent event, bool Function(Uint8List got)? isEnough) {
     switch (event) {
       case .read:
         if (_socket.read() case final bytes?) {
@@ -128,7 +128,7 @@ final class RawPeer {
           if (!_word.isCompleted) {
             _word.complete();
           }
-          if (isEnough(_got.toBytes())) {
+          if (isEnough != null && isEnough(_got.toBytes())) {
             _finish(.left);
           }
         }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -15,6 +16,8 @@ import '../http/support/raw_judge.dart';
 /// sent its body slowly, or never, held the response and the in-flight
 /// slot for as long as it kept its socket open.
 void main() {
+  // More than the systems of both sides hold of it.
+  const largeSize = 16 << 20;
   late Application app;
   late Completer<void> gate;
   late MemoryHandler log;
@@ -64,6 +67,21 @@ void main() {
                 Stream.value(utf8.encode('streamed')),
                 contentType: 'text/plain',
               );
+            });
+            Stream<List<int>> large() => Stream.fromIterable([
+              for (var i = 0; i < 256; i++) Uint8List(largeSize >> 8),
+            ]);
+            router.post('/begun/large', (request) async {
+              await request.bodyStream().first;
+              return Response.stream(large(), contentType: 'text/plain');
+            });
+            router.post('/begun/later', (request) async {
+              final reading = StreamIterator(request.bodyStream());
+              await reading.moveNext();
+              return Response.stream(() async* {
+                await reading.cancel();
+                yield* large();
+              }(), contentType: 'text/plain');
             });
             router.post(
               '/upstream',
@@ -356,6 +374,36 @@ void main() {
         expect(log.records, isEmpty);
       },
     );
+  }
+
+  for (final path in const ['/begun/large', '/begun/later']) {
+    test('also by a client that reads nothing before it has sent all, where '
+        'neither the body nor the answer has room: $path', () async {
+      if (dartIoOnly('the library reads no body while it writes')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final engine = await serve();
+      final heard = await RawPeer.run(engine.port!, [
+        Send(
+          utf8.encode(
+            'POST $path HTTP/1.1\r\nHost: localhost\r\n'
+            'Connection: close\r\nContent-Length: $largeSize\r\n\r\n',
+          ),
+        ),
+        Send(Uint8List(largeSize)),
+      ], readsLate: true);
+      expect(heard.end, PeerEnd.closed);
+      expect(
+        Told.read(heard.bytes, 0, head: false, isOver: true),
+        isA<Told>()
+            .having((told) => told.isWhole, 'is whole', isTrue)
+            .having((told) => told.body.length, 'length', largeSize),
+      );
+      await waitFor(() => engine.inFlight == 0, 'the slot is released');
+      expect(log.records, isEmpty);
+    });
   }
 
   test('a streamed answer whose own source loses a connection is told of: it '

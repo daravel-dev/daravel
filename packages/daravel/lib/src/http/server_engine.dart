@@ -3931,9 +3931,9 @@ final class ServerEngine {
                       // answer then, and the client is told.
                       raw!.response.persistentConnection = false;
                     }
-                    if (refused) {
-                      request.passRefusedBody();
-                    }
+                    // Its reader may stop only now: a streamed answer can be
+                    // made of the body.
+                    request.passRefusedBody();
                     final givenUp = RequestFramingSocket.givenUp;
                     await _write(response, raw!, connection);
                     if (RequestFramingSocket.givenUp != givenUp) {
@@ -3941,7 +3941,7 @@ final class ServerEngine {
                     }
                     connection?.answered(number);
                     _ended(raw!, end, connection: connection);
-                    if (refused) {
+                    if (request.bodyRefusedWhileReading) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
                     }

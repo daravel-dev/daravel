@@ -1261,7 +1261,9 @@ final class Request {
     subscription
       ..onData((chunk) {
         discarded += chunk.length;
-        if (discarded >= refusedBodyDiscardBytes && !subscription.isPaused) {
+        if (discarded >= refusedBodyDiscardBytes &&
+            !_passesRest &&
+            !subscription.isPaused) {
           subscription.pause();
         }
       })
@@ -1283,18 +1285,22 @@ final class Request {
   void keepRefusedBody() => _keepsRest = true;
   bool _keepsRest = false;
 
-  /// Throws the rest of it away however much that is, while a streamed answer is
-  /// written: a client that sends all before it reads takes nothing of that as
-  /// long as the body is paused.
+  /// The answer is being written. From here on the rest of a body that is
+  /// refused, or was, is thrown away however much that is: a client that sends
+  /// all before it reads takes nothing of the answer as long as the body is
+  /// paused.
   @internal
   void passRefusedBody() {
+    _passesRest = true;
     // Cancelled by [releaseRefusedBody].
     // ignore: cancel_subscriptions
-    final rest = _bodyOrNull?.refusedRest?..onData((_) {});
+    final rest = _bodyOrNull?.refusedRest;
     if (rest != null && rest.isPaused) {
       rest.resume();
     }
   }
+
+  bool _passesRest = false;
 
   /// Cancels the body [bodyRefusedWhileReading] kept, which ends the
   /// connection: only once the response has been written and flushed (a
