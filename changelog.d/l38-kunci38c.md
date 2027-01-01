@@ -1,3 +1,4 @@
 ### Fixed
 
 - Unique jobs: a cache store may keep its locks in another store than its values (`lockStore` of `CacheManager.extend`). When that is the database, a lock whose transaction rolled back before its job was pushed is taken again now; it was left out, so a second job of the id could be queued. And when only the values are in the database, such a rollback no longer drops the job, whose lock it did not touch.
+- Unique jobs: when several dispatches of one id failed at once, and the lock store with them, the process remembered the lock of one of them only. If the store had that of another, the next dispatch of the id in this process was skipped, though no job was queued, and so were those after it: until a release in the background got through, or until `uniqueFor` ended in a process that pushes no other job and has no worker. Each of these locks is given back before the next dispatch now.

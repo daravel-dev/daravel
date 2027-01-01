@@ -49,8 +49,9 @@ final class _Locks implements CacheStore {
   /// Whether it goes away once it has taken a lock, before it says so.
   bool losesAnswer = false;
 
-  /// Until when a release waits.
+  /// Until when a release waits, and a try to take a lock.
   Completer<void>? stalls;
+  Completer<void>? holds;
 
   T _ask<T>(T Function() answer) =>
       down ? throw StateError('the lock store is down') : answer();
@@ -60,6 +61,7 @@ final class _Locks implements CacheStore {
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     asked.add(name);
+    await holds?.future;
     final taken = _ask(() => _inner.acquireLock(name, owner, ttl));
     if (losesAnswer) {
       down = true;
@@ -399,6 +401,31 @@ void main() {
       stalls.complete();
       await Future.wait(both);
       expect(await isFree('daily'), isFalse);
+      expect(await push(3), isNotNull);
+    });
+
+    test('so it is when the store takes back only that of the first, and the '
+        'second has the lock', () async {
+      final acquires = locks.holds = Completer<void>();
+      final second = expectLater(push(2), throwsStateError);
+      await pumpEventQueue();
+      locks
+        ..holds = null
+        ..down = true;
+      final stalls = locks.stalls = Completer<void>();
+      final first = expectLater(push(1), throwsStateError);
+      await pumpEventQueue();
+      locks
+        ..stalls = null
+        ..down = false
+        ..failing = 1;
+      dying.refuses = () {};
+      acquires.complete();
+      await second;
+      dying.refuses = null;
+      stalls.complete();
+      await first;
+      expect(await isFree(), isFalse);
       expect(await push(3), isNotNull);
     });
 
