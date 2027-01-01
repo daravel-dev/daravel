@@ -8,8 +8,9 @@ import 'package:daravel/daravel.dart';
 /// the arguments go to `Application.serveWith`. With `ASKS_DATABASE` a
 /// provider starts a timer and reads a table while the application boots.
 ///
-/// With `THEN=serve` it is a program that takes the next port after a start
-/// that failed, and with `THEN=work` one that has something else to do.
+/// With `THEN=serveWith` or `THEN=serve` it is a program that takes the next
+/// port after a start that failed, by that call, and with `THEN=work` one that
+/// has something else to do.
 final class _AsksDatabase extends ServiceProvider {
   @override
   Future<void> boot(Container container) async {
@@ -39,13 +40,19 @@ Application createApp() =>
         .create();
 
 Future<void> main(List<String> arguments) async {
+  final next = int.parse(Platform.environment['APP_PORT']!) + 1;
   switch (Platform.environment['THEN']) {
-    case 'serve':
+    case 'serveWith':
       exitCode = await Application.serveWith(createApp, arguments: arguments);
       exitCode = await Application.serveWith(
         createApp,
-        port: int.parse(Platform.environment['APP_PORT']!) + 1,
+        port: next,
         arguments: arguments,
+      );
+    case 'serve':
+      exitCode = await Application.serveWith(createApp, arguments: arguments);
+      await createApp().serve(
+        options: ServeOptions(host: '127.0.0.1', port: next),
       );
     case 'work':
       final code = await Application.serveWith(createApp, arguments: arguments);

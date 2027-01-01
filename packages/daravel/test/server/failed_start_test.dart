@@ -112,28 +112,31 @@ void main() {
     expect(await failed({'ASKS_DATABASE': '1'}), saysOnly('pgsql'));
   });
 
-  test('a program that serves on another port then is not ended', () async {
-    final other = await ServerSocket.bind('127.0.0.1', port);
-    addTearDown(other.close);
-    final server = await start({'THEN': 'serve'});
-    addTearDown(() async {
-      server.kill(ProcessSignal.sigkill);
-      await server.exitCode;
+  for (final call in ['serveWith', 'serve']) {
+    test('a program that calls $call for another port then is not '
+        'ended', () async {
+      final other = await ServerSocket.bind('127.0.0.1', port);
+      addTearDown(other.close);
+      final server = await start({'THEN': call});
+      addTearDown(() async {
+        server.kill(ProcessSignal.sigkill);
+        await server.exitCode;
+      });
+      unawaited(server.stdout.drain<void>());
+      await server.stderr
+          .transform(utf8.decoder)
+          .firstWhere((said) => said.contains('port = $port'));
+      // The process had a second to end, and two more.
+      final ended = await server.exitCode
+          .then<int?>((code) => code)
+          .timeout(const Duration(seconds: 5), onTimeout: () => null);
+      expect(ended, isNull);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.get('127.0.0.1', port + 1, '/api');
+      expect((await request.close()).statusCode, 200);
     });
-    unawaited(server.stdout.drain<void>());
-    await server.stderr
-        .transform(utf8.decoder)
-        .firstWhere((said) => said.contains('port = $port'));
-    // The process had a second to end, and two more.
-    final ended = await server.exitCode
-        .then<int?>((code) => code)
-        .timeout(const Duration(seconds: 5), onTimeout: () => null);
-    expect(ended, isNull);
-    final client = HttpClient();
-    addTearDown(() => client.close(force: true));
-    final request = await client.get('127.0.0.1', port + 1, '/api');
-    expect((await request.close()).statusCode, 200);
-  });
+  }
 
   test('a program with other work after it is not ended', () async {
     final other = await ServerSocket.bind('127.0.0.1', port);

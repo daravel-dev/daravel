@@ -4134,6 +4134,7 @@ final class Application {
         'serve again: build another. It had failed with: $failure',
       );
     }
+    ExitBackstop.disarm(); // As [serveWith].
     final guard = ServeGuard()..app = this;
     // As [serveWith], which boots before it calls this.
     final starting = _booted || _supervised || options?.handleSignals == false
