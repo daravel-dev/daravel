@@ -1734,7 +1734,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:2341c872fafe -->
+<!-- sha256:f8d9ca7999f5 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
