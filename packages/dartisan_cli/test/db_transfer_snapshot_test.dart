@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -44,11 +45,19 @@ DatabaseManager _manager(String url) => DatabaseManager(
       ),
     },
   ),
-  drivers: const {
+  drivers: {
     'mysql': MySqlDriver.fromConfig,
     'mariadb': MySqlDriver.fromConfig,
+    'sqlite': (name, config) {
+      final driver = SqliteDriver.fromConfig(name, config);
+      _opened.add(driver);
+      return driver;
+    },
   },
 );
+
+/// The connections of this isolate to SQLite, as they were opened.
+final List<SqliteDriver> _opened = <SqliteDriver>[];
 
 /// Tells each line that a command prints.
 final class _Lines implements Stdout {
@@ -237,6 +246,39 @@ void main() {
     await copiesOneMoment('sqlite:${p.join(dir.path, 'source.sqlite')}');
   });
 
+  // A program hands over the manager that all of it uses.
+  for (final database in ['source.sqlite', ':memory:']) {
+    test('what the program writes to its own source meanwhile is kept: '
+        '$database', () async {
+      final (source, target) = await databases(
+        'sqlite:${database == ':memory:' ? database : p.join(dir.path, database)}',
+      );
+      Future<void>? written;
+      final write = Zone.current.bindCallback(() {
+        written = source.table('snap_customers').insert({
+          'id': 2,
+          'name': 'Late',
+        });
+      });
+      final report = await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: _migrations,
+        log: (line) {
+          if (line.startsWith('snap_customers')) {
+            write();
+          }
+        },
+      ).run();
+      await written;
+      expect(report.rows, {'snap_customers': 1, 'snap_orders': 1});
+      expect(await source.table('snap_customers').pluck('name'), [
+        'Ana',
+        'Late',
+      ]);
+    });
+  }
+
   for (final (name, variable) in [
     ('PostgreSQL', 'DARAVEL_TEST_PG'),
     ('MySQL/MariaDB', 'DARAVEL_TEST_MYSQL'),
@@ -261,7 +303,8 @@ void main() {
         migrations: _migrations,
         log: (line) {
           if (line.startsWith('snap_orders')) {
-            ended = source.statement('ROLLBACK');
+            // On the connection that reads, as SQLite does on some errors.
+            ended = _opened.last.execute('ROLLBACK');
           }
         },
       ).run();

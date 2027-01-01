@@ -195,7 +195,8 @@ final class DatabaseTransfer {
       return body();
     }
     final dialect = source.dialectOf();
-    if (dialect != SqlDialect.sqlite) {
+    // In memory there is no other connection: who writes waits for this one.
+    if (dialect != SqlDialect.sqlite || await _isInMemory()) {
       final tables = dialect == SqlDialect.postgres
           ? await reads?.call() ?? const <String>{}
           : const <String>{};
@@ -235,25 +236,39 @@ final class DatabaseTransfer {
         'the copy has ended, or fails with "database is locked".',
       );
     }
-    // `transaction` begins with the lock of the one writer, and would keep the
-    // application from writing until the copy has ended.
-    await source.statement('BEGIN');
+    // On that of [source], what the program writes meanwhile would be part of
+    // the transaction, and gone with it.
+    // ignore: invalid_use_of_internal_member
+    final reader = _reader = source.beside();
     try {
+      // `transaction` begins with the lock of the one writer, and would keep
+      // the application from writing until the copy has ended.
+      await reader.statement('BEGIN');
       return await body();
     } finally {
+      _reader = source;
       try {
-        await source.statement('ROLLBACK');
+        await reader.closeAll();
       } on Object {
-        // SQLite has ended it. It has only read: what [body] says counts.
+        // The transaction has only read: what [body] says counts.
       }
     }
+  }
+
+  /// The connection that the rows are read on: that of [source], but for a file
+  /// of SQLite.
+  late DatabaseManager _reader = source;
+
+  Future<bool> _isInMemory() async {
+    final files = await source.select('PRAGMA database_list');
+    return '${files.first['file'] ?? ''}'.isEmpty;
   }
 
   Future<TransferReport> _transfer(
     TransferReport report, {
     required bool dryRun,
   }) async {
-    final sourceSchema = SchemaBuilder(await source.executor());
+    final sourceSchema = SchemaBuilder(await _reader.executor());
     final targetSchema = SchemaBuilder(await target.executor());
     final sourceTables = (await sourceSchema.getTables())
         .where((t) => t != ledger && !t.startsWith('sqlite_'))
@@ -262,7 +277,7 @@ final class DatabaseTransfer {
     if (dryRun) {
       // The target may not be migrated yet: report what the source has.
       for (final table in (wanted ?? sourceTables).toList()..sort()) {
-        report.rows[table] = await source.table(table).count();
+        report.rows[table] = await _reader.table(table).count();
       }
       if (migrate) {
         report.notes.add('the target would be migrated first');
@@ -326,8 +341,8 @@ final class DatabaseTransfer {
         );
       }
     }
-    if (source.dialectOf() == SqlDialect.postgres) {
-      await _usePlainTexts(await source.executor());
+    if (_reader.dialectOf() == SqlDialect.postgres) {
+      await _usePlainTexts(await _reader.executor());
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
@@ -360,7 +375,7 @@ final class DatabaseTransfer {
         case SqlDialect.mysql || SqlDialect.mariadb:
           await executor.execute('SET FOREIGN_KEY_CHECKS = 0');
         case SqlDialect.postgres:
-          if (source.dialectOf() == SqlDialect.postgres) {
+          if (_reader.dialectOf() == SqlDialect.postgres) {
             await _usePlainTexts(executor);
           }
           // Checked per statement otherwise: a self-reference to a later
@@ -441,10 +456,10 @@ final class DatabaseTransfer {
     String table,
     Set<String> copied,
   ) async {
-    if (source.dialectOf() != SqlDialect.postgres) {
-      return () => source.table(table);
+    if (_reader.dialectOf() != SqlDialect.postgres) {
+      return () => _reader.table(table);
     }
-    final heirs = await source.select(
+    final heirs = await _reader.select(
       'WITH RECURSIVE heir(id) AS (SELECT inhrelid FROM pg_inherits '
       'WHERE inhparent = to_regclass(?) UNION SELECT i.inhrelid '
       'FROM pg_inherits i JOIN heir ON i.inhparent = heir.id) '
@@ -459,8 +474,8 @@ final class DatabaseTransfer {
         if (copied.contains(heir['name'])) heir['id'],
     ];
     return apart.isEmpty
-        ? () => source.table(table)
-        : () => source
+        ? () => _reader.table(table)
+        : () => _reader
               .table(table)
               .whereRaw('tableoid NOT IN (${apart.join(', ')})');
   }
@@ -487,12 +502,12 @@ final class DatabaseTransfer {
     }
     final names = [for (final c in shared) c.name];
     final written = {
-      if (source.dialectOf() == SqlDialect.postgres)
+      if (_reader.dialectOf() == SqlDialect.postgres)
         for (final c in shared)
           if (!_isRead(c.type, types[c.name]!)) c.name,
     };
     // SQLite has none: a column that is called `BIT` there holds any value.
-    final hasBits = source.dialectOf() != SqlDialect.sqlite;
+    final hasBits = _reader.dialectOf() != SqlDialect.sqlite;
     final keys = [
       for (final c in from)
         if (c.primary) c,
@@ -523,7 +538,7 @@ final class DatabaseTransfer {
           query = query.orderBy(column.name);
         }
         // Rows of tables that inherit from this one may share a key with it.
-        if (keys.isEmpty || source.dialectOf() == SqlDialect.postgres) {
+        if (keys.isEmpty || _reader.dialectOf() == SqlDialect.postgres) {
           query = query.orderByRaw(_anyOrder(from));
         }
         query = query.offset(offset);
@@ -562,7 +577,7 @@ final class DatabaseTransfer {
   /// they may not, or without a key ([keys] are its columns in the order of
   /// the table).
   Future<List<String>> _pageKey(String table, List<ColumnInfo> keys) async {
-    final dialect = source.dialectOf();
+    final dialect = _reader.dialectOf();
     final sqlite = dialect == SqlDialect.sqlite;
     // The rowid itself, which is never NULL. An `INT PRIMARY KEY` may be.
     if (sqlite &&
@@ -580,7 +595,7 @@ final class DatabaseTransfer {
     // Nor where the key has another collation than its column, which is the one
     // that `>` goes by: in a column without case 'a' and 'A' are one then.
     if (sqlite) {
-      final made = await source.select(
+      final made = await _reader.select(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
         [table],
       );
@@ -593,11 +608,11 @@ final class DatabaseTransfer {
       return [for (final c in keys) c.name];
     }
     final rows = switch (dialect) {
-      SqlDialect.sqlite => await source.select(
+      SqlDialect.sqlite => await _reader.select(
         'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
         [table],
       ),
-      SqlDialect.postgres => await source.select(
+      SqlDialect.postgres => await _reader.select(
         // Not of a table that others inherit from: the key does not hold in
         // those, whose rows are read with it.
         'SELECT a.attname::text AS name FROM pg_index i '
@@ -610,7 +625,7 @@ final class DatabaseTransfer {
         'OR NOT t.relhassubclass) ORDER BY k.n',
         [_pgQuote(table)],
       ),
-      SqlDialect.mysql || SqlDialect.mariadb => await source.select(
+      SqlDialect.mysql || SqlDialect.mariadb => await _reader.select(
         'SELECT column_name AS name FROM information_schema.statistics '
         'WHERE table_schema = DATABASE() AND table_name = ? '
         "AND index_name = 'PRIMARY' ORDER BY seq_in_index",
@@ -635,9 +650,9 @@ final class DatabaseTransfer {
     if (key.length == 1) {
       return query.where(key.single, '>', last.single);
     }
-    final grammar = source.grammarFor(null);
+    final grammar = _reader.grammarFor(null);
     final columns = [for (final column in key) grammar.wrap(column)];
-    if (!source.dialectOf().isMySqlFamily) {
+    if (!_reader.dialectOf().isMySqlFamily) {
       return query.whereRaw(
         '(${columns.join(', ')}) > (${columns.map((_) => '?').join(', ')})',
         last,
@@ -660,7 +675,7 @@ final class DatabaseTransfer {
   /// copied twice and the other never.
   String _anyOrder(List<ColumnInfo> from) {
     final names = {for (final column in from) column.name.toLowerCase()};
-    switch (source.dialectOf()) {
+    switch (_reader.dialectOf()) {
       case SqlDialect.postgres:
         return 'tableoid, ctid'; // Each partition counts its own.
       case SqlDialect.sqlite:
@@ -672,12 +687,12 @@ final class DatabaseTransfer {
       case SqlDialect.mysql || SqlDialect.mariadb:
         break;
     }
-    final grammar = source.grammarFor(null);
+    final grammar = _reader.grammarFor(null);
     return [
       for (final column in from)
         // MySQL compares texts by their collation, and only the beginning of
         // a long one.
-        _isPlain(column.type) || !source.dialectOf().isMySqlFamily
+        _isPlain(column.type) || !_reader.dialectOf().isMySqlFamily
             ? grammar.wrap(column.name)
             : 'MD5(${grammar.wrap(column.name)})',
     ].join(', ');

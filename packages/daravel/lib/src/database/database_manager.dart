@@ -113,6 +113,15 @@ final class DatabaseManager {
         drivers: _driverFactories,
       );
 
+  /// A manager with a connection of its own to the database of the default one.
+  /// Whoever listens to this one hears of its queries.
+  @internal
+  DatabaseManager beside() {
+    final name = config.defaultConnection;
+    return forConnection(name, config.connections[name]!)
+      .._queryListeners = _queryListeners;
+  }
+
   /// The server sessions the open connections hold, by connection name, for
   /// the drivers that can end them from elsewhere
   /// ([SessionTerminatingDriver]); connections not opened yet and other
