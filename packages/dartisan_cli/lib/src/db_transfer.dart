@@ -336,18 +336,7 @@ final class DatabaseTransfer {
         );
       }
     }
-    if (!truncate) {
-      final filled = [
-        for (final table in order)
-          if (await target.table(table).count() > 0) table,
-      ];
-      if (filled.isNotEmpty) {
-        throw StateError(
-          'The target already has rows in ${filled.join(', ')}; pass '
-          '--truncate to replace them.',
-        );
-      }
-    }
+
     if (_reader.dialectOf() == SqlDialect.postgres) {
       await _usePlainTexts(await _reader.executor());
     }
@@ -357,15 +346,26 @@ final class DatabaseTransfer {
     final given = <String, BigInt>{};
     await target.transaction(() async {
       final executor = await target.executor();
-      if (truncate) {
-        // Only now nobody can add a row before the tables are emptied: SQLite
-        // has one writer, and on PostgreSQL a new foreign key value needs a
-        // lock on its parent.
-        if (dialect == SqlDialect.postgres && order.isNotEmpty) {
-          await executor.execute(
-            'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
+      // Only now nobody can add a row that would be between the copied ones, or
+      // before the tables are emptied: SQLite has one writer, and on PostgreSQL
+      // a new foreign key value needs a lock on its parent.
+      if (dialect == SqlDialect.postgres && order.isNotEmpty) {
+        await executor.execute(
+          'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
+        );
+      }
+      if (!truncate) {
+        final filled = [
+          for (final table in order)
+            if (await target.table(table).count() > 0) table,
+        ];
+        if (filled.isNotEmpty) {
+          throw StateError(
+            'The target already has rows in ${filled.join(', ')}; pass '
+            '--truncate to replace them.',
           );
         }
+      } else {
         final others = await _changedByDelete(order.toSet());
         if (others.isNotEmpty) {
           throw StateError(
@@ -415,6 +415,20 @@ final class DatabaseTransfer {
             report.notes,
           );
           _tell?.call('$table: ${report.rows[table]} row(s)');
+        }
+        if (dialect.isMySqlFamily) {
+          // It has no lock for a table inside a transaction: whoever wrote to
+          // one meanwhile is found now, and nobody does before the end.
+          for (final table in order) {
+            final rows = await target.table(table).sharedLock().count();
+            if (rows != report.rows[table]) {
+              throw StateError(
+                '$table of the target has $rows row(s) after '
+                '${report.rows[table]} were copied: somebody else writes to '
+                'it. Nothing was copied.',
+              );
+            }
+          }
         }
         if (dialect != SqlDialect.postgres) {
           for (final table in order) {

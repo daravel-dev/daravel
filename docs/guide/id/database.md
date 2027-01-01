@@ -1043,8 +1043,10 @@ database.
   membatasi penyalinan. `--truncate` berhenti bila ia akan menghapus atau
   mengubah baris tabel yang tidak ikut disalin, lewat foreign key dengan
   `ON DELETE CASCADE`, `SET NULL`, atau `SET DEFAULT` (sejak 1.37.0): salin
-  tabel itu juga, atau kosongkan sendiri. Di PostgreSQL pihak lain baru bisa
-  menulis ke tabel yang dikosongkan setelah penyalinan selesai. Sumber dan target yang merupakan satu
+  tabel itu juga, atau kosongkan sendiri. Pihak lain baru bisa menulis
+  ke tabel-tabel target setelah penyalinan selesai; di MySQL dan MariaDB, yang
+  tidak punya lock seperti itu, baris yang masuk sementara itu menghentikan
+  penyalinan dengan error (sejak 1.38.0), dan tidak ada yang disalin. Sumber dan target yang merupakan satu
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.

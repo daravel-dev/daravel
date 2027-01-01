@@ -973,9 +973,10 @@ databases.
   on another database. `--tables=users,posts` limits the copy.
   `--truncate` stops when it would delete or change rows of a table that is
   not copied, through a foreign key with `ON DELETE CASCADE`, `SET NULL` or
-  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. On
-  PostgreSQL others can write to the tables that it empties only after the
-  copy has ended. A source and a target that are one database are refused,
+  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. Others
+  can write to the tables of the target only after the copy has ended; on MySQL
+  and MariaDB, which have no such lock, a row that came meanwhile ends the copy
+  with an error (since 1.38.0), and nothing is copied. A source and a target that are one database are refused,
   also by another path of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
   server, or its socket and its port, are not known as one.
 - **A source in use.** All tables are read in one transaction, as they were
