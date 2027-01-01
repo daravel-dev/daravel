@@ -30,12 +30,12 @@ void main() {
                   await Future<void>.delayed(const Duration(milliseconds: 5));
                   return Response.text('ok');
                 });
-                router.get('/cut', (Request request) {
-                  return Response.stream(() async* {
-                    yield const [111];
-                    throw StateError('half way');
-                  }(), contentType: 'text/plain');
-                });
+                Response cut(Request request) => Response.stream(() async* {
+                  yield const [111];
+                  throw StateError('half way');
+                }(), contentType: 'text/plain');
+                router.get('/cut', cut);
+                router.post('/cut', cut);
               },
             )
             .create();
@@ -68,6 +68,16 @@ void main() {
       test('a body that stops half way says why', () async {
         await expectLater(
           client.get('/cut'),
+          throwsA(
+            predicate((Object e) => '$e'.contains('half way'), 'says why'),
+          ),
+        );
+        (await client.get('/plain')).assertOk();
+      });
+
+      test('also to a request whose body nobody has read', () async {
+        await expectLater(
+          client.post('/cut', json: {'x': 'a' * (1 << 20)}),
           throwsA(
             predicate((Object e) => '$e'.contains('half way'), 'says why'),
           ),
