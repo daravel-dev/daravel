@@ -9,10 +9,6 @@ import 'package:meta/meta.dart';
 import '../dartisan_cli.dart';
 import 'command_run.dart';
 
-List<Duration> _parseBackoff(String? raw) => raw == null || raw.trim().isEmpty
-    ? const <Duration>[]
-    : [for (final s in raw.split(',')) Duration(seconds: int.parse(s.trim()))];
-
 /// `queue:work` — processes jobs until stopped.
 final class QueueWorkCommand extends DaravelCommand {
   /// The `dartisan queue:work` command.
@@ -72,10 +68,19 @@ final class QueueWorkCommand extends DaravelCommand {
     app.giveBackMemory();
     final r = argResults!;
     final connection = r.rest.isEmpty ? null : r.rest.first;
-    final tries = int.tryParse(r['tries'] as String? ?? '');
-    final timeout = int.tryParse(r['timeout'] as String? ?? '');
-    final maxTime = int.tryParse(r['max-time'] as String? ?? '');
-    final memory = int.tryParse(r['memory'] as String? ?? '');
+    int whole(String option, String value) =>
+        int.tryParse(value.trim()) ??
+        usageException('--$option must be an integer, got "$value".');
+    // An empty one is as none: a script whose variable is not set.
+    int? number(String option) {
+      final value = r[option] as String? ?? '';
+      return value.trim().isEmpty ? null : whole(option, value);
+    }
+
+    final tries = number('tries');
+    final timeout = number('timeout');
+    final maxTime = number('max-time');
+    final backoff = r['backoff'] as String?;
     final options = WorkerOptions(
       connection: connection,
       queues: (r['queue'] as String? ?? 'default')
@@ -84,18 +89,20 @@ final class QueueWorkCommand extends DaravelCommand {
           .where((q) => q.isNotEmpty)
           .toList(),
       tries: tries == null || tries == 0 ? null : tries,
-      backoff: r['backoff'] == null
+      backoff: backoff == null
           ? null
-          : _parseBackoff(r['backoff'] as String?),
+          : [
+              if (backoff.trim().isNotEmpty)
+                for (final delay in backoff.split(','))
+                  Duration(seconds: whole('backoff', delay)),
+            ],
       timeout: timeout == null ? null : Duration(seconds: timeout),
-      sleep: Duration(seconds: int.tryParse(r['sleep'] as String) ?? 3),
-      maxJobs: r['once'] as bool
-          ? 1
-          : int.tryParse(r['max-jobs'] as String? ?? ''),
+      sleep: Duration(seconds: number('sleep') ?? 3),
+      maxJobs: r['once'] as bool ? 1 : number('max-jobs'),
       maxTime: maxTime == null ? null : Duration(seconds: maxTime),
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
       force: r['force'] as bool,
-      memory: memory,
+      memory: number('memory'),
     );
     // ignore: invalid_use_of_internal_member (a scheduled worker)
     final scheduler = Scheduler.current;

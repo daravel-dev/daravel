@@ -67,6 +67,11 @@ void main() {
         ConnectionConfig.fromUrl('sqlite:///var/app.sqlite').database,
         '/var/app.sqlite',
       );
+      // The one way to write a whole path of Windows as a URL.
+      expect(
+        ConnectionConfig.fromUrl('sqlite:///D:/data/app.sqlite').database,
+        Platform.isWindows ? 'D:/data/app.sqlite' : '/D:/data/app.sqlite',
+      );
     });
 
     test('rejects what is not a database URL', () {

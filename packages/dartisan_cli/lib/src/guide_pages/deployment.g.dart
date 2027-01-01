@@ -521,7 +521,7 @@ from the moment it was back:
 |---|---|---|---|
 | PostgreSQL killed or restarted | 0.3 s | 1.6 s | `503` with `Retry-After` |
 | PostgreSQL's connections ended | 0 | 0.5 s | at most 2 requests with `503`; the pool opens new ones |
-| PostgreSQL frozen for 1 to 8 s | 0 | 3.2 s | requests wait, and are answered |
+| PostgreSQL frozen for 1 to 8 s | 0 | 3.2 s | requests wait, and are answered; once they hold every connection of the pool, new ones get `503` with `Retry-After` ([why](#a-pool-that-hands-out-nothing)) |
 | Redis killed | 0 | 0.7 s | `503` for writes with a key and for what pushes a job; reads go on |
 | Redis frozen for 1 to 8 s | 0 | 0.9 s | the same, after the timeout of the command |
 
@@ -1832,8 +1832,8 @@ A server without the library runs on `relic_native`, and says at its start why.
 With `HTTP_NATIVE_BACKEND=core` it warns once and serves with `dart:io`
 instead. `dartisan doctor` says the same before.
 
-The core is closer to `dart:io` than `relic` is: `Expect`, request bodies,
-unusual methods and the `HTTP_MAX_*` limits behave as there, and like `dart:io` it refuses a trailer after a chunked body and an
+The core is closer to `dart:io` than `relic` is: request bodies, unusual
+methods and the `HTTP_MAX_*` limits behave as there, and like `dart:io` it refuses a trailer after a chunked body and an
 empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
 it: it takes a chunked body as `dart:io` does. A worker isolate that is lost
 is replaced as there: its connections close, and the others serve on, on the
@@ -1845,13 +1845,19 @@ isolate for itself. What it does otherwise, on purpose:
   on the next line; a line of the head that ends with LF alone; a target that
   is a whole URL (`GET http://a/ HTTP/1.1`) of another host or port than `Host`
   names, with a user in it, or of another scheme than `http` and `https`; a
-  list in `Transfer-Encoding` with an empty element; chunks on HTTP/1.0. Two
+  byte past ASCII in the target (`/é` for `/%C3%A9`); a list in `Transfer-Encoding` with an empty element; chunks on HTTP/1.0. Two
   readers of such a request can disagree on what it says, which is how a
   request is smuggled past a proxy. A health check that speaks HTTP/1.1 has to
   send `Host`.
 - **What it refuses itself does not reach the application**: such a `400`, the
   `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
   `431` for a head far over the limits have no log line and are not counted.
+- **`Expect: 100-continue` is answered** with `100 Continue` when the route
+  begins to read the body, so a request that is refused before that (a `404`, a
+  `413` for the declared length) gets only its answer. `dart:io` sends none, and
+  the client sends its body after a short wait.
+- **An answer does not wait for a body** that the route did not read. `dart:io`
+  gives a body of up to 256 KiB at most a second to arrive, and answers then.
 - **A client that sends nothing of a request body** for `HTTP_REQUEST_TIMEOUT`
   gets a `408`, also when the route has a longer timeout or none. After that,
   or after a chunk that makes no sense, a handler has once more as long to
