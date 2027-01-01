@@ -23,6 +23,19 @@ final class _Terminable implements TerminableMiddleware {
   }
 }
 
+/// Changes the answer when it is on its way already.
+final class _TooLate implements TerminableMiddleware {
+  const _TooLate();
+
+  @override
+  Future<Response> handle(Request request, Next next) => next(request);
+
+  @override
+  void terminate(Request request, Response response) => response.headers
+    ..remove('set-cookie')
+    ..set('x-late', 'yes');
+}
+
 void main() {
   for (final transport in TestTransport.values) {
     group('${transport.name}:', () {
@@ -72,6 +85,13 @@ void main() {
                     throw StateError('half way');
                   }(), contentType: 'text/plain');
                 });
+                router
+                    .get(
+                      '/cookie',
+                      (Request request) =>
+                          Response.text('ok').withCookie('seen', '1'),
+                    )
+                    .middleware([const _TooLate()]);
                 router.get('/boom', (Request request) {
                   request.defer(() => log.add('deferred'));
                   throw StateError('boom');
@@ -104,6 +124,15 @@ void main() {
         await expectLater(client.get('/cut'), throwsA(anything));
         expect(log, ['deferred']);
       });
+
+      test(
+        'what it does to the answer then changes nothing any more',
+        () async {
+          final response = (await client.get('/cookie')).assertOk();
+          expect(response.headers.first('set-cookie'), startsWith('seen=1'));
+          expect(response.headers.first('x-late'), isNull);
+        },
+      );
 
       test('after a 500 too', () async {
         (await client.get('/boom')).assertStatus(500);

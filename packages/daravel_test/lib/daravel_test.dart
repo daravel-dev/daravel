@@ -391,12 +391,14 @@ final class TestClient {
       }
       final capture = _Capture();
       var bodyBytes = const <int>[];
+      late final Headers headers;
       final handled = await app.handle(
         request,
         prepare: () => capture.prepare(request, user, guard, sessionData),
         // As the server does: the body first, then `terminate()` and the
         // deferred callbacks, also after a body that failed.
         answered: (response) async {
+          headers = response.headers.copy();
           try {
             bodyBytes = await response.bodyBytes();
           } finally {
@@ -406,7 +408,7 @@ final class TestClient {
       );
       response = capture.response(
         status: handled.status,
-        headers: handled.headers,
+        headers: headers,
         bodyBytes: bodyBytes,
         request: request,
       );
@@ -705,7 +707,11 @@ final class _SocketHarness {
         (all, chunk) => all..addAll(chunk),
       );
     } on io.HttpException catch (error, stackTrace) {
-      await _ended(token, capture);
+      // The reason is told if the server comes to an end with the request.
+      await _ended(
+        token,
+        capture,
+      ).timeout(const Duration(seconds: 10), onTimeout: () {});
       final failure = _failures.of(capture.request?.id);
       if (failure == null) {
         rethrow;
@@ -754,16 +760,14 @@ final class _SocketHarness {
     }
   }
 
-  /// Waits until the server is done with the request of [token].
+  /// Waits until the server is done with the request of [token], however long
+  /// that takes, as in process.
   Future<void> _ended(String token, _Capture capture) async {
     _pending.remove(token);
     if (capture.request != null) {
       // The engine writes the response before it disposes the scope, where
       // the guards are read.
-      await capture.done.future.timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {},
-      );
+      await capture.done.future;
     }
   }
 }
