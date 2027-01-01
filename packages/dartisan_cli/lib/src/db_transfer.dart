@@ -209,7 +209,7 @@ final class DatabaseTransfer {
     Future<Set<String>> Function()? reads,
   }) async {
     if (source.inTransaction) {
-      return _keepingSettings(source, body);
+      return _keepingSettings(source, body, isOver: true);
     }
     final dialect = source.dialectOf();
     final journal = dialect == SqlDialect.sqlite
@@ -641,11 +641,15 @@ final class DatabaseTransfer {
   );
 
   /// Runs [body], after which a transaction of the caller on [db] has the
-  /// settings again that [_usePlainTexts] changes in it.
+  /// settings again that [_usePlainTexts] changes in it. Where that fails after
+  /// [body] has ended well, the transaction of [db] is lost: an error, unless
+  /// what [body] did [isOver] and stays. Then the caller hears of it with the
+  /// next statement there.
   static Future<T> _keepingSettings<T>(
     DatabaseManager db,
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    bool isOver = false,
+  }) async {
     if (!db.inTransaction || db.dialectOf() != SqlDialect.postgres) {
       return body();
     }
@@ -675,7 +679,13 @@ final class DatabaseTransfer {
       }
       rethrow;
     }
-    await putBack();
+    try {
+      await putBack();
+    } on Object {
+      if (!isOver) {
+        rethrow;
+      }
+    }
     return result;
   }
 

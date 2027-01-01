@@ -467,6 +467,30 @@ void main() {
   });
 
   final pg = Platform.environment['DARAVEL_TEST_PG'] ?? '';
+  test('a copy that is done is no failure when the source is lost in a '
+      'transaction of the caller', () async {
+    final (source, target) = await databases(pg);
+    await Isolate.spawn(_cut, (pg, dir.path));
+    TransferReport? report;
+    await expectLater(
+      source.transaction(() async {
+        report = await DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: _migrations,
+          log: (line) {
+            if (line.startsWith('snap_orders')) {
+              expect(other(), '1');
+            }
+          },
+        ).run();
+      }),
+      throwsA(anything), // Its own end, with the connection.
+    );
+    expect(report?.rows, {'snap_customers': 1, 'snap_orders': 1});
+    expect(await target.table('snap_orders').count(), 1);
+  }, skip: pg.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
   test('PostgreSQL, whose TRUNCATE of a table that is still to be copied '
       'waits', () async {
     final (source, target) = await databases(pg);
