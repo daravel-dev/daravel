@@ -2,8 +2,10 @@
 
 - Breaking: an `APP_ENV` that is empty or `null` is `production`, as one that is not set. It was an environment without a name, in which nothing that production refuses was refused. Write `APP_ENV=local` where you develop.
 - Breaking: quotes around a whole value of the process environment are no part of it, as in Laravel. To keep them, write the value in quotes of the other kind as well.
+- Breaking: these settings are their default when they are empty or `null`: `FILESYSTEM_LOCAL_ROOT`, `FILESYSTEM_PUBLIC_ROOT`, `FILESYSTEM_DISK`, `CACHE_PATH`, `CACHE_TABLE`, `CACHE_LOCK_TABLE`, `LOG_PATH`, `METRICS_PATH`, `APP_HOST`, `DB_HOST`, `DB_DATABASE`, `MAIL_HOST`, `MAIL_FROM_ADDRESS`, `AUTH_GUARD`, `AUTH_TOKEN_TABLE`, `JWT_SECRET` (then `APP_KEY`), `QUEUE_DEFAULT`, `QUEUE_TABLE`, `QUEUE_FAILED_TABLE` and `QUEUE_UNIQUE_LOCK_STORE`. An empty directory was that of the application: move the files, or write `.`. An empty `DB_DATABASE` was, on PostgreSQL, the database named as the user: write its name.
 
 ### Fixed
 
 - `APP_ENV=` left empty in `.env` is `production`. With `APP_DEBUG=true` the application started, and `migrate:fresh` ran.
 - `APP_ENV="production"` handed over with its quotes, as `docker run --env-file` does, is `production`; so is every other value read without them.
+- An empty directory, host, table or name in `.env` is the default one. Disks, cache and logs went to the application's own directory, `APP_HOST=` listened on an address of the network, and an empty table or guard failed at the first request. With `APP_PORT=` empty the `PORT` of the platform counts.

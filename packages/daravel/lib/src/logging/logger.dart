@@ -991,7 +991,7 @@ final class LoggingConfig implements ConfigSection {
     channel: env.string('LOG_CHANNEL', 'stack'),
     stack: env.list('LOG_STACK', const <String>['console']),
     level: LogLevel.parse(env.string('LOG_LEVEL', 'debug')),
-    path: env.string('LOG_PATH', 'storage/logs'),
+    path: env.filled('LOG_PATH') ?? 'storage/logs',
     days: env.integer('LOG_DAILY_DAYS', 14),
     redact: env.list('LOG_REDACT', defaultRedactedKeys),
   );
