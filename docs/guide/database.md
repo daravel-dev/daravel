@@ -2742,6 +2742,12 @@ MySQL, as in Laravel; SQLite creates it.
 (`{'address': {'city': 'Bandung'}}`), on SQLite too. A row whose column or path
 is `NULL` matches neither it nor its negation (`not: true`).
 
+Without a cast, a JSON column of PostgreSQL reads as the map or list it holds,
+and a client gets it so; on SQLite, MySQL and MariaDB it is the text, as it is
+in Laravel on every database. `Cast.json` on the model makes it a map or list
+everywhere. A `DOUBLE` of PostgreSQL is a number here, and in Laravel a text
+(`"1.5"`) before PHP 8.4.
+
 A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
 `upsert` and bindings, so the same line stores the same thing on SQLite in
 tests and on MySQL in production:
@@ -3603,9 +3609,11 @@ Over a join without a `select()` a column name, `sum('item_id')` or
 them; other raw SQL finds the columns of the query's own table alone, so select
 what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
+A `limit()` or `offset()` of any other query is left out of an aggregate;
+Laravel sends it along, so `offset(5).count()` is `0` there.
 After `groupBy()` alone, `count()` is the count of the first group, as in
-Laravel; the number of groups is `(await query.get()).length`, or the total
-of a page.
+Laravel, but without the `orderBy()` that Laravel keeps in it; the number of
+groups is `(await query.get()).length`, or the total of a page.
 
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.

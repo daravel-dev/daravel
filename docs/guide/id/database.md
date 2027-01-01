@@ -2952,6 +2952,12 @@ MySQL, sama seperti Laravel; SQLite membuatnya.
 path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
 (`not: true`).
 
+Tanpa cast, kolom JSON di PostgreSQL terbaca sebagai map atau list yang
+dimuatnya, dan begitu pula yang diterima client; di SQLite, MySQL, dan MariaDB
+isinya teks, seperti di Laravel pada semua database. `Cast.json` pada model
+menjadikannya map atau list di mana saja. `DOUBLE` di PostgreSQL adalah angka di
+sini, dan di Laravel teks (`"1.5"`) sebelum PHP 8.4.
+
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
 sama di SQLite saat test dan di MySQL saat production:
@@ -3882,9 +3888,12 @@ juga membaca baris-baris itu. Pada join tanpa `select()`, nama kolom,
 pun, asalkan hanya ada di satu tabel; SQL mentah lainnya hanya menemukan kolom
 dari tabel query itu sendiri, jadi pilih apa yang dijumlahkan.
 `distinct().count()` adalah jumlah baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
-`paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
-pertama, seperti di Laravel; jumlah grupnya adalah
-`(await query.get()).length`, atau total sebuah halaman.
+`paginate()`. `limit()` atau `offset()` pada query lainnya tidak ikut dalam
+agregat; Laravel mengirimnya, sehingga `offset(5).count()` adalah `0` di sana.
+Setelah `groupBy()` saja, `count()` adalah hitungan grup
+pertama, seperti di Laravel, tetapi tanpa `orderBy()` yang di Laravel tetap
+ikut; jumlah grupnya adalah `(await query.get()).length`, atau total sebuah
+halaman.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
