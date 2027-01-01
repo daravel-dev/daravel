@@ -342,12 +342,16 @@ Iterable<Finding> _orders(
     }
     final ran = runs[row.id];
     if (ran != null && ran.length > 1) {
-      // A job that a dead worker had waits for the end of its reservation.
+      // A job that a dead worker had waits for the end of its reservation. One
+      // that is asked to stop ends its job first: that is no reason.
       final act = _during(
         acts,
         min(tries.first.begin, ran[0]) - terms.reservedFor,
         ran[1],
-        (_) => true,
+        (act) =>
+            act.kind == 'queue-kill' ||
+            act.kind.startsWith('redis') ||
+            act.kind.startsWith('pg'),
       );
       yield Finding(
         'a unique job runs once',

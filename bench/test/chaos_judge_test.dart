@@ -171,6 +171,9 @@ void main() {
     expect(judged(runs: runs, acts: const [Act('queue-kill', 1040, 1040)]), [
       'may: a unique job runs once',
     ]);
+    expect(judged(runs: runs, acts: const [Act('queue-term', 1040, 1040)]), [
+      'no: a unique job runs once',
+    ]);
   });
 
   test('an order that was told at once has its mail whatever was done, but '
