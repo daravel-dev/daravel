@@ -10,6 +10,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
 // ignore: implementation_imports
 import 'package:daravel/src/database/query_executor.dart';
+import 'package:meta/meta.dart' show internal;
 
 import 'bindings.dart';
 import 'mysql_plain_read.dart';
@@ -1757,6 +1758,7 @@ final class MySqlDriver
   _QueryEnding<Object?>? _last;
 
   @override
+  @internal
   // ignore: invalid_use_of_internal_member
   set ending(QueryEnding<Object?>? ending) => _last = ending;
 

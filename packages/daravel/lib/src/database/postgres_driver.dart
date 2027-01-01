@@ -278,6 +278,7 @@ final class PostgresDriver
   QueryEnding<Object?>? _ending;
 
   @override
+  @internal
   set ending(QueryEnding<Object?>? ending) => _ending = ending;
 
   /// Those of [_inFlight] that have a connection together with others.
