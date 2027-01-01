@@ -11,8 +11,9 @@ void main() {
   Future<List<String>> run(
     void Function(Cases cases) declare, {
     int atOnce = 8,
+    Duration limit = const Duration(seconds: 30),
     Duration hangs = const Duration(minutes: 1),
-  }) => runCases(Cases.of(declare), atOnce: atOnce, hangs: hangs);
+  }) => runCases(Cases.of(declare), atOnce: atOnce, limit: limit, hangs: hangs);
 
   test('cases run beside each other, as many as were asked for, and all of '
       'them', () async {
@@ -181,6 +182,30 @@ void main() {
       allOf(startsWith('--- slow\n'), contains('an hour late')),
       allOf(startsWith('--- expects\n'), contains('Expected: <2>')),
     ]);
+  });
+
+  test('one that took longer than a test may is run again by itself, and fails '
+      'if it does there', () async {
+    final runs = <String, int>{'busy': 0, 'slow': 0, 'has more time': 0};
+    final failed = await run(limit: const Duration(milliseconds: 100), (cases) {
+      Future<void> takes(String name, {bool always = true}) async {
+        final again = runs.update(name, (times) => times + 1) > 1;
+        await Future<void>.delayed(
+          Duration(milliseconds: again && !always ? 0 : 200),
+        );
+      }
+
+      cases
+        ..test('busy', () => takes('busy', always: false))
+        ..test('slow', () => takes('slow'))
+        ..test(
+          'has more time',
+          () => takes('has more time'),
+          timeout: const Timeout(Duration(minutes: 1)),
+        );
+    });
+    expect(runs, {'busy': 2, 'slow': 2, 'has more time': 1});
+    expect(failed.single, allOf(startsWith('--- slow'), contains('not ended')));
   });
 
   test('two cases of one name are refused, unless their groups differ', () {

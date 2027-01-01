@@ -29,12 +29,15 @@ import 'in_time.dart';
 /// one that takes much longer than most a [Cases.long].
 ///
 /// Every case runs to its end, whatever the others do; the test fails with
-/// each that failed, by name. One that has not ended after its `timeout`, or
-/// [hangs], fails so.
+/// each that failed, by name. One that has not ended after its `timeout`
+/// fails so. One without a `timeout` has the [limit] of a test, as in a file
+/// of its own: if it took longer beside the others, it is run again after them,
+/// by itself, and must end in it there. Beside them it fails after [hangs].
 void sideBySide(
   String description,
   void Function(Cases cases) declare, {
   int atOnce = 8,
+  Duration limit = const Duration(seconds: 30),
   Duration hangs = const Duration(minutes: 4),
 }) {
   final cases = Cases.of(declare);
@@ -47,7 +50,12 @@ void sideBySide(
     t.test(
       '$description (${beside.length} cases side by side)',
       () async {
-        final failed = await runCases(beside, atOnce: atOnce, hangs: hangs);
+        final failed = await runCases(
+          beside,
+          atOnce: atOnce,
+          limit: limit,
+          hangs: hangs,
+        );
         if (failed.isNotEmpty) {
           t.fail(
             '${failed.length} of ${beside.length} cases failed:\n'
@@ -64,7 +72,7 @@ void sideBySide(
       t.test(
         each.name,
         () async {
-          final failed = await _inTime(each, hangs);
+          final failed = await _inTime(each, limit);
           if (failed.isNotEmpty) {
             t.fail(failed.single);
           }
@@ -78,10 +86,10 @@ void sideBySide(
 
 /// Runs [each] by itself, held to its time by [expectInTime], and returns what
 /// it says if it failed.
-Future<List<String>> _inTime(Case each, Duration hangs) async {
+Future<List<String>> _inTime(Case each, Duration limit) async {
   try {
     await expectInTime(() async {
-      final run = _Run(each.timeout?.duration ?? hangs);
+      final run = _Run(each.timeout?.duration ?? limit);
       await run.of(each);
       return run.failures.isEmpty
           ? run.miss
@@ -95,11 +103,12 @@ Future<List<String>> _inTime(Case each, Duration hangs) async {
 }
 
 /// Runs [cases], [atOnce] at a time, begun in their order, and those again by
-/// themselves that did nothing but miss their time. Returns what each that
+/// themselves that did nothing but miss their time, or [limit]. Returns what each that
 /// failed says ([sideBySide]).
 Future<List<String>> runCases(
   List<Case> cases, {
   required int atOnce,
+  required Duration limit,
   required Duration hangs,
 }) async {
   final watch = Stopwatch()..start();
@@ -121,6 +130,9 @@ Future<List<String>> runCases(
       } else if (run.miss case final miss?) {
         late.add(each);
         print('to be timed by itself: ${each.name}: ${miss.what}');
+      } else if (each.timeout == null && watch.elapsed - began > limit) {
+        late.add(each);
+        print('to be run by itself: ${each.name}: it took more than $limit');
       }
       print(
         '${_seconds(began)} to ${_seconds(watch.elapsed)}'
@@ -135,7 +147,7 @@ Future<List<String>> runCases(
       if (failed[each] case final failure?)
         failure
       else if (late.contains(each))
-        ...await _inTime(each, hangs),
+        ...await _inTime(each, limit),
   ];
 }
 
