@@ -266,7 +266,8 @@ final class SchemaBuilder {
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
-  /// So does one that another migration than [by] is recorded to have made, or
+  /// So does one that another migration than [by] (null: any, where this one
+  /// is not recorded) is recorded to have made, or
   /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
   /// some releases of Laravel make in the migration of another): Laravel would
   /// not make it again. Rows that [signIn] whoever has the id they hold are
@@ -281,7 +282,7 @@ final class SchemaBuilder {
   @internal
   Future<void> dropUnlessFilled(
     String table, {
-    required String by,
+    required String? by,
     String? madeWith,
     bool signIn = false,
   }) async {
@@ -369,7 +370,7 @@ final class SchemaBuilder {
   /// The recorded migration, not [by], whose name says that it makes one of
   /// [tables]. A table of that name on a connection of its own may be that of
   /// another tool.
-  Future<String?> _otherMaker(Set<String> tables, String by) async {
+  Future<String?> _otherMaker(Set<String> tables, String? by) async {
     if (!await hasColumn(Migrator.table, 'migration')) {
       return null;
     }
