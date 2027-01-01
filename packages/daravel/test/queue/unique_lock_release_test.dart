@@ -342,6 +342,34 @@ void main() {
       expect(await push(2), isNull);
     });
 
+    test('the next dispatch of the id fails after five seconds without an '
+        'answer, and the one after it is queued', () async {
+      await outage();
+      final stalls = locks.stalls = Completer<void>();
+      await expectLater(
+        push(2).timeout(const Duration(seconds: 15), onTimeout: () => 'waits'),
+        throwsA(isA<TimeoutException>()),
+      );
+      locks.stalls = null;
+      stalls.complete();
+      expect(await push(3), isNotNull);
+      await workOne();
+      expect(ran, [3]);
+      expect(await isFree(), isTrue);
+    });
+
+    test('a try without an answer is not the last', () async {
+      await outage();
+      locks.stalls = Completer<void>();
+      await workOne();
+      locks.stalls = null;
+      await Future<void>.delayed(const Duration(milliseconds: 5100));
+      expect(await isFree(), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await workOne();
+      expect(await isFree(), isTrue);
+    });
+
     for (final silent in [false, true]) {
       test(
         'one lock that the store ${silent ? 'does not answer for' : 'does '

@@ -2644,13 +2644,14 @@ final class QueueManager {
   /// Gives back the lock of [left] before another push takes that of its id.
   /// Not taken over with its owner: the job of a push that failed may be on
   /// the queue all the same, and gives back the lock of that owner when it
-  /// ends. A store that fails now fails the push, and [left] waits on.
+  /// ends. A store that fails now, or does not answer, fails the push, and
+  /// [left] waits on.
   Future<void> _giveBackFirst(
     CacheRepository store,
     String uniqueKey,
     _DispatchLocks left,
   ) async {
-    await left.unique!.release();
+    await left.unique!.release().timeout(_releaseLimit);
     left._released = true; // What still waits to give it back lets it be.
     if (identical(_waiting[uniqueKey], left)) {
       _waiting.remove(uniqueKey);
@@ -3764,8 +3765,8 @@ final class _Debounce {
   }
 }
 
-/// How long a lock store may take to give back the lock of a finished job: one
-/// that does not answer must not hold up a worker or the tries of other locks.
+/// How long a lock store may take to give back a lock: one that does not
+/// answer must not hold up a job, a dispatch or the tries of other locks.
 const Duration _releaseLimit = Duration(seconds: 5);
 
 /// Whether a lock that is left [since] then is not tried any more.
@@ -3833,9 +3834,9 @@ final class _DispatchLocks {
     }
     _released = true;
     try {
-      await unique?.release();
+      await unique?.release().timeout(_releaseLimit);
       if (undoDebounce case final undo?) {
-        await CancellationToken.uncancellable(undo);
+        await CancellationToken.uncancellable(undo).timeout(_releaseLimit);
       }
     } on Object catch (error, stackTrace) {
       _released = unique == null; // A job has a unique lock or a debounce.
