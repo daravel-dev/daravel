@@ -2664,7 +2664,7 @@ final class QueueManager {
   /// [left] waits on.
   Future<void> _giveBackFirst(String uniqueKey, _DispatchLocks left) async {
     await left.unique!.release().timeout(_releaseLimit);
-    left._released = true; // What still waits to give it back lets it be.
+    left._released = left._isBack = true; // Others let it be now.
     if (identical(_waiting[uniqueKey], left)) {
       _waiting.remove(uniqueKey);
     }
@@ -2685,7 +2685,7 @@ final class QueueManager {
   void _giveBackAgain(_DispatchLocks left) {
     if (_lockRows case DatabaseStore(:final db, :final connection)?) {
       db.afterRollbackAtOnceOn(connection, () {
-        left._released = false;
+        left._released = left._isBack = false;
         return _giveBack(left);
       });
     }
@@ -3904,9 +3904,14 @@ final class _DispatchLocks {
   /// have given it back in a transaction.
   bool isLeft = false;
 
-  /// Whether there is nothing to give back: false again after a store that
-  /// failed, which may still have the unique lock.
+  /// Whether there is nothing to give back, or a try to do it runs: false again
+  /// after a store that failed, which may still have the unique lock.
   bool _released = false;
+
+  /// Whether the store has taken the unique lock back, for any of those that
+  /// tried: another that fails later changes nothing. Until a rollback brings
+  /// the lock back.
+  bool _isBack = false;
 
   /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {
@@ -3916,11 +3921,13 @@ final class _DispatchLocks {
     _released = true;
     try {
       await unique?.release().timeout(_releaseLimit);
+      _isBack = true;
       if (undoDebounce case final undo?) {
         await CancellationToken.uncancellable(undo).timeout(_releaseLimit);
       }
     } on Object catch (error, stackTrace) {
-      _released = unique == null; // A job has a unique lock or a debounce.
+      // A job has a unique lock or a debounce.
+      _released = _isBack || unique == null;
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
         error: error,

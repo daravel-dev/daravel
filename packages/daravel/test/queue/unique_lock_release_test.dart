@@ -322,6 +322,23 @@ void main() {
       expect(await push(3), isNull);
     });
 
+    test('a release that fails after the next dispatch has given the lock back '
+        'changes nothing', () async {
+      final stalls = locks.stalls = Completer<void>();
+      dying.refuses = () {};
+      final first = expectLater(push(1), throwsStateError);
+      await pumpEventQueue();
+      locks.stalls = null;
+      dying.refuses = null;
+      expect(await push(2), isNotNull);
+      locks.failing = 1;
+      stalls.complete();
+      await first;
+      locks.broken = RegExp('');
+      expect(await push(3), isNull, reason: 'nothing is left to give back');
+      expect(locks.refused, 0);
+    });
+
     test('so it is after a thousand dispatches of the id that failed, and for '
         'an id that came after them', () async {
       locks.losesAnswer = true;
