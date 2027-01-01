@@ -211,6 +211,8 @@ final class SqliteSelect {
       for (var i = 0; i < count; i++, at += 2) {
         final type = _columnType(statement, i);
         if (type == SqlType.SQLITE_NULL) {
+    // The bytes of the texts and blobs in [RowBuffer.boxed].
+    var boxed = 0;
           cells[at] = -1;
           continue;
         }
@@ -220,12 +222,22 @@ final class SqliteSelect {
         }
         if (kind == CellKind.boxed) {
           cells[at] = rows.boxed.length;
-          rows.boxed.add(_valueOf(i));
+          rows.boxed.add(value);
           continue;
         }
         // The text first: only then its length is that of UTF-8.
         final text = kind == CellKind.text ? _columnText(statement, i) : 0;
         final length = kind == CellKind.text || kind == CellKind.bytes
+          final value = _valueOf(i);
+          if (type == SqlType.SQLITE_TEXT || type == SqlType.SQLITE_BLOB) {
+            boxed += _columnBytes(statement, i);
+            if (size + boxed > ResultBuffer.mostBytes) {
+              return ColumnRows.of(
+                _tableOf(),
+                rows.lists(_tableOf())..addAll(_lists(true)),
+              );
+            }
+          }
             ? _columnBytes(statement, i)
             : 8;
         final start = size;
