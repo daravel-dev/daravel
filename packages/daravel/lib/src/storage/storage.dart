@@ -276,14 +276,37 @@ final class LocalDisk implements Utf8Disk {
     // also with other isolates and processes.
     final turns = await _appendTurn(file);
     try {
-      final needsNewline = await file.exists() && await file.length() > 0;
-      await file.writeAsString(
-        needsNewline ? '\n$contents' : contents,
-        mode: FileMode.append,
-        flush: true,
-      );
+      final end = await file.exists() ? await file.length() : 0;
+      try {
+        await file.writeAsString(
+          end > 0 ? '\n$contents' : contents,
+          mode: FileMode.append,
+          flush: true,
+        );
+      } on FileSystemException {
+        // Without a turn somebody else may have written behind it.
+        if (turns != null) {
+          await _cutBack(file, end);
+        }
+        rethrow;
+      }
     } finally {
       await turns?.close();
+    }
+  }
+
+  /// Takes away what a full disk let through of an append to [file], which
+  /// ended at [end] before. Never throws: the caller rethrows that failure.
+  static Future<void> _cutBack(File file, int end) async {
+    try {
+      final handle = await file.open(mode: FileMode.append);
+      try {
+        await handle.truncate(end);
+      } finally {
+        await handle.close();
+      }
+    } on FileSystemException {
+      // As it is, then.
     }
   }
 
