@@ -420,13 +420,15 @@ Future<void> _copyAndCheck(DatabaseManager db, File part, String target) async {
   }
 }
 
-/// Deletes all but the newest [keep] `*.sqlite` backups in [directory]
-/// (names sort by their timestamp); returns the deleted paths.
+/// Deletes all but the newest [keep] `*.sqlite` backups in [directory] (names
+/// sort by their time, one that begins with the day by its date); returns the
+/// deleted paths.
 ///
 /// With [made], the backup that was just made of [database], only those count
-/// that are named as it is but for the digits of its time, and it is the first
-/// of those kept: the directory may hold the backups of other databases, and
-/// [database] itself.
+/// that are named as it is but for the date and the time: the directory may
+/// hold the backups of other databases, and [database] itself. [made] is never
+/// deleted: where newer ones are there already (two commands at once), it is
+/// one more.
 List<String> pruneBackups(
   String directory,
   int keep, {
@@ -441,32 +443,79 @@ List<String> pruneBackups(
   bool isBackup(File file) =>
       file.path.endsWith('.sqlite') &&
       (like == null || like.hasMatch(p.basename(file.path))) &&
-      (made == null || !p.equals(file.path, made)) &&
-      (database == null || !p.equals(file.path, database));
+      (database == null || !_isSameFile(file.path, database));
+  String time(File file) => p
+      .basename(file.path)
+      .replaceFirstMapped(_dayFirst, (m) => '${m[3]}-${m[2]}-${m[1]}');
   final backups = dir.listSync().whereType<File>().where(isBackup).toList()
-    ..sort((a, b) => b.path.compareTo(a.path));
-  final others = made == null ? keep : keep - 1;
-  final removed = [for (final old in backups.skip(others)) old.path];
-  for (final path in removed) {
-    File(path).deleteSync();
+    ..sort((a, b) => time(b).compareTo(time(a)));
+  final removed = <String>[];
+  for (final old in backups.skip(keep)) {
+    if (made != null && p.equals(old.path, made)) {
+      continue;
+    }
+    try {
+      old.deleteSync();
+      removed.add(old.path);
+    } on FileSystemException {
+      // Another command deleted it meanwhile, or is at it (Windows refuses).
+      if (old.existsSync()) {
+        rethrow;
+      }
+    }
   }
   return removed;
 }
 
-/// The names of the backups made as [made] was, at other times: each digit
-/// stands for any, but for those in the name of the [database].
+/// Whether both paths are of one file, through whatever links.
+bool _isSameFile(String a, String b) {
+  try {
+    return FileSystemEntity.identicalSync(a, b);
+  } on FileSystemException {
+    return p.equals(a, b); // One of them is gone.
+  }
+}
+
+const String _month = r'(0[1-9]|1[0-2])';
+const String _day = r'(0[1-9]|[12]\d|3[01])';
+
+/// A date that begins with the day, `02-01-2027`, in the name of a backup.
+final RegExp _dayFirst = RegExp(
+  '(?<![A-Za-z0-9])$_day[-_.]$_month[-_.](20\\d\\d)(?!\\d)',
+);
+
+/// The dates in the name of a backup, and the time joined to one:
+/// `2027-01-02-020000`, `20270102T0200`, `2027-01`, `02-01-2027`, the seconds
+/// since 1970. No other number is one: it may tell two databases apart, and a
+/// backup that is kept too long is no loss.
+final RegExp _times = RegExp(
+  '(?:${_dayFirst.pattern}'
+  '|(?<!\\d)20\\d\\d[-_.]$_month(?:[-_.]$_day)?(?!\\d)'
+  '|(?<!\\d)20\\d\\d$_month$_day(?:\\d{4}|\\d{6})?(?!\\d)'
+  '|(?<!\\d)1[6-9]\\d{8}(?:\\d{3})?(?!\\d))'
+  r'(?:[-_.T]\d{2,})*',
+);
+
+/// The names of the backups made as [made] was, at other times: the digits of
+/// its [_times] stand for any, but for those in the name of the [database].
 RegExp _namedLike(String made, String? database) {
-  String digits(String text) =>
-      RegExp.escape(text).replaceAll(RegExp(r'\d'), r'\d');
   final name = p.basename(made);
   final own = database == null ? '' : p.basenameWithoutExtension(database);
-  final at = name.indexOf(own);
-  return RegExp(
-    at < 0
-        ? '^${digits(name)}\$'
-        : '^${digits(name.substring(0, at))}${RegExp.escape(own)}'
-              '${digits(name.substring(at + own.length))}\$',
+  String anyTime(String text) => text.splitMapJoin(
+    _times,
+    onMatch: (time) => RegExp.escape(time[0]!).replaceAll(RegExp(r'\d'), r'\d'),
+    onNonMatch: RegExp.escape,
   );
+  final at = own.isNotEmpty && name.startsWith('$own-')
+      ? 0
+      : _times.hasMatch(own)
+      ? name.indexOf(own)
+      : -1;
+  final pattern = at < 0
+      ? anyTime(name)
+      : '${anyTime(name.substring(0, at))}${RegExp.escape(own)}'
+            '${anyTime(name.substring(at + own.length))}';
+  return RegExp('^$pattern\$');
 }
 
 /// `db:backup [--output] [--keep=N]`: a hot backup of the SQLite database
