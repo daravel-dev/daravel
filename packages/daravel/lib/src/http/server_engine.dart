@@ -2146,6 +2146,11 @@ final class ServerEngine {
     final Socket socket;
     final Future<void> written;
     try {
+      if (connection?.isEnded ?? false) {
+        // `dart:io` ends it when the client leaves in the middle of a body, and
+        // fails on a null of its own when it is to let go of it after that.
+        throw const SocketException('the client left before its answer');
+      }
       socket = await out.detachSocket();
       connection?.owes();
       socket.listen(
