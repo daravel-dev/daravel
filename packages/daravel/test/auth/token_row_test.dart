@@ -94,6 +94,16 @@ void main() {
       expect(await guard.findToken(kept), isNotNull);
     });
 
+    test('its id has as many digits as the column takes', () async {
+      final [id, secret] = (await issue(1, 'the last')).split('|');
+      const last = 9223372036854775807;
+      await db
+          .table('personal_access_tokens')
+          .where('id', int.parse(id))
+          .update({'id': last});
+      expect((await guard.findToken('$last|$secret'))!.name, 'the last');
+    });
+
     test('it is asked for by its key alone', () async {
       final token = await issue(1, 'phone');
       final asked = <QueryExecuted>[];

@@ -146,6 +146,18 @@ void main() {
       );
     });
 
+    test('a query has the dialect of its own connection', () {
+      for (final (connection, dialect) in [
+        (null, SqlDialect.sqlite),
+        ('pgsql', SqlDialect.postgres),
+        ('mysql', SqlDialect.mysql),
+      ]) {
+        final users = db.table('users', connection: connection);
+        expect(users.dialect, dialect, reason: '$connection');
+        expect(users.newQuery('teams').dialect, dialect, reason: '$connection');
+      }
+    });
+
     test('identifiers are validated', () {
       expect(
         () => db.table('users').select(['name; DROP TABLE users']).toSql(),

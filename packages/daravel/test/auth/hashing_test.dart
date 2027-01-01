@@ -147,6 +147,8 @@ void main() {
     expect(constantTimeEquals('', 'a'), isFalse);
     expect(constantTimeEquals('é€😀', 'é€😀'), isTrue);
     expect(constantTimeEquals('é', 'e'), isFalse);
+    // Two whose low bytes are the same.
+    expect(constantTimeEquals('\u0161', 'a'), isFalse);
     // In UTF-8 half a pair and the replacement character are the same.
     expect(constantTimeEquals('\ud800', '\ufffd'), isFalse);
     // One place at a time, whichever it is.
