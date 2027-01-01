@@ -1020,6 +1020,17 @@ class MySQLConnection {
     bytesRead += length;
 
     while (length - offset >= 4) {
+      if (_reply case final _BufferedReply reply
+          when reply._step == _BufferedReply._columns) {
+        final passed = reply.passColumns(buffer, offset);
+        if (_state == _MySQLConnectionState.closed) {
+          return;
+        }
+        if (passed != offset) {
+          offset = passed;
+          continue;
+        }
+      }
       final start = offset + 4;
       final end = start + MySQLPacket.getPayloadLength(buffer, offset);
       if (end > length) {
@@ -1031,11 +1042,6 @@ class MySQLConnection {
         _addLargePacketPart(buffer, start, end);
       } else {
         _handlePacket(buffer, start, end);
-      }
-      if (_reply case final _BufferedReply reply
-          when reply._step == _BufferedReply._columns &&
-              _state != _MySQLConnectionState.closed) {
-        offset = reply.passColumns(buffer, offset);
       }
       if (_state == _MySQLConnectionState.closed) {
         return;
