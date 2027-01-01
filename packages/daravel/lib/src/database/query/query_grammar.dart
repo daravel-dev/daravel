@@ -1398,14 +1398,19 @@ abstract class QueryGrammar {
         ? 'an order by a selected alias beside an aggregate'
         : bounded && query.orders.any(_isOrdinal)
         ? 'an order by the number of a selected column'
-        : query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)
-        ? "a whereRaw('') as its only condition"
         : null;
     if (what != null) {
       throw UnsupportedError(
         'An update or delete cannot honour $what, and nothing was written. '
         "Read the keys of the rows first (pluck('id')) and write those "
         "(whereIn('id', keys)).",
+      );
+    }
+    if (query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)) {
+      throw UnsupportedError(
+        "An update or delete with whereRaw('') as its only condition would be "
+        'of every row, and nothing was written. Give it the condition that was '
+        'meant, or leave the whereRaw() out when every row is.',
       );
     }
   }
