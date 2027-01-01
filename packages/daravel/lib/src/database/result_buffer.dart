@@ -151,6 +151,7 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   int kindOf(int column) => _kinds[column];
 
   /// Eight of [bytes] from [at] on, the first of them the lowest.
+  @internal
   @pragma('vm:prefer-inline')
   int wordAt(int at) => _data.getUint64(at, Endian.little);
 
