@@ -960,18 +960,23 @@ final class QueryExceptionExecutor
     // the driver is asked: it may fail before it gives its future.
     @pragma('vm:awaiter-link')
     Future<T>? told;
-    final ending = QueryEnding<T>((result) {
+    T value(T result) {
       mark?.leave();
       _onDone?.call(sql, dialect);
       return result;
-    }, (error, stack) => _failed(sql, bindings, mark, error, stack, told));
+    }
+
+    Never failed(Object error, StackTrace stack) =>
+        _failed(sql, bindings, mark, error, stack, told);
+    // Only for a driver that can take it.
+    QueryEnding<T>? ending;
     final Future<T> running;
     try {
       // Work that was given up (a job past its timeout) starts nothing more.
       CancellationToken.current?.throwIfCancelled();
       mark = WaitMark.enter(WaitKind.query, connectionName);
       if (inner case final EndsQueries driver) {
-        driver.ending = ending;
+        driver.ending = ending = QueryEnding<T>(value, failed);
         try {
           running = run();
         } finally {
@@ -985,9 +990,9 @@ final class QueryExceptionExecutor
         () => _failed(sql, bindings, mark, error, stack, null),
       );
     }
-    return told = ending.isTaken
+    return told = ending != null && ending.isTaken
         ? running
-        : running.then(ending.value, onError: ending.error);
+        : running.then(value, onError: failed);
   }
 
   /// Throws what the caller of a query that failed with [error] is told.
