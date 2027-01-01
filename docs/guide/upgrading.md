@@ -91,6 +91,9 @@ Look at these first. No compiler and no start reports them:
   MariaDB. It was passed over: the default counted, and for an idle transaction none.
 - **Write `JWT_DENYLIST_MAX_ENTRIES` as 1 or more, and `CACHE_MAX_ENTRIES` and `CACHE_PROCESS_MAX_ENTRIES` as 0 or
   more.** Another number stops the start. With a denylist of 0 entries a token stayed good after its logout.
+- **Write these as more than 0**: `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
+  `REVERB_APP_ACTIVITY_TIMEOUT` and `REVERB_PULSE_INGEST_INTERVAL`. With 0 the start stops now. It was a loop
+  without a pause, no rate limit, and connections that closed after two seconds.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
