@@ -12,7 +12,7 @@ packages/daravel/lib/src/queue/drivers.dart
 packages/daravel/lib/src/queue/failure_record.dart
   cf40e11a6a26 FailureRecord.log: SqlQueue.Record SqlQueue.Finish
 packages/daravel/lib/src/queue/queue_manager.dart
-  1c79ef1768f5 JobProcessor._process: SqlQueue.Begin SqlQueue.Return SqlQueue.Timeout SqlQueue.Crash
+  53823bb9fceb JobProcessor._process: SqlQueue.Begin SqlQueue.Return SqlQueue.Timeout SqlQueue.Crash
   fc28ea8e335e JobProcessor._alreadyExceeded: SqlQueue.Begin
   136d30c66d4d JobProcessor._exhausted: SqlQueue.Timeout
   bce371575605 JobProcessor.failsAfterTimeout: SqlQueue.Timeout
