@@ -135,7 +135,7 @@ Look at these first. No compiler and no start reports them:
   `one more request would wait 512ms for the event loop, behind 480 others`; it said
   `event loop 612ms behind` ([A burst and a storm](deployment.md#a-burst-and-a-storm)).
 - **Look at what reads the exit code of the server.** A `bin/server` that cannot start, because its port
-  is taken, say, writes one line, `Error: ...`, and ends with 1. It was a stack trace and 255. A
+  is taken, say, writes `Error: ...` and ends with 1. It was a stack trace and 255. A
   `bin/server.dart` that catches such an error itself gets it only from `serveWith(createApp)`, without
   `arguments:`.
 - **`queue:work --stop-when-empty` ends after a job whose database, or another store, is away**, and

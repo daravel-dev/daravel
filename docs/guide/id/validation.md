@@ -662,7 +662,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:7cd18cb5814a -->
+<!-- sha256:731d23f05340 -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:

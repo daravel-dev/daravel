@@ -122,7 +122,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:79b9854774c0 -->
+<!-- sha256:faa738a24182 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
@@ -153,7 +153,7 @@ pun.
   `one more request would wait 512ms for the event loop, behind 480 others`; dulu
   `event loop 612ms behind` ([Burst dan badai](deployment.md#burst-dan-badai)).
 - **Periksa apa yang membaca exit code server.** `bin/server` yang tidak bisa start, misalnya karena
-  port-nya terpakai, kini menulis satu baris, `Error: ...`, dan berakhir dengan 1. Dulu itu stack trace
+  port-nya terpakai, kini menulis `Error: ...` dan berakhir dengan 1. Dulu itu stack trace
   dan 255. `bin/server.dart` yang menangkap sendiri error seperti itu hanya mendapatnya dari
   `serveWith(createApp)`, tanpa `arguments:`.
 - **`queue:work --stop-when-empty` selesai sesudah job yang database-nya, atau store lainnya, tidak

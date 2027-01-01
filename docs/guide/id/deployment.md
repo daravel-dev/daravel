@@ -96,7 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
-<!-- sha256:f8c723084071 -->
+<!-- sha256:2a63e0c37144 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 

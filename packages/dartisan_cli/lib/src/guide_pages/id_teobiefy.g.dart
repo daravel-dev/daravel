@@ -529,6 +529,11 @@ router membacanya, yaitu sudah di-decode dan tanpa garis miring di akhir.
 menetapkan profil response dan request, seperti attribute `ResponseProfile`
 dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
 `compressed_encrypted`, `signed`, dan `compressed_signed`.
+
+Hanya anggota `data` dari sebuah objek JSON yang diolah menurut profil. Jawaban
+tanpa `data`, misalnya map atau list biasa, dikirim apa adanya, tanpa enkripsi:
+kembalikan sebuah resource, atau bungkus sebagai `{'data': …}`.
+
 `TEOBIEFY_ENCRYPTION_DRIVER` bernilai `xchacha20-poly1305`,
 `chacha20-poly1305-ietf`, atau `aes-256-gcm`; `TEOBIEFY_ENCRYPTION_KEY`,
 `TEOBIEFY_ENCRYPTION_ACTIVE_KID`, `TEOBIEFY_SIGNING_KEY`,

@@ -496,6 +496,11 @@ a slash at its end. `'teobiefy.profile:encrypted,plain'` on a route sets
 the response and request profiles, as the `ResponseProfile` and
 `RequestProfile` attributes. The profiles are `plain`, `compressed`,
 `encrypted`, `compressed_encrypted`, `signed` and `compressed_signed`.
+
+Only the member `data` of a JSON object goes through the profile. An answer
+without it, such as a bare map or a list, is sent as it is, in clear: return a
+resource, or wrap it as `{'data': …}`.
+
 `TEOBIEFY_ENCRYPTION_DRIVER` is `xchacha20-poly1305`,
 `chacha20-poly1305-ietf` or `aes-256-gcm`; `TEOBIEFY_ENCRYPTION_KEY`,
 `TEOBIEFY_ENCRYPTION_ACTIVE_KID`, `TEOBIEFY_SIGNING_KEY`,

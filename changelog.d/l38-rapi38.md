@@ -9,7 +9,7 @@
 
 ### Upgrade notes
 
-- A `bin/server` that cannot start, because its port is taken, a setting is wrong or a provider does not reach its database, writes one line, `Error: …`, to stderr and ends with exit code 1. It was `Unhandled exception:` with a stack trace, and 255. `DARAVEL_DEBUG=true` adds the trace. `dartisan serve` on a port that is taken, and any `dartisan` command that ends with a `SocketException`, one of your own too, do the same (`--verbose` adds the trace there).
+- A `bin/server` that cannot start, because its port is taken, a setting is wrong or a provider does not reach its database, writes `Error: …` to stderr and ends with exit code 1. It was `Unhandled exception:` with a stack trace, and 255. `DARAVEL_DEBUG=true` adds the trace. `dartisan serve` on a port that is taken, and any `dartisan` command that ends with a `SocketException`, one of your own too, do the same (`--verbose` adds the trace there).
 - A `bin/server.dart` that catches the error of a failed start itself gets the exit code 1 back and no error, as long as it hands its arguments to `Application.serveWith(arguments:)`, an empty list too. To catch it as before, call `serveWith(createApp)` without `arguments:` when `args` is empty. Any other error is thrown as before.
 - `daravel_test`: `refreshDatabase` takes `Http.fake()` and `Http.preventStrayRequests()` out after the test that called them. They went on answering the requests of the next tests of the file, as did the stubs that a test adds to those of its `setUpAll`. A test that relied on that fakes for itself, in a `setUp`, or in a `setUpAll`, whose stubs stay.
 
