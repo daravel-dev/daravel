@@ -640,7 +640,7 @@ does not stop:
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
   process uses that many megabytes, as Laravel's `--memory` does (no limit
-  by default).
+  by default, nor with `0`).
 
 For monitoring and operations (the hooks a Horizon-style dashboard builds
 on):

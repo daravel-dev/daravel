@@ -79,6 +79,11 @@ Look at these first. No compiler and no start reports them:
 - **Give two containers that share `storage/` a host name each, or an `APP_PORT` each**,
   where they run such a server and were given the same host name. They count as one machine,
   and the second does not start, unless the server has the same pid in both, such as 1.
+- **Write the numbers of `queue:work` as digits alone**, in the unit files, the Supervisor configuration
+  and the schedule (`git grep -nE "queue:work.*--(memory|tries|timeout|sleep|max-jobs|max-time)"`):
+  `--memory=128`, not `128M`, and `--max-time=3600`, not `1h`. A worker with a number that is none ran
+  without that limit, and nobody was told; now it says so and ends with exit code 64 before its first job.
+  `--sleep` and `--max-time` take a fraction of a second, `--sleep=0.5`.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 

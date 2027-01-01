@@ -705,7 +705,7 @@ berhenti:
   sendiri.
 - `queue:work --memory=128` menghentikan worker dengan exit code 12 begitu
   prosesnya memakai sebanyak itu megabyte, seperti `--memory` di Laravel
-  (tanpa batas secara default).
+  (tanpa batas secara default, juga dengan `0`).
 
 Untuk monitoring dan operasional (hook yang menjadi dasar dashboard ala
 Horizon):
