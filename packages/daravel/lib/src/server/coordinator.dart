@@ -1721,6 +1721,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   void _sweep([int? looked]) {
     final now = ProcessClock.now;
     var over = false;
+    // For the hook, which may call in here: once all that is over is gone.
+    List<String>? timedOut;
     _pending.removeWhere((_, call) {
       if (now < call.deadline) {
         return false;
@@ -1732,7 +1734,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       call.completer.completeError(
         CoordinatorTimeoutException(call.service, call.timeout),
       );
-      _tellTimeout(call.service);
+      (timedOut ??= []).add(call.service);
       if (call.bulk) {
         _bulkTimedOut++;
       }
@@ -1753,7 +1755,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        _tellTimeout(waiting.service);
+        (timedOut ??= []).add(waiting.service);
         return true;
       });
     }
@@ -1767,6 +1769,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       _sweeper?.cancel();
       _sweeper = null;
     }
+    timedOut?.forEach(_tellTimeout);
   }
 
   /// Calls [onCallTimeout]. An error of it is reported, and keeps no other
@@ -1920,17 +1923,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (next == CoordinatorState.saturated && _bulkWaiting.isNotEmpty) {
       // The bulk calls waiting for credit that the coordinator now refuses
       // fail at once (counted as short-circuits), not when sent.
-      final kept = ListQueue<_BufferedBulk>();
-      for (final waiting in _bulkWaiting) {
-        if (shortCircuits(waiting.service, waiting.op)) {
-          waiting.completer.completeError(shortCircuit(waiting.service));
-        } else {
-          kept.add(waiting);
-        }
+      final refused = <_BufferedBulk>[];
+      _bulkWaiting.removeWhere((waiting) {
+        final isRefused = shortCircuits(waiting.service, waiting.op);
+        if (isRefused) refused.add(waiting);
+        return isRefused;
+      });
+      for (final waiting in refused) {
+        waiting.completer.completeError(CoordinatorOverloaded(waiting.service));
       }
-      _bulkWaiting
-        ..clear()
-        ..addAll(kept);
+      // The hook may call in here.
+      for (final waiting in refused) {
+        onShortCircuit?.call(waiting.service);
+      }
     }
   }
 
