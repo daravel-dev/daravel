@@ -956,9 +956,10 @@ final class QueryExceptionExecutor
     Future<T> Function() run,
   ) {
     WaitMark? mark;
-    // Leads a trace taken in `onError` on to who awaits the query.
+    // Leads a trace taken in `onError` on to who awaits the query. Null while
+    // the driver is asked: it may fail before it gives its future.
     @pragma('vm:awaiter-link')
-    late final Future<T> told;
+    Future<T>? told;
     final ending = QueryEnding<T>((result) {
       mark?.leave();
       _onDone?.call(sql, dialect);

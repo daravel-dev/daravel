@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/foundation/wait_marks.dart';
 import 'package:test/test.dart';
 
 /// A driver that answers when told to, and takes what comes behind a query
@@ -20,6 +21,9 @@ final class _Driver implements QueryExecutor, EndsQueries {
   QueryEnding<Object?>? now;
   Object? refusal;
 
+  /// What a query fails with, in the future that the call returns.
+  Object? failure;
+
   @override
   set ending(QueryEnding<Object?>? ending) => now = ending;
 
@@ -33,9 +37,12 @@ final class _Driver implements QueryExecutor, EndsQueries {
     asked.add(answer);
     final ending = now;
     if (!takes || ending is! QueryEnding<int>) {
-      return answer.future;
+      return failure == null ? answer.future : Future.error(failure!);
     }
     ending.isTaken = true;
+    if (failure case final failure?) {
+      return Future.sync(() => ending.error(failure, StackTrace.empty));
+    }
     return answer.future.then(ending.value, onError: ending.error);
   }
 
@@ -115,6 +122,25 @@ void main() {
           throwsA(isA<QueryException>()),
         );
         expect(driver.now, isNull);
+        expect(done, isEmpty);
+      });
+
+      test('may fail before its call returns', () async {
+        driver.failure = const FormatException('no');
+        await Container().runScoped<void>('request', (_) async {
+          final scope = Scope.current!;
+          await expectLater(
+            guard.execute('update t set a = 1'),
+            throwsA(
+              isA<QueryException>().having(
+                (it) => it.previous,
+                'previous',
+                isFormatException,
+              ),
+            ),
+          );
+          expect(WaitMark.telling(scope), isNull);
+        });
         expect(done, isEmpty);
       });
     });
