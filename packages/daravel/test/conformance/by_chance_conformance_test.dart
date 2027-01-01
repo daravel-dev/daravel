@@ -1,0 +1,55 @@
+@Tags(['conformance'])
+library;
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import '../database/support/test_databases.dart';
+
+/// The smallest cases of what `bench/interop/by_chance.sh` found, each with
+/// the answer of Laravel 13.50.0.
+void main() {
+  group('a query', () {
+    late DatabaseManager db;
+
+    setUp(() async {
+      db = sqliteInMemory();
+      await db.unprepared(
+        'create table users (id integer primary key, name text);'
+        'create table posts (id integer primary key, user_id int, title text);'
+        "insert into users values (1, 'Ana'), (2, 'Budi');"
+        "insert into posts values (4, 1, 'a'), (5, 1, 'b'), (6, 2, 'a');",
+      );
+    });
+    tearDown(() => db.closeAll());
+
+    QueryBuilder counted() => db
+        .table('posts')
+        .select(['user_id', const RawExpression('count(*) as n')])
+        .groupBy(['user_id'])
+        .orderBy('user_id');
+
+    test('pluck() reads what select() names', () async {
+      expect(await counted().pluck('n', 'user_id'), {1: 2, 2: 1});
+      expect(await counted().pluck('n'), [2, 1]);
+    });
+
+    test('pluck() of a join reads the table that select() takes', () async {
+      final posts = db
+          .table('posts')
+          .join('users', 'users.id', '=', 'posts.user_id')
+          .select(['posts.*'])
+          .orderBy('posts.id');
+      expect(await posts.pluck('id'), [4, 5, 6]);
+    });
+
+    test('pluck() takes a column that select() left out, as before', () async {
+      final posts = db.table('posts').select(['id']).orderBy('id');
+      expect(await posts.pluck('title'), ['a', 'b', 'a']);
+    });
+
+    test('value() reads what select() names', () async {
+      expect(await counted().value<int>('n'), 2);
+    });
+  });
+}

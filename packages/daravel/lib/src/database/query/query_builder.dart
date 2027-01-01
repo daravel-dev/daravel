@@ -1519,7 +1519,15 @@ final class QueryBuilder implements Subquery {
   /// argument (`q.value<String>('title')`). `final title = await
   /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
-    final row = await clone().select([columnName(column, 'column')]).first();
+    final name = columnName(column, 'column');
+    if (_selects(name)) {
+      final row = await first();
+      final key = _nameInRow(name);
+      if (row == null || row.containsKey(key)) {
+        return row?[key] as T?;
+      }
+    }
+    final row = await clone().select([name]).first();
     return row?.values.first as T?;
   }
 
@@ -1534,14 +1542,51 @@ final class QueryBuilder implements Subquery {
   Future<Object> _pluck(String column, String? key) async {
     final value = _namedPath(column, 'pluck_value');
     final by = key == null ? null : _namedPath(key, 'pluck_key');
-    final rows = await clone().select([value, ?by])._get();
     final columnName = _nameInRow(value);
-    if (by == null) {
+    final keyName = by == null ? null : _nameInRow(by);
+    List<Map<String, Object?>>? rows;
+    if (_selects(value) && (by == null || _selects(by))) {
+      rows = await clone()._get();
+      if (rows.isNotEmpty &&
+          !(rows.first.containsKey(columnName) &&
+              (keyName == null || rows.first.containsKey(keyName)))) {
+        rows = null;
+      }
+    }
+    rows ??= await clone().select([value, ?by])._get();
+    if (keyName == null) {
       return [for (final row in rows) row[columnName]];
     }
-    final keyName = _nameInRow(by);
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
+
+  /// Whether [select] names [column], or takes it with a whole table: then
+  /// [pluck] and [value] read it from those rows, as Laravel does, for it may
+  /// be the alias of an expression (`count(*) as n`). Any other column is
+  /// selected in their place.
+  bool _selects(String column) {
+    final name = _nameInRow(column);
+    final dot = column.lastIndexOf('.');
+    return _ast.columns.any((selected) {
+      final text = switch (selected) {
+        final String text => text,
+        RawExpression(:final sql) => sql,
+        SubSelect(:final alias) => alias,
+        _ => '',
+      };
+      if (text.endsWith('*')) {
+        return dot < 0 ||
+            text == '*' ||
+            text == '${column.substring(0, dot)}.*';
+      }
+      return selected is RawExpression
+          ? _as.hasMatch(text) &&
+                text.split(_as).last.replaceAll(_quotes, '') == name
+          : _nameInRow(text) == name;
+    });
+  }
+
+  static final RegExp _quotes = RegExp('[\\s"`]');
 
   /// [column] as [name] when it is a JSON path (`meta->lang`) without an
   /// alias: each database names the column of a path in its own way.

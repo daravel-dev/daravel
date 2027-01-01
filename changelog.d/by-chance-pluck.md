@@ -1,0 +1,3 @@
+### Fixed
+
+- `pluck()` and `value()` of a query read a column that its `select()` names from the rows of that `select()`, as Laravel does: the alias of an expression (`select(['user_id', RawExpression('count(*) as n')]).groupBy(['user_id']).pluck('n', 'user_id')`) and a column of `select(['posts.*'])` beside a join were an error of the database. A column that `select()` does not name is selected in its place, as before.
