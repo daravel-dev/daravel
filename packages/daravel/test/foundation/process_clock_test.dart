@@ -18,8 +18,25 @@ void main() {
     expect(there, inInclusiveRange(before, Timeline.now));
   });
 
+  test('the function of the VM is asked itself, where the program has it', () {
+    expect(ProcessClock.reader, isNot(ProcessClock.timeline));
+  }, testOn: 'windows || linux');
+
+  test('without it, Timeline.now is', () {
+    final reader = ProcessClock.readerOf('Dart_NoSuchFunction');
+    expect(reader, ProcessClock.timeline);
+    final before = Timeline.now;
+    expect(reader(), inInclusiveRange(before, Timeline.now));
+  });
+
   test('that of the queries counts its microseconds from nothing', () async {
-    expect(await Isolate.run(pgNow), inInclusiveRange(0, 1000000));
+    // In an isolate that has not asked yet, between two looks at the other.
+    final (first, most) = await Isolate.run(() {
+      final before = Timeline.now;
+      final first = pgNow();
+      return (first, Timeline.now - before);
+    });
+    expect(first, inInclusiveRange(0, most));
     // Between two looks at the other one, however long a machine halts.
     final began = Timeline.now;
     final from = pgNow();

@@ -1,6 +1,8 @@
 import 'dart:developer' show Timeline;
 import 'dart:ffi';
 
+import 'package:meta/meta.dart';
+
 /// A clock that only goes forward, which every isolate of the process reads
 /// alike: a moment that one isolate took from it can be compared in another
 /// one. A change of the system's time does not move it.
@@ -19,19 +21,26 @@ abstract final class ProcessClock {
 
   // Without leaving the program's own code, where the program that runs this
   // gives the function out: the one behind [Timeline.now].
-  static final int Function() _micros = _ofVm() ?? () => Timeline.now;
+  static final int Function() _micros = readerOf('Dart_TimelineGetMicros');
 
-  static int Function()? _ofVm() {
+  /// What [now] asks.
+  @visibleForTesting
+  static int Function() get reader => _micros;
+
+  /// The function that the program gives out as [name], else [timeline].
+  @visibleForTesting
+  static int Function() readerOf(String name) {
     try {
       return DynamicLibrary.process()
-          .lookupFunction<Int64 Function(), int Function()>(
-            'Dart_TimelineGetMicros',
-            isLeaf: true,
-          );
+          .lookupFunction<Int64 Function(), int Function()>(name, isLeaf: true);
     } on ArgumentError {
-      return null;
+      return timeline;
     }
   }
+
+  /// The longer way, through the runtime.
+  @visibleForTesting
+  static int timeline() => Timeline.now;
 
   static final int _epoch = DateTime.now().microsecondsSinceEpoch - now;
 
