@@ -348,6 +348,41 @@ void main() {
     });
   });
 
+  test('AUTH_TOKEN_EXPIRATION: 0 and an empty one are no lifetime, as in '
+      'Sanctum, and nothing is pruned for it', () async {
+    AuthConfig of(String value) =>
+        AuthConfig.fromEnv(Env.fromMap({'AUTH_TOKEN_EXPIRATION': value}));
+    expect(of('60').tokenExpiration, const Duration(hours: 1));
+    for (final value in ['0', '']) {
+      final config = of(value);
+      await app.run(() async {
+        final guard = TokenGuard<TestUser>(
+          name: 'prune',
+          provider: ModelUserProvider<TestUser>(TestUser.definition),
+          expiration: config.tokenExpiration,
+          clock: () => DateTime.now().toUtc().add(const Duration(days: 400)),
+        );
+        await Auth.issueToken(ana, 'kept "$value"');
+        expect(await guard.pruneExpired(), 0, reason: '"$value"');
+      });
+    }
+  });
+
+  for (final value in ['-1', '99999999999999999']) {
+    test('AUTH_TOKEN_EXPIRATION=$value is refused by name', () {
+      expect(
+        () => AuthConfig.fromEnv(Env.fromMap({'AUTH_TOKEN_EXPIRATION': value})),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('AUTH_TOKEN_EXPIRATION'), contains(value)),
+          ),
+        ),
+      );
+    });
+  }
+
   test('jwt guard and multi-guard auth:token,jwt', () async {
     final jwt = await app.run(() => Auth.issueJwt(ana));
     final me = await get('/jwt-me', token: jwt);

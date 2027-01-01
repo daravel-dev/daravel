@@ -93,6 +93,10 @@ pun.
   bukan `128M`, dan `--max-time=3600`, bukan `1h`. Dulu worker dengan nilai yang bukan angka berjalan
   tanpa batas itu, tanpa pemberitahuan; kini ia menyebutkannya dan berakhir dengan exit code 64 sebelum
   job pertamanya. `--sleep` dan `--max-time` boleh berupa pecahan detik, `--sleep=0.5`.
+- **Tulis `AUTH_TOKEN_EXPIRATION` sebagai jumlah menit, atau `0` bila tanpa masa berlaku.** Nilai di bawah
+  0, atau di atas 4000000000, menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa.
+  Dengan `0`, yang dulu membuat semua token ditolak lalu dihapus, token kini berlaku sampai
+  `expires_at`-nya sendiri, seperti di Sanctum.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.

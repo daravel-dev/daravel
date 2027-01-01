@@ -80,6 +80,9 @@ Look at these first. No compiler and no start reports them:
   `--memory=128`, not `128M`, and `--max-time=3600`, not `1h`. A worker with a number that is none ran
   without that limit, and nobody was told; now it says so and ends with exit code 64 before its first job.
   `--sleep` and `--max-time` take a fraction of a second, `--sleep=0.5`.
+- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0, or above
+  4000000000, stops the start: `pruneExpired()` took every token for expired. With `0`, which was refused
+  to every token and pruned them all, tokens count until their own `expires_at` now, as in Sanctum.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
