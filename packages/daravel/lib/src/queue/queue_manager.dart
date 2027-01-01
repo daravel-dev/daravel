@@ -3105,9 +3105,13 @@ final class QueueWorker {
   /// Completed by [stop] or [reassign] while the worker waits for work.
   Completer<void>? _idle;
 
+  /// Whether that wait is the pause of an outage, which only [stop] ends: what
+  /// is away is so for the jobs of other queues too.
+  bool _isOutage = false;
+
   void _wakeIdle() {
     final idle = _idle;
-    if (idle != null && !idle.isCompleted) {
+    if (idle != null && !idle.isCompleted && (_stop || !_isOutage)) {
       idle.complete();
     }
   }
@@ -3123,8 +3127,9 @@ final class QueueWorker {
   /// Polls [queues] (in priority order) from the next job on, instead of
   /// [WorkerOptions.queues]: for a supervisor moving workers between queues
   /// (`daravel_horizon`'s auto-scaling). The job running finishes first; an
-  /// idle worker polls the new queues at once. Called before [run], it
-  /// replaces the queues that run starts with.
+  /// idle worker polls the new queues at once, one that waits as something is
+  /// away after that wait. Called before [run], it replaces the queues that run
+  /// starts with.
   void reassign(List<String> queues) {
     _queues = List<String>.unmodifiable(queues);
     _logger?.info('Worker reassigned to [${queues.join(', ')}].');
@@ -3251,7 +3256,7 @@ final class QueueWorker {
             'A job could not reach what it needs; the worker takes the next '
             'one in ${wait.inMilliseconds} ms.',
           );
-          await _idleFor(wait);
+          await _idleFor(wait, isOutage: true);
           hasWaited = true;
         }
         if (hasWaited && (_stop || isOver())) {
@@ -3337,7 +3342,7 @@ final class QueueWorker {
         ? const Duration(seconds: 1)
         : options.sleep;
     if (_errors > 0) {
-      return _idleFor(_jittered(options.sleep, _errors));
+      return _idleFor(_jittered(options.sleep, _errors), isOutage: true);
     }
     if (driver is! WakeableQueueDriver || queues.isEmpty) {
       return _idleFor(sleep);
@@ -3364,16 +3369,18 @@ final class QueueWorker {
     return wait < sleep ? sleep : wait;
   }
 
-  /// Waits for [wait], or until [stop]: the timer goes either way, which would
-  /// keep the process of a worker that has stopped alive.
-  Future<void> _idleFor(Duration wait) async {
-    _idle = Completer<void>();
-    final timer = Timer(wait, _wakeIdle);
+  /// Waits for [wait], or until [_wakeIdle]: the timer goes either way, which
+  /// would keep the process of a worker that has stopped alive.
+  Future<void> _idleFor(Duration wait, {bool isOutage = false}) async {
+    final idle = _idle = Completer<void>();
+    _isOutage = isOutage;
+    final timer = Timer(wait, idle.complete);
     try {
-      await _idle!.future;
+      await idle.future;
     } finally {
       timer.cancel();
       _idle = null;
+      _isOutage = false;
     }
   }
 

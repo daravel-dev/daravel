@@ -311,6 +311,26 @@ void main() {
     });
   }
 
+  test('a new assignment does not end the pause of an outage', () {
+    return app.run(() async {
+      await push(1);
+      await Queue.push(const Needy(9), queue: 'other');
+      down = unreachable();
+      final worker = QueueWorker(Queue.manager);
+      final running = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 600)),
+      );
+      await until(() async => await failed() == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      worker.reassign(['other']);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(begun, 1);
+      await until(() => begun == 2); // After it, and from the new queue.
+      worker.stop();
+      await running;
+    });
+  });
+
   test('with --stop-when-empty it ends, as the worker of Laravel does, and '
       'leaves the others to the next one', () {
     return app.run(() async {
