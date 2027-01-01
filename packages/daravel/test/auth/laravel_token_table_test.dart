@@ -110,6 +110,35 @@ void main() {
     await rollback();
 
     expect(await schema.hasTable(table), isTrue);
+    expect(told.single, isNot(contains('users')));
+  });
+
+  test('a rollback that leaves the tokens for another migration says what '
+      'they are too', () async {
+    await madeBySanctum('2026_03_01_101500_create_${table}_table');
+    await migrate();
+    await token();
+
+    await rollback();
+
+    expect(await db.table(table).count(), 1);
+    expect(told.single, allOf(contains('is recorded'), contains('users')));
+  });
+
+  test('a rollback beside a table of migrations that is not one of Laravel '
+      'asks it nothing', () async {
+    await migrate();
+    await schema.drop('migrations');
+    await schema.create('migrations', (table) {
+      table.id();
+      table.string('version');
+    });
+    await db.table('migrations').insert({'version': '1'});
+
+    await listening(() => migration.down(schema));
+
+    expect(await schema.hasTable(table), isFalse);
+    expect(told, isEmpty);
   });
 
   for (final (what, name, ran) in [

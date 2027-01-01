@@ -288,15 +288,21 @@ final class SchemaBuilder {
     if (!await hasTable(table)) {
       return;
     }
+    final name = grammar.wrap(table);
+    Future<bool> hasRows() async =>
+        (await _executor.select('SELECT 1 FROM $name LIMIT 1')).isNotEmpty;
+    const signsIn =
+        'Its rows sign in whoever has the id they hold: drop it too if the '
+        'table of the users is made anew. ';
     if (await _otherMaker({table, ?madeWith}, by) case final other?) {
       stderr.writeln(
         'The rollback left the table [$table], because the migration [$other] '
-        'is recorded, which may have made it. To drop it, run: '
-        '${grammar.compileDrop(table)}',
+        'is recorded, which may have made it. '
+        '${signIn && await hasRows() ? signsIn : ''}'
+        'To drop it, run: ${grammar.compileDrop(table)}',
       );
       return;
     }
-    final name = grammar.wrap(table);
     final bool filled;
     if (grammar.dialect == .postgres) {
       // One statement, so it holds the lock outside a transaction too.
@@ -312,8 +318,7 @@ final class SchemaBuilder {
       );
       filled = await hasTable(table);
     } else {
-      filled = (await _executor.select('SELECT 1 FROM $name LIMIT 1'))
-          .isNotEmpty;
+      filled = await hasRows();
       if (!filled) {
         await drop(table);
       }
@@ -321,8 +326,7 @@ final class SchemaBuilder {
     if (filled) {
       stderr.writeln(
         'The rollback left the table [$table], because it has rows. '
-        '${signIn ? 'They sign in whoever has the id they hold: drop it too '
-                  'if the table of the users is made anew. ' : ''}'
+        '${signIn ? signsIn : ''}'
         'To drop it with them, run: ${grammar.compileDrop(table)}',
       );
     }
@@ -363,9 +367,10 @@ final class SchemaBuilder {
   }
 
   /// The recorded migration, not [by], whose name says that it makes one of
-  /// [tables].
+  /// [tables]. A table of that name on a connection of its own may be that of
+  /// another tool.
   Future<String?> _otherMaker(Set<String> tables, String by) async {
-    if (!await hasTable(Migrator.table)) {
+    if (!await hasColumn(Migrator.table, 'migration')) {
       return null;
     }
     final rows = await _executor.select(
