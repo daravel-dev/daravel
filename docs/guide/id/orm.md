@@ -748,7 +748,7 @@ di MySQL dan PostgreSQL, sama seperti PDO di Laravel. `select()` sesudahnya
 mempertahankan kolom-kolom ini; di Laravel kolom itu hilang.
 
 ### Tambahan untuk relasi
-<!-- sha256:f161014e85f7 -->
+<!-- sha256:d0958582fef2 -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -775,10 +775,10 @@ dalam satu transaksi, berupa savepoint bila sudah ada transaksi terbuka: insert
 yang gagal membiarkan pivot seperti semula. Seperti di Laravel, `attached`
 memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
 dikembalikan pivot (di Laravel dengan key yang dimilikinya di sana, sehingga
-JSON-nya sebuah objek bila ada baris yang tetap), dan `'1'` adalah id `1`: id dari sebuah form bisa diberikan
-apa adanya, dan baris yang tetap ada mempertahankan kolom lainnya. Baris dalam
-jumlah banyak ditulis bertahap sesuai batas database, juga untuk `attach` dan
-`detach`.
+JSON-nya bisa berupa objek bila ada baris yang tetap), dan `'1'` adalah id
+`1`: id dari sebuah form bisa diberikan apa adanya, dan baris yang tetap ada
+mempertahankan kolom lainnya. Baris dalam jumlah banyak ditulis bertahap
+sesuai batas database, juga untuk `attach` dan `detach`.
 
 `attach`, `sync`, `syncWithoutDetaching` dan `toggle` juga menerima map berisi
 id beserta kolom pivot masing-masing: `sync([1 => ['expires' => true], 2])`

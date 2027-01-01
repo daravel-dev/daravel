@@ -729,9 +729,9 @@ await user.sync('roles', {
 one transaction, a savepoint when one is open: a failing insert leaves the pivot
 as it was. As in Laravel, `attached` lists the ids in the order given and
 `detached` in the order the pivot returned them (in Laravel with the keys they
-had there, so its JSON is an object when a row stays), and `'1'` is the id `1`: the
-ids of a form can be given as they are, and a row that stays keeps its other
-columns. Many rows go in batches the database takes, for `attach` and
+had there, so its JSON can be an object when a row stays), and `'1'` is the id
+`1`: the ids of a form can be given as they are, and a row that stays keeps its
+other columns. Many rows go in batches the database takes, for `attach` and
 `detach` too.
 
 `attach`, `sync`, `syncWithoutDetaching` and `toggle` also take a map of the
