@@ -23,7 +23,7 @@ final class ActivityLogConfig implements ConfigSection {
 
     return ActivityLogConfig(
       enabled: env.boolean('ACTIVITY_LOGGER_ENABLED', true),
-      tableName: env.string('ACTIVITY_LOGGER_TABLE_NAME', 'activity_log'),
+      tableName: optional('ACTIVITY_LOGGER_TABLE_NAME') ?? 'activity_log',
       connection: optional('ACTIVITY_LOGGER_DB_CONNECTION'),
       defaultLogName: env.string('ACTIVITY_LOGGER_DEFAULT_LOG_NAME', 'default'),
       deleteRecordsOlderThanDays: env.integer(
