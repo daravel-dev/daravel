@@ -1,0 +1,34 @@
+# Temporary: one test of the swaps, again and again, as the CI runs it.
+name: Swaps again and again (temporary)
+on:
+  push:
+    branches: [zz-tukar-138]
+permissions:
+  contents: read
+jobs:
+  swaps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/daravel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - run: |
+          sysctl net.ipv4.ip_local_port_range net.ipv4.ip_local_reserved_ports
+          ss -lntu | awk '{print $1, $5}' | sort | uniq | head -40
+          bad=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            dart test --concurrency=3 --reporter=expanded --no-color test/server/process_supervisor_swap_test.dart test/server/serve_boot_stop_test.dart test/server/serve_replacement_test.dart > out.txt 2>&1 && echo "ZZ round $i green" && continue
+            bad=$((bad + 1)); echo "ZZ round $i RED"; grep -a "FAILED" out.txt || true; grep -a -A40 "cases failed" out.txt | head -70 || true
+          done
+          echo "ZZ red $bad of 10"

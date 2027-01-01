@@ -2080,7 +2080,25 @@ void swaps(Cases cases) {
       );
       ready[port + 2] = 503;
       hangup.add(ProcessSignal.sighup);
-      await pumpUntil(() => children.length == 4);
+      await pumpUntil(
+        () => children.length == 4 || outcomes.isNotEmpty,
+        zzGoOn: true,
+      );
+      if (outcomes.isNotEmpty || children.length != 4) {
+        final sockets = await Process.run('ss', ['-tuanp']);
+        final mine = '${sockets.stdout}'
+            .split('\n')
+            .where(
+              (line) =>
+                  [for (var i = 0; i < 4; i++) ':${port + i} ']
+                      .any(line.contains),
+            )
+            .join('\n');
+        fail(
+          'ZZ port $port children ${children.length} outcomes $outcomes\n'
+          '${log.records.map((record) => '${record.time} ${record.message}').join('\n')}\n$mine',
+        );
+      }
       hangup.add(ProcessSignal.sighup);
       await pumpUntil(() => log.hasLogged(LogLevel.warning, 'already'));
       ready[port + 2] = 200;
@@ -2262,10 +2280,13 @@ void swaps(Cases cases) {
 /// Waits until [done]. Long enough for Windows, which does not refuse a
 /// connection to a port that nobody listens on but tries for 2 s: a swap
 /// looks at each of its two ports for a second before it starts anything.
-Future<void> pumpUntil(bool Function() done) async {
+Future<void> pumpUntil(bool Function() done, {bool zzGoOn = false}) async {
   final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!done()) {
     if (DateTime.now().isAfter(deadline)) {
+      if (zzGoOn) {
+        return;
+      }
       fail('timed out waiting');
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
