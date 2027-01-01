@@ -33,14 +33,14 @@ void main() {
     String description, {
     required FutureOr<void> Function() body,
     required FutureOr<void> Function() after,
-    void Function()? before,
+    FutureOr<void> Function()? before,
   }) => group(description, () {
     late void Function() putDisksBack;
     var ran = false;
     setUpAll(
-      () => db.app.run(() {
+      () => db.app.run(() async {
         putDisksBack = Storage.manager.hold();
-        before?.call();
+        await before?.call();
       }),
     );
     tearDownAll(
@@ -104,9 +104,13 @@ void main() {
     );
   });
 
+  late HttpFake shared;
   testThen(
     'Http.fake() of a setUpAll stays, without what a test added',
-    before: () => Http.fake({'*a.test/*': Http.response('shared')}),
+    before: () async {
+      shared = Http.fake({'*a.test/*': Http.response('shared')});
+      await Http.get('http://a.test/before');
+    },
     body: () async {
       expect((await Http.get('http://a.test/')).body, 'shared');
       Http.fake({
@@ -117,6 +121,10 @@ void main() {
       expect((await Http.get('http://a.test/')).body, 'own');
     },
     after: () async {
+      expect(
+        [for (final sent in shared.sent()) '${sent.url}'],
+        ['http://a.test/before'],
+      );
       expect((await Http.get('http://a.test/')).body, 'shared');
       expect((await Http.get('http://b.test/')).body, isEmpty);
     },
