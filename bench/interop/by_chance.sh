@@ -24,6 +24,7 @@ PARTS=${PARTS:-validation query write}
 SEED=${SEED:-$(date +%Y%m%d)}
 CASES=${CASES:-3000}
 SECONDS_EACH=${SECONDS_EACH:-300}
+DART_IMAGE=${DART_IMAGE:-dart:stable}
 . "$REPO/bench/interop/laravel_image.sh"
 
 # Created here first: a directory Docker creates for a mount is root's.
@@ -71,7 +72,7 @@ for major in $VERSIONS; do
   # Laravel's image, with the drivers of the servers, and Dart beside PHP.
   image_for "$major" && timeout 900 docker build --network=host -q -t "$image" - >/dev/null <<DOCKER || {
 FROM daravel-interop-laravel-$major
-COPY --from=dart:stable /usr/lib/dart /usr/lib/dart
+COPY --from=$DART_IMAGE /usr/lib/dart /usr/lib/dart
 ENV PATH="/usr/lib/dart/bin:\$PATH"
 RUN apt-get update -qq && apt-get install -qq -y libpq-dev >/dev/null && docker-php-ext-install pdo_pgsql pdo_mysql >/dev/null
 DOCKER

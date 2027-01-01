@@ -33,8 +33,10 @@ final class QueriesByChance implements Chance {
 
   Case _any(Random random) {
     final shape = random.nextInt(100);
-    return shape < 78
+    return shape < 68
         ? _ofModels(random)
+        : shape < 78
+        ? _plain(random)
         : shape < 88
         ? _grouped(random)
         : shape < 94
@@ -83,10 +85,11 @@ final class QueriesByChance implements Chance {
       ]);
     }
     if (random.chance(12)) {
-      // Without its cast, a fraction is what the driver of each side makes.
+      // Without its cast, a fraction or JSON is what the driver of each side
+      // makes of it.
       final aliased = [
         for (final MapEntry(:key, :value) in table.columns.entries)
-          if (value != Holds.fraction) key,
+          if (value != Holds.fraction && value != Holds.json) key,
       ];
       steps.add([
         'select',
@@ -102,6 +105,27 @@ final class QueriesByChance implements Chance {
       steps.add(_order(random, from));
     }
     return _case(from, 'model', steps, _end(random, from, steps));
+  }
+
+  /// The rows as the database has them: dates, decimals and booleans without a
+  /// cast. What a driver makes of JSON and of a double is another matter
+  /// (database.md, "JSON columns").
+  Case _plain(Random random) {
+    final from = random.one(const ['users', 'posts', 'comments', 'tags']);
+    final steps = <Step>[
+      for (var i = random.from(0, 4); i > 0; i--) _where(random, from, 0),
+      [
+        'select',
+        [
+          for (final MapEntry(:key, :value)
+              in ChanceTable.all[from]!.columns.entries)
+            if (value != Holds.json && key != 'rating') key,
+        ],
+      ],
+      if (random.chance(40)) _order(random, from),
+    ];
+    final end = _end(random, from, steps);
+    return _case(from, 'table', steps, end.first == 'chunk' ? ['get'] : end);
   }
 
   Step _order(Random random, String from) {
@@ -697,6 +721,13 @@ final class QueriesByChance implements Chance {
         )) {
       return false;
     }
+    // Laravel gives the first column of the row for the one that is asked for.
+    if (select != null &&
+        one['as'] == 'table' &&
+        end.first == 'value' &&
+        select.first != end[1]) {
+      return false;
+    }
     if (select != null && one['as'] == 'model') {
       // orm.md: the keys of a relation are selected with it, and what
       // `withCount` adds stays when a `select` comes behind it.
@@ -1015,6 +1046,23 @@ final class QueriesByChance implements Chance {
       'first' => await query.first(),
       'count' => await query.count(),
       'exists' => await query.exists(),
+      'doesntExist' => await query.doesntExist(),
+      'avg' => await query.avg(at(0)!),
+      'min' => await query.min(at(0)!),
+      'max' => await query.max(at(0)!),
+      'value' => await query.value<Object>(at(0)!),
+      'simplePaginate' => await query.simplePaginate(
+        perPage: at(0)! as int,
+        page: at(1)! as int,
+        path: '/list',
+      ),
+      'cursorPaginate' => await _toTheEnd(
+        (cursor) => query.cursorPaginate(
+          perPage: at(0)! as int,
+          cursor: cursor,
+          path: '/list',
+        ),
+      ),
       'sum' => await query.sum(at(0)!),
       'pluck' => await query.pluck(at(0)!, at(1)),
       'paginate' => await query.paginate(
@@ -1065,31 +1113,13 @@ final class QueriesByChance implements Chance {
           path: '/list',
         );
       case 'cursorPaginate':
-        // To the last page, and one back.
-        final pages = <Object?>[];
-        Cursor? cursor;
-        for (var i = 0; i < 12; i++) {
-          final page = await query.cursorPaginate(
+        return _toTheEnd(
+          (cursor) => query.cursorPaginate(
             perPage: at(0)! as int,
             cursor: cursor,
             path: '/list',
-          );
-          pages.add(await _written(page));
-          cursor = Cursor.decode(page.nextCursor?.encode());
-          if (cursor == null) {
-            final back = Cursor.decode(page.previousCursor?.encode());
-            if (back != null) {
-              final before = await query.cursorPaginate(
-                perPage: at(0)! as int,
-                cursor: back,
-                path: '/list',
-              );
-              pages.add(await _written(before));
-            }
-            break;
-          }
-        }
-        return pages;
+          ),
+        );
       case 'chunk':
         final pages = <Object?>[];
         await query.chunk(at(0)! as int, (models, page) {
@@ -1100,6 +1130,27 @@ final class QueriesByChance implements Chance {
       default:
         throw StateError('No end: $name');
     }
+  }
+
+  /// The pages to the last one, and one back.
+  static Future<Object?> _toTheEnd(
+    Future<CursorPaginator<Object?>> Function(Cursor? cursor) page,
+  ) async {
+    final pages = <Object?>[];
+    Cursor? cursor;
+    for (var i = 0; i < 12; i++) {
+      final one = await page(cursor);
+      pages.add(await _written(one));
+      cursor = Cursor.decode(one.nextCursor?.encode());
+      if (cursor == null) {
+        final back = Cursor.decode(one.previousCursor?.encode());
+        if (back != null) {
+          pages.add(await _written(await page(back)));
+        }
+        break;
+      }
+    }
+    return pages;
   }
 
   // ------------------------------------------------------------- comparing
@@ -1118,12 +1169,23 @@ final class QueriesByChance implements Chance {
       (step) =>
           (step as List).first == 'orderBy' && '${step[1]}'.endsWith('id'),
     );
-    final theirs = _comparable(laravel, end, isOrdered);
-    final ours = _comparable(daravel, end, isOrdered);
+    final inOrder = {
+      for (final step in one['steps']! as List)
+        if (step case ['with', final Map<String, Object?> constrained])
+          for (final MapEntry(key: relation, :value) in constrained.entries)
+            if (jsonEncode(value).contains('"orderBy"')) relation,
+    };
+    final theirs = _comparable(laravel, end, isOrdered, inOrder);
+    final ours = _comparable(daravel, end, isOrdered, inOrder);
     return sameJson(theirs, ours) ? null : 'the answer of $end';
   }
 
-  static Object? _comparable(Object? said, String end, bool isOrdered) {
+  static Object? _comparable(
+    Object? said,
+    String end,
+    bool isOrdered,
+    Set<String> inOrder,
+  ) {
     final value = said is Map && said.length == 1 && said.containsKey('is')
         ? said['is']
         : said;
@@ -1131,36 +1193,51 @@ final class QueriesByChance implements Chance {
       final number = num.tryParse('$value');
       return number?.toDouble().toStringAsPrecision(10) ?? value;
     }
-    final held = _related(value);
+    final held = _related(value, inOrder);
     return !isOrdered && held is List
         ? ([for (final item in held) jsonEncode(item)]..sort())
         : held;
   }
 
-  /// [value] with the rows of each relation by their id: a relation without an
-  /// order has none.
-  static Object? _related(Object? value) => switch (value) {
-    final List<Object?> list => [for (final item in list) _related(item)],
-    final Map<Object?, Object?> map => {
-      // One order of the keys, for what is compared as text.
-      for (final MapEntry(:key, :value)
-          in map.entries.toList()
-            ..sort((a, b) => '${a.key}'.compareTo('${b.key}')))
-        key:
-            const {'posts', 'tags', 'comments'}.contains(key) &&
-                value is List &&
-                value.every((row) => row is Map && row['id'] is int)
-            // Twice the same row has a pivot of its own each.
-            ? ([for (final row in value) _related(row)! as Map]..sort(
-                (a, b) => switch ((a['id'] as int) - (b['id'] as int)) {
-                  0 => jsonEncode(a).compareTo(jsonEncode(b)),
-                  final order => order,
-                },
-              ))
-            : _related(value),
-    },
-    _ => value,
-  };
+  static final RegExp _aggregate = RegExp('_(sum|avg|min|max)_');
+
+  /// [value] with the rows of each relation by their id: a relation that is
+  /// not loaded [inOrder] has none, and one with a pivot may have a row twice,
+  /// with a pivot of its own each. PHP's driver of PostgreSQL gives a fraction
+  /// as a text before PHP 8.4, so what `withSum` and the like add is read as a
+  /// number.
+  static Object? _related(Object? value, Set<String> inOrder) =>
+      switch (value) {
+        final List<Object?> list => [
+          for (final item in list) _related(item, inOrder),
+        ],
+        final Map<Object?, Object?> map => {
+          // One order of the keys, for what is compared as text.
+          for (final MapEntry(:key, :value)
+              in map.entries.toList()
+                ..sort((a, b) => '${a.key}'.compareTo('${b.key}')))
+            key:
+                const {'posts', 'tags', 'comments'}.contains(key) &&
+                    value is List &&
+                    value.every(
+                      (row) =>
+                          row is Map &&
+                          row['id'] is int &&
+                          (!inOrder.contains(key) || row.containsKey('pivot')),
+                    )
+                ? ([for (final row in value) _related(row, inOrder)! as Map]
+                    ..sort(
+                      (a, b) => switch ((a['id'] as int) - (b['id'] as int)) {
+                        0 => jsonEncode(a).compareTo(jsonEncode(b)),
+                        final order => order,
+                      },
+                    ))
+                : _aggregate.hasMatch('$key')
+                ? num.tryParse('$value')?.toDouble() ?? value
+                : _related(value, inOrder),
+        },
+        _ => value,
+      };
 
   // ---------------------------------------------------------------- smaller
 
