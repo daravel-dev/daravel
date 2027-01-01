@@ -292,14 +292,16 @@ final class IdempotentMiddleware implements Middleware {
         container.tryMake<HttpKernel>()?.defaultTimeout ??
         Duration.zero;
     final longest = timeout > lockFor * 30 ? timeout : lockFor * 30;
-    final heartbeat = _keepAlive(lock, held, longest, (why) {
-      if (running) {
-        logger?.warning(
-          'Idempotency: the lock of a running request expired$why; a repeat '
-          'of it can run beside it.',
-        );
-      }
-    });
+    Timer extend({bool atOnce = false}) =>
+        _keepAlive(lock, held, longest, atOnce: atOnce, (why) {
+          if (running) {
+            logger?.warning(
+              'Idempotency: the lock of a running request expired$why; a '
+              'repeat of it can run beside it.',
+            );
+          }
+        });
+    var heartbeat = extend();
     Future<void> giveBack() async {
       heartbeat.cancel();
       try {
@@ -405,6 +407,10 @@ final class IdempotentMiddleware implements Middleware {
           held
             ..stop()
             ..reset();
+          if (!heartbeat.isActive) {
+            // It took longer than that. The lock may not have run out yet.
+            heartbeat = extend(atOnce: true);
+          }
           Future<void> write() =>
               _write(cache, record, value, replaces: isForOthers);
           if (await _store(write, longest, logger)) {
@@ -605,14 +611,15 @@ final class IdempotentMiddleware implements Middleware {
   /// [onLost] is told why. A no that comes after the next beat has asked is
   /// none: the store may have taken so long that it could not say yes any
   /// more, and that beat is told. Not cancelled with the request: its handler
-  /// runs on.
+  /// runs on. [atOnce]: the first time now, and not after a [_beat].
   Timer _keepAlive(
     Lock lock,
     Stopwatch held,
     Duration longest,
-    void Function(String why) onLost,
-  ) {
-    return LockExtensions.periodic(_beat, (timer) async {
+    void Function(String why) onLost, {
+    bool atOnce = false,
+  }) {
+    Future<void> extend(Timer timer) async {
       final beat = timer.tick;
       if (held.elapsed >= longest) {
         timer.cancel();
@@ -634,7 +641,13 @@ final class IdempotentMiddleware implements Middleware {
       } on Object {
         // The next beat.
       }
-    });
+    }
+
+    final timer = LockExtensions.periodic(_beat, extend);
+    if (atOnce) {
+      unawaited(extend(timer));
+    }
+    return timer;
   }
 
   /// Whether [response] ends the matter. A refusal (4xx, also one rendered

@@ -125,6 +125,23 @@ void main() {
     await givesTheFirstAnswer();
   });
 
+  test('so it does after a handler that ended when the lock was extended no '
+      'more, and had not run out yet', () async {
+    final first = send();
+    for (final refresh in await refreshesUnderWay(1)) {
+      refresh.complete(true);
+    }
+    // By the clock of the lock no time passes.
+    await Future<void>.delayed(const Duration(milliseconds: 3200));
+    store.refusesWrites = true;
+    gate.complete();
+    expect((await first).status, 503, reason: 'its time was over before');
+    await staysTaken(const Duration(milliseconds: 500));
+    store.refusesWrites = false;
+    await lockTime(const Duration(milliseconds: 1500));
+    await givesTheFirstAnswer();
+  });
+
   test('a late no to one turn of the extension does not end it, when a later '
       'turn has extended the lock', () async {
     final first = send();

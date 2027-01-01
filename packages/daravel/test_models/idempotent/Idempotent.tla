@@ -168,14 +168,17 @@ Cancel(r) ==
     /\ s' = Later(Mishap(s), r, "free")
 
 \* The handler answers: a 4xx [no], which gives the key back, or an answer (a 5xx
-\* is one) that can be kept, or cannot.
+\* is one) that can be kept, or cannot. The heart of one that took too long beats
+\* again then, when its lock has not run out yet.
 Answers(r) ==
     /\ s.at[r] = "work"
     /\ \E a \in {"no","full","bare"} :
          s' = IF a = "no"
               THEN [Go(Say(s, r, "own"), r, "free") EXCEPT !.did[r] = "refused",
                                                            !.lost[r] = ""]
-              ELSE [Go(s, r, "add") EXCEPT !.did[r] = "final", !.ans[r] = a]
+              ELSE [Go(s, r, "add") EXCEPT
+                      !.did[r] = "final", !.ans[r] = a,
+                      !.heart[r] = IF @ = "long" /\ Mine(s, r) THEN "on" ELSE @]
 
 \* IdempotentMiddleware._write: 'add', and when something is there a look at what.
 \* The first record stays; no record, or one that has ended, is written over.
@@ -248,7 +251,8 @@ Expire(k) ==
     IN /\ q # 0 /\ ~Extended(s, q)
        /\ s' = Freed(s, k, CASE s.dead[q] -> "died" [] s.stood[q] -> "stood"
                              [] ~LocksUp(s) -> "away"
-                             [] s.heart[q] = "long" -> "long" [] OTHER -> "")
+                             [] s.heart[q] = "long" /\ s.at[q] = "work" -> "long"
+                             [] OTHER -> "")
 \* The time of a record ends: the key is as new.
 Ends(k) ==
     /\ s.rec[k].kind \in {"full","bare","bad","mark"} /\ Can(s, "end")

@@ -47,6 +47,8 @@ mutant 'and so is a no that comes when a later turn has asked' Fails Guarded \
   's/^Fatal == {}/Fatal == {"late"}/'
 mutant 'the time of the handler counts for the extension while the answer waits' Fails Guarded \
   '/^GiveUp(r)/,/^$/s/\[Lose(.*\]$/[s EXCEPT !.heart[r] = "off"]/'
+mutant 'nor does it go on after a handler that took longer' Fails Guarded \
+  's/IF @ = "long" \/\\ Mine(s, r) THEN "on" ELSE @/@/'
 mutant 'the key is given back before the answer is kept' Fails Guarded \
   's/ELSE \[Go(s, r, "add")/ELSE [Go(Freed(s, Id(s, r), ""), r, "add")/'
 mutant 'an answer that cannot be kept leaves no record' Fails Guarded \

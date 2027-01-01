@@ -31,11 +31,11 @@ cores of a laptop `check.sh` took a minute and a half, `mutants.sh` two minutes 
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `Fails` | 171,790 | two requests; two things go wrong, of all below but the last two |
+| `Fails` | 137,234 | two requests; two things go wrong, of all below but the last two |
 | `Others` | 22,136 | three requests, some with another body or of another user; nothing goes wrong |
 | `Clocks` | 6,808 | two requests; the clocks of some nodes are far ahead; a call fails |
 | `Damage` | 22,900 | three requests; two of: a node dies, a record is damaged, its time ends |
-| `Live` | 12,178 | two requests; a node dies or the store is away; that things go on |
+| `Live` | 9,946 | two requests; a node dies or the store is away; that things go on |
 
 ## Reading the steps
 
@@ -103,7 +103,7 @@ guide names them (`docs/guide/routing.md`, "It is not exactly-once"):
 
 ## What it showed
 
-Three mistakes in the code, which are mutants now, and tests in
+Four mistakes in the code, which are mutants now, and tests in
 `test/http/idempotent_guard_test.dart` and `test/cache/lock_refresh_test.dart`:
 
 - The time for which the lock is extended was counted from its beginning, and
@@ -112,6 +112,9 @@ Three mistakes in the code, which are mutants now, and tests in
 - A no to one turn of the extension ended it, also when a later turn had asked
   meanwhile and was told yes, before that no or after it: the stores say no when a
   yes took as long as the lock lasts.
+- A handler that ended when the lock was extended no more, and had not run out yet,
+  wrote its answer without an extension. The model had not shown it: `long` was a
+  reason for the loss at any time there, and is one only while the handler runs now.
 - With the `file` store one failure to write the lock file gave back the half of
   the lock that the isolates of the process share. The next turn was a no.
 
