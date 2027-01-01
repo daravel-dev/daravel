@@ -3250,8 +3250,9 @@ final class QueueWorker {
             _logger?.info('Restart requested; worker stopping.');
             return 1;
           }
-          markKnown = true;
-          restartMark = restart;
+          if (!markKnown) {
+            (markKnown, restartMark) = (true, restart);
+          }
         }
         // The store may have taken its time to answer.
         if (isLast || isOver()) {

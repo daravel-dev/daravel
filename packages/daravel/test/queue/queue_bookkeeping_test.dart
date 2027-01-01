@@ -496,6 +496,37 @@ void main() {
     });
   }
 
+  test('a worker goes on when the restart that it knew of is not told for a '
+      'while', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      // As a store that gives null while it cannot be reached.
+      const signal = 'daravel:queue:restart';
+      await flaky.inner.forever(signal, 10);
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (!key.contains('restart')) {
+          return;
+        }
+        switch (++reads) {
+          case 2:
+            await flaky.inner.forget(signal);
+          case 3:
+            await flaky.inner.forever(signal, 10);
+          case 4:
+            await Queue.push(const Plain('of this release'));
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final code = await worker
+          .run(
+            const WorkerOptions(sleep: Duration(milliseconds: 5), maxJobs: 1),
+          )
+          .timeout(const Duration(seconds: 5));
+      expect((code, worker.processed), (0, 1));
+    });
+  });
+
   test('a worker that could not read the restart signal as it began goes on '
       'when the last restart was before that', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
