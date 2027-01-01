@@ -1436,9 +1436,10 @@ Object? adaptValue(
         null => _cutSecond(value, t, dialect),
         final moment => adaptValue(moment, type, dialect),
       },
-      DateTime() => value.subtract(
-        Duration(microseconds: _microsBeyond(value, t, dialect)),
-      ),
+      DateTime() => switch (_microsBeyond(value, t, dialect)) {
+        0 => value,
+        final beyond => value.subtract(Duration(microseconds: beyond)),
+      },
       _ => value,
     };
   }
@@ -1550,9 +1551,12 @@ String _cutSecond(String value, String type, SqlDialect dialect) {
 }
 
 /// The microseconds of [value] that a column of [type] has no digits for.
-int _microsBeyond(DateTime value, String type, SqlDialect dialect) =>
-    (value.millisecond * 1000 + value.microsecond) %
-    pow(10, 6 - (_digitsOfSecond(type, dialect) ?? 6)).toInt();
+int _microsBeyond(DateTime value, String type, SqlDialect dialect) {
+  final micros = value.millisecond * 1000 + value.microsecond;
+  return micros == 0
+      ? 0
+      : micros % pow(10, 6 - (_digitsOfSecond(type, dialect) ?? 6)).toInt();
+}
 
 /// [micros] as the digits behind a second, cut to those that a column of
 /// [type] keeps.
