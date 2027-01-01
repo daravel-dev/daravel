@@ -562,7 +562,7 @@ final class ExceptionHandler {
   }
 
   /// Whether [error] is one of [unavailable], or is around one.
-
+  @internal
   bool isUnavailable(Object error) => _unavailableCause(error) != null;
 
   /// The error that means [unavailable]: [error], or what a package's error

@@ -103,7 +103,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:d0cc001e8eaf -->
+<!-- sha256:72517da13a16 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -465,7 +465,7 @@ tidak ikut mengompilasi CLI.
 | `cache:prune-stale-tags [--store]` | Membuang key yang sudah kedaluwarsa dari daftar tag |
 
 ## Jaminan
-<!-- sha256:690deae3b683 -->
+<!-- sha256:39dc3f6899e9 -->
 
 - **Pembacaan cache fail-open:** saat Redis mati, pembacaan dianggap miss
   dan aplikasi menjawab dari sumber aslinya. `Cache.remember`,

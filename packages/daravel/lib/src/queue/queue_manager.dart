@@ -396,14 +396,15 @@ final class JobProcessor {
 
   /// Whether an error says that something a job needs is away for now, as the
   /// application answers it with a 503 (`exceptions.unavailable`).
-
+  @internal
   bool Function(Object error) isAway = _isUnreachable;
+
   static bool _isUnreachable(Object error) =>
       error is DatabaseUnreachableException;
 
   /// How many attempts ended with such an error. The worker waits when it
   /// grows: the next job would fail for the same reason.
-
+  @internal
   int outages = 0;
 
   /// How long a release has while the handler still runs.
