@@ -551,7 +551,7 @@ waktunya dihitung sejak store itu kembali:
 |---|---|---|---|
 | PostgreSQL dimatikan atau di-restart | 0,3 detik | 1,6 detik | `503` dengan `Retry-After` |
 | koneksi PostgreSQL diakhiri | 0 | 0,5 detik | paling banyak 2 request dengan `503`; pool membuka koneksi baru |
-| PostgreSQL membeku 1 sampai 8 detik | 0 | 3,2 detik | request menunggu, lalu dijawab |
+| PostgreSQL membeku 1 sampai 8 detik | 0 | 3,2 detik | request menunggu, lalu dijawab; begitu semua koneksi pool dipegang request yang menunggu, request baru mendapat `503` dengan `Retry-After` ([alasannya](#pool-yang-tidak-memberi-koneksi-sama-sekali)) |
 | Redis dimatikan | 0 | 0,7 detik | `503` untuk penulisan dengan key dan untuk yang mengirim job; pembacaan tetap jalan |
 | Redis membeku 1 sampai 8 detik | 0 | 0,9 detik | sama, setelah timeout perintahnya |
 
@@ -1954,7 +1954,7 @@ start. Dengan `HTTP_NATIVE_BACKEND=core` server memberi satu peringatan lalu
 melayani dengan `dart:io`. `dartisan doctor` menyebutkannya lebih dulu.
 
 Core ini lebih dekat ke `dart:io` daripada `relic`:
-`Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`
+body request, method yang tidak umum, dan batas `HTTP_MAX_*`
 berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
 chunked serta baris kosong sebelum sebuah request.
 `HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
@@ -1968,13 +1968,20 @@ menghitung sendiri. Yang sengaja berbeda:
   dilanjutkan di baris berikutnya; baris di head yang hanya diakhiri LF;
   target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
-  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
+  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; byte di
+  luar ASCII di target (`/é` alih-alih `/%C3%A9`); daftar di
   `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa
   berbeda pendapat tentang isi request seperti itu, dan begitulah sebuah
   request diselundupkan melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
 - **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`
   untuk head yang tidak tiba dalam `HTTP_REQUEST_TIMEOUT`, dan `431` untuk
   head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
+- **`Expect: 100-continue` dijawab** dengan `100 Continue` ketika route mulai
+  membaca body-nya, jadi request yang ditolak sebelum itu (sebuah `404`, sebuah
+  `413` untuk panjang yang dideklarasikan) hanya mendapat jawabannya. `dart:io`
+  tidak mengirimnya, dan klien mengirim body-nya setelah menunggu sebentar.
+- **Jawaban tidak menunggu body** yang tidak dibaca route-nya. `dart:io` memberi
+  body sampai 256 KiB waktu paling lama satu detik untuk tiba, baru menjawab.
 - **Klien yang tidak mengirim apa pun dari body request** selama
   `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
   panjang atau tidak ada. Setelah itu, atau setelah chunk yang tidak masuk
