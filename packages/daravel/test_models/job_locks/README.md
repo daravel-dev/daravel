@@ -18,7 +18,7 @@ then `dart run tool/models.dart --stamp=job_locks`.
 ./check.sh                       # every configuration
 ./check.sh UniqueOne             # one
 ./check.sh UniqueOne Single      # one property of it, with a shortest trace if broken
-./mutants.sh                     # each of 19 mistakes must be found
+./mutants.sh                     # each of 20 mistakes must be found
 ./witnesses.sh                   # the interesting ends can be reached
 ```
 
@@ -30,8 +30,8 @@ two to three minutes and `witnesses.sh` two.
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `UniqueOne` | 37,519 | three dispatches, each in a transaction or not, two workers; one thing goes wrong; the queue and the locks in one database |
-| `UniqueTwo` | 117,018 | two dispatches, two workers; two things go wrong; the locks elsewhere |
+| `UniqueOne` | 33,135 | three dispatches, each in a transaction or not, two workers; one thing goes wrong; the queue and the locks in one database |
+| `UniqueTwo` | 83,509 | two dispatches, two workers; two things go wrong; the locks elsewhere |
 | `Overlap` | 73,749 | two jobs, two workers, two tries; one thing goes wrong |
 | `Live` | 19,572 | the same; a process dies or a handler is late; that things go on |
 
