@@ -178,6 +178,13 @@ const List<Case> cases = <Case>[
     detached: true,
   ),
   Case(
+    'HEAD of a stream with a negative length',
+    'HEAD /negative-length-stream',
+    status: 200,
+    length: 0,
+    bare: true,
+  ),
+  Case(
     'a stream with a negative length',
     'GET /negative-length-stream',
     status: 200,

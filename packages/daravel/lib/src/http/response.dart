@@ -740,7 +740,9 @@ final class Response {
       status: status,
       headers: headers.copy(),
       body: switch (body) {
-        StreamBody() when length == null => const EmptyBody._unsized(),
+        StreamBody() when length == null || length < 0 =>
+          const EmptyBody._unsized(),
+        EmptyBody(_isUnsized: true) => body, // Taken away before.
         _ => const EmptyBody(),
       },
       contentLengthOverride: length,
@@ -979,7 +981,8 @@ final class Response {
       !_statusHasBody ||
       switch (body) {
         EmptyBody(_isUnsized: final unsized) => unsized,
-        StreamBody(:final contentLength) => head && contentLength == null,
+        StreamBody(:final contentLength) =>
+          head && (contentLength == null || contentLength < 0),
         BytesBody() => false,
       };
 

@@ -417,6 +417,13 @@ void main() {
       final streamed = await fake.send(_FakeExchange('HEAD', '/stream'));
       expect(streamed.hasBody, isFalse);
       expect(streamed.contentLength, isNull);
+      // Nor when a middleware took the body away before the kernel does.
+      final twice = Response.stream(
+        const Stream<List<int>>.empty(),
+        contentType: 'text/plain',
+      ).withoutBody().withoutBody().toTransport(head: true, close: false);
+      expect(twice.hasBody, isFalse);
+      expect(twice.contentLength, isNull);
     });
 
     test('HEAD: what the engine answers itself has no body either', () async {
