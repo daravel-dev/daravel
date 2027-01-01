@@ -1089,6 +1089,7 @@ final class Request {
   Stream<List<int>> _guarded(Stream<List<int>> source) {
     StreamSubscription<List<int>>? subscription;
     var refused = false;
+    var ended = false;
     var total = 0;
     final controller = StreamController<List<int>>(sync: true);
     final held = BodyChunks();
@@ -1174,6 +1175,7 @@ final class Request {
               }
             },
             onDone: () {
+              ended = true;
               _ofBody.abortRead = null;
               if (total == 0) {
                 // There was none.
@@ -1204,7 +1206,17 @@ final class Request {
           return null;
         }
         _ofBody.abortRead = null;
-        return subscription!.cancel();
+        if (ended) {
+          return subscription!.cancel();
+        }
+        // Whoever read it has seen enough. To cancel the rest would end the
+        // connection, and the answer with it.
+        refused = true;
+        _refuseRest(subscription!);
+        if (subscription!.isPaused) {
+          subscription!.resume();
+        }
+        return null;
       };
     return controller.stream;
   }
@@ -1259,9 +1271,23 @@ final class Request {
   }
 
   /// Whether the body went over [maxBodyBytes] while it was read (a
-  /// chunked body, or one longer than it declared): the rest is still on
-  /// the connection, so the server answers and then closes it.
+  /// chunked body, or one longer than it declared), or whoever read it stopped
+  /// before its end: the rest is still on the connection, so the server
+  /// answers and then closes it.
   bool get bodyRefusedWhileReading => _bodyOrNull?.refusedRest != null;
+
+  /// Throws the rest of it away however much that is, while a streamed answer is
+  /// written: a client that sends all before it reads takes nothing of that as
+  /// long as the body is paused.
+  @internal
+  void passRefusedBody() {
+    // Cancelled by [releaseRefusedBody].
+    // ignore: cancel_subscriptions
+    final rest = _bodyOrNull?.refusedRest?..onData((_) {});
+    if (rest != null && rest.isPaused) {
+      rest.resume();
+    }
+  }
 
   /// Cancels the body [bodyRefusedWhileReading] kept, which ends the
   /// connection: only once the response has been written and flushed (a

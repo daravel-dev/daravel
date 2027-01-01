@@ -243,8 +243,13 @@ void main() {
     source.add([1]);
     await pumpEventQueue();
     await reading.cancel();
+    // What is left of it is the server's from here on, to close behind the
+    // answer.
+    expect(request.bodyRefusedWhileReading, isTrue);
+    await request.releaseRefusedBody();
     request.abortBodyRead(const PayloadTooLargeHttpException());
     expect(request.bodyRefusedWhileReading, isFalse);
+    expect(errors, isEmpty);
   });
 
   test('two who ask at the same moment get the same body', () async {

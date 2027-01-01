@@ -51,6 +51,19 @@ void main() {
                 throw StateError('half way');
               }(), contentType: 'text/plain'),
             );
+            router.post('/begun', (request) async {
+              await for (final _ in request.bodyStream()) {
+                break;
+              }
+              return 'enough';
+            });
+            router.post('/begun/stream', (request) async {
+              await request.bodyStream().first;
+              return Response.stream(
+                Stream.value(utf8.encode('streamed')),
+                contentType: 'text/plain',
+              );
+            });
             router.post(
               '/upstream',
               (request) => Response.stream(() async* {
@@ -326,6 +339,23 @@ void main() {
     expect(engine.writeFailures, 1);
     expect(log.records.single.message, contains('half way'));
   });
+
+  for (final (path, end) in const [
+    ('/begun', 'enough'),
+    ('/begun/stream', '\r\n8\r\nstreamed\r\n0\r\n\r\n'),
+  ]) {
+    test(
+      'a handler that stops reading the body half way is heard: $path',
+      () async {
+        final engine = await serve();
+        final reply = await largePost(engine, path);
+        expect(reply, startsWith('HTTP/1.1 200'));
+        expect(reply, endsWith(end));
+        await waitFor(() => engine.inFlight == 0, 'the slot is released');
+        expect(log.records, isEmpty);
+      },
+    );
+  }
 
   test('a streamed answer whose own source loses a connection is told of: it '
       'is not the client that left', () async {

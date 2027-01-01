@@ -3924,6 +3924,9 @@ final class ServerEngine {
                       // answer then, and the client is told.
                       raw!.response.persistentConnection = false;
                     }
+                    if (refused) {
+                      request.passRefusedBody();
+                    }
                     final givenUp = RequestFramingSocket.givenUp;
                     await _write(response, raw!, connection);
                     if (RequestFramingSocket.givenUp != givenUp) {
