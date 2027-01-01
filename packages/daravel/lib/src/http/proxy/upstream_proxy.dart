@@ -123,6 +123,18 @@ final class UpstreamProxy {
     );
   }
 
+  static void _requireBody(Request request) {
+    if (request.isBodySpent) {
+      throw StateError(
+        'The body of ${request.methodText} ${request.path} cannot go on to the '
+        'upstream: a middleware has read it before, as a multipart form or '
+        'with bodyStream(), and it is not kept. Let the middleware pass over '
+        'the requests of the upstream, or have it call '
+        '`await request.bytes()` first, which keeps the body in memory.',
+      );
+    }
+  }
+
   /// Forwards [request] and streams the answer back: 502 when the upstream
   /// cannot be reached, 504 when it does not answer within [timeout].
   ///
@@ -135,15 +147,7 @@ final class UpstreamProxy {
   /// upstream would get another request than the client sent. After
   /// [Request.bytes] they are there, as they are for any other body.
   Future<Response> forward(Request request) async {
-    if (request.isBodySpent) {
-      throw StateError(
-        'The body of ${request.methodText} ${request.path} cannot go on to the '
-        'upstream: a middleware has read it before, as a multipart form or '
-        'with bodyStream(), and it is not kept. Let the middleware pass over '
-        'the requests of the upstream, or have it call '
-        '`await request.bytes()` first, which keeps the body in memory.',
-      );
-    }
+    _requireBody(request);
     final HttpClientResponse answer;
     final deadline = Stopwatch()..start();
     HttpClientRequest? outgoing;
@@ -166,6 +170,7 @@ final class UpstreamProxy {
       answer = await Future<HttpClientResponse>(() async {
         _left(deadline); // Other work may have come before this.
         if ((length ?? 0) > 0 || (length == null && chunked)) {
+          _requireBody(request); // It may have been read meanwhile.
           await sending.addStream(request.bodyStream());
         }
         return sending.close();

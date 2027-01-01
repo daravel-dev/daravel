@@ -258,6 +258,29 @@ void main() {
       expect(seen.single.body, form);
     });
 
+    test('a stream while another sends it on, it is not sent empty', () async {
+      final proxy = UpstreamProxy(Uri.parse('http://127.0.0.1:${legacy.port}'));
+      addTearDown(proxy.close);
+      final ends = <Object>[];
+      late Future<void> beside;
+      before = (request) async {
+        beside = proxy
+            .forward(request)
+            .then((answer) => ends.add(answer.status), onError: ends.add);
+      };
+      final request = await client.postUrl(base.resolve('/legacy'));
+      request.add(form);
+      final response = await request.close();
+      await response.drain<void>();
+      await beside;
+      expect(seen.single.body, form);
+      // Whichever of the two came first.
+      expect([
+        response.statusCode,
+        ends.single,
+      ], anyOf(equals([200, isA<StateError>()]), equals([500, 200])));
+    });
+
     for (final (what, read) in <(String, Future<void> Function(Request))>[
       ('a form', (request) => request.all()),
       ('a stream', (request) => request.bodyStream().drain<void>()),
