@@ -295,6 +295,45 @@ void main() {
     expect(await counts(), (1, 2));
   });
 
+  test('a job on a queue connection that is not defined here is named, stays '
+      'in failed_jobs and does not keep the others: exit 1', () async {
+    final app = retryApp();
+    await app.boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'gone',
+        queue: 'mail',
+        payload: JobPayload.forJob(const Note(), uuid: 'uuid-g').encode(),
+        exception: 'StateError: boom',
+      ),
+    );
+    await app.shutdown();
+    for (final (args, other) in [
+      (['uuid-g', 'uuid-a'], 'uuid-a'),
+      (['all'], 'uuid-b'),
+    ]) {
+      // ignore: close_sinks (stderr of the zone, never opened)
+      final errors = _Capture();
+      final (code, text) = await IOOverrides.runZoned(
+        () => retry(args),
+        stderr: () => errors,
+      );
+      expect(code, 1);
+      expect(
+        text,
+        'The failed job [$other] has been pushed back onto the queue.\n',
+      );
+      expect(
+        '${errors.buffer}',
+        allOf(
+          startsWith('The failed job [uuid-g] '),
+          contains('stays in failed_jobs: Queue connection [gone] is not'),
+        ),
+      );
+    }
+    expect(await counts(), (1, 2));
+  });
+
   test('--queue retries every failed job of that queue', () async {
     final (code, text) = await retry(['--queue=other']);
     expect(code, 0);
