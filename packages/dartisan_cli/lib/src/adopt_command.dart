@@ -284,20 +284,24 @@ final class AdoptCommand extends Command<int> {
       for (final MapEntry(:key, :value) in adopted.entries) {
         content = setEnvValue(content, key, _quote(value));
       }
-      File? kept;
-      if (before.isNotEmpty && content != before) {
-        // An earlier one stays: it may have the only copy of a key.
-        kept = File('${target.path}.before-adopt');
-        for (var n = 2; kept!.existsSync(); n++) {
-          kept = File('${target.path}.before-adopt-$n');
+      if (content == before) {
+        report.ok('.env not changed: it has these settings already.');
+      } else {
+        File? kept;
+        if (before.isNotEmpty) {
+          // An earlier one stays: it may have the only copy of a key.
+          kept = File('${target.path}.before-adopt');
+          for (var n = 2; kept!.existsSync(); n++) {
+            kept = File('${target.path}.before-adopt-$n');
+          }
+          kept.writeAsStringSync(before);
         }
-        kept.writeAsStringSync(before);
+        target.writeAsStringSync(content);
+        report.ok(
+          'Wrote ${adopted.length} setting(s) to .env'
+          '${kept == null ? '' : ' (previous file: ${p.basename(kept.path)})'}',
+        );
       }
-      target.writeAsStringSync(content);
-      report.ok(
-        'Wrote ${adopted.length} setting(s) to .env'
-        '${kept == null ? '' : ' (previous file: ${p.basename(kept.path)})'}',
-      );
     }
     report.print();
     return report.failed ? 1 : 0;
