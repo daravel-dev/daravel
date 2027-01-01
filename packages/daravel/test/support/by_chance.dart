@@ -6,12 +6,14 @@ import 'package:test/test.dart';
 
 /// A test of [count] cases that [body] makes by chance, each of a seed of its
 /// own. The seeds are the same in every run; `DARAVEL_TEST_SEED` starts at
-/// another one, and a failure says which to give it.
+/// another one, and a failure says which to give it. [afterAll] looks at what
+/// the cases had together.
 void byChance(
   String name,
   int count,
-  FutureOr<void> Function(Random random) body,
-) {
+  FutureOr<void> Function(Random random) body, {
+  void Function()? afterAll,
+}) {
   final first =
       int.tryParse(Platform.environment['DARAVEL_TEST_SEED'] ?? '') ?? 1;
   test(name, () async {
@@ -27,6 +29,7 @@ void byChance(
         );
       }
     }
+    afterAll?.call();
   });
 }
 
