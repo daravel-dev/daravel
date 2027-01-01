@@ -185,13 +185,16 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     required super.name,
     required UserProvider<T> provider,
     this.table = 'personal_access_tokens',
-    this.expiration,
+    Duration? expiration,
     this.lastUsedDebounce = const Duration(minutes: 1),
     this.tokenPrefix = '',
     this._db,
     DateTime Function()? clock,
     this.keyType = KeyType.autoInt,
-  }) : _clock = clock ?? _utcNow,
+  }) : expiration = expiration != null && expiration > Duration.zero
+           ? expiration
+           : null,
+       _clock = clock ?? _utcNow,
        super(provider: provider) {
     if (!_supportedKeyTypes.contains(keyType)) {
       throw ArgumentError.value(
@@ -223,6 +226,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Global lifetime measured from `created_at` (Sanctum `expiration`);
   /// `null` means tokens live until revoked unless they carry `expires_at`.
+  /// A lifetime of zero or less is none, as 0 in Sanctum: it is `null` here.
   final Duration? expiration;
 
   /// Minimum interval between `last_used_at` writes for one token.

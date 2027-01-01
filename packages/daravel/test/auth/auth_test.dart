@@ -368,6 +368,46 @@ void main() {
     }
   });
 
+  for (final (name, of) in <(String, TokenGuard<TestUser> Function(Duration))>[
+    (
+      'TokenGuard(expiration:)',
+      (none) => TokenGuard<TestUser>(
+        name: 'code',
+        provider: ModelUserProvider<TestUser>(TestUser.definition),
+        expiration: none,
+      ),
+    ),
+    (
+      'auth.token(expiration:)',
+      (none) => AuthManager(const AuthConfig()).token(
+        'code',
+        ModelUserProvider<TestUser>(TestUser.definition),
+        expiration: none,
+      ),
+    ),
+    (
+      'AuthConfig(tokenExpiration:)',
+      (none) =>
+          AuthManager(AuthConfig(tokenExpiration: none))
+              .token('code', ModelUserProvider<TestUser>(TestUser.definition)),
+    ),
+  ]) {
+    test('$name: 0 or less is no lifetime, as 0 in the environment', () {
+      return app.run(() async {
+        for (final none in [Duration.zero, const Duration(minutes: -1)]) {
+          final guard = of(none);
+          final token = await guard.issue(ana, 'kept');
+          expect(token.accessToken.expiresAt, isNull, reason: '$none');
+          final request = Request.fake(
+            headers: {'authorization': 'Bearer ${token.plainTextToken}'},
+          );
+          expect((await guard.resolveUser(request))?.id, ana.id);
+          expect(await guard.pruneExpired(olderThan: Duration.zero), 0);
+        }
+      });
+    });
+  }
+
   for (final value in ['-1', '99999999999999999']) {
     test('AUTH_TOKEN_EXPIRATION=$value is refused by name', () {
       expect(
