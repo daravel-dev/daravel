@@ -571,8 +571,9 @@ final class ValidationByChance implements Chance {
                 : daravel[i] == null,
           ) &&
           laravel.keys.every(
+            // `01` is a key of its own to PHP.
             (key) => switch (int.tryParse('$key')) {
-              final i? => i >= 0 && i < daravel.length,
+              final i? => '$i' == '$key' && i >= 0 && i < daravel.length,
               _ => false,
             },
           );

@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- Setting an attribute with `Cast.enumeration` to anything but null, one of its values or the name of one throws an `ArgumentError`. Validate it first (`Rules.enumValues`), or use `Cast.string` for a column that holds names the enum does not have. Rows that hold such a text are read as before
+- Setting an attribute with `Cast.enumeration` to anything but null, one of its values or the name of one (a value of another enum counts by its name) throws an `ArgumentError`. Validate it first (`Rules.enumValues`), or use `Cast.string` for a column that holds names the enum does not have. Rows that hold such a text are read as before
