@@ -3049,10 +3049,11 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
-  /// Whether the application was in maintenance mode at the last look, and
-  /// whether any look has had an answer.
+  /// Whether the last look for a job was held by the maintenance mode.
   bool _down = false;
-  bool _knowsDown = false;
+
+  /// The last answer to whether the application is in maintenance mode.
+  bool? _saidDown;
 
   /// Whether the last look for a job ended before it had seen a whole queue
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
@@ -3466,10 +3467,9 @@ final class QueueWorker {
     var down = false;
     if (!options.force && isDown != null) {
       try {
-        down = await isDown().timeout(_patience);
-        _knowsDown = true;
+        down = _saidDown = await isDown().timeout(_patience);
       } on Object catch (error, stackTrace) {
-        down = _down = _down || !_knowsDown;
+        down = _down = _saidDown ?? true;
         _reportError(
           'Could not read whether the application is in maintenance mode; the '
           'worker ${down ? 'waits' : 'goes on'}',
