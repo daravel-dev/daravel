@@ -100,9 +100,9 @@ Look at these first. No compiler and no start reports them:
 - **On PostgreSQL, drop first what needs a table** (`git grep -nE "\.(drop|dropIfExists)\("`).
   `Schema.drop` and `dropIfExists` no longer add `CASCADE`, as Laravel never did: while a view or
   a foreign key of another table needs the table they are a `QueryException`, and the rollback
-  changes nothing. They dropped the views and the foreign keys too, those of a Laravel application
-  on the same database as well, and did not say so. Look at the order of the `down()` of your
-  migrations.
+  changes nothing, unless its migration says `withinTransaction => false`. They dropped the views
+  and the foreign keys too, those of a Laravel application on the same database as well, and did
+  not say so. Look at the order of the `down()` of your migrations.
 - **Look at a `whereRaw` whose text is put together** (`git grep -n "whereRaw("`), before an
   `update()` or a `delete()`. With `whereRaw('')` as the only condition they are an
   `UnsupportedError`; they wrote every row. Leave it out where every row is meant.

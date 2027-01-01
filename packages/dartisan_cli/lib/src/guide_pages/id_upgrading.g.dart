@@ -109,7 +109,8 @@ pun.
 - **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
   (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
   `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
-  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun. Dulu view dan
+  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun,
+  kecuali bila migrasinya memakai `withinTransaction => false`. Dulu view dan
   foreign key itu ikut terhapus tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama.
   Periksa urutan di `down()` migration Anda.
 - **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau

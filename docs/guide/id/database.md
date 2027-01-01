@@ -1787,11 +1787,14 @@ barisnya, termasuk `users`. Dua hal tetap ada:
   berikutnya memakai tabel itu apa adanya.
 
 Di PostgreSQL `Schema.drop` dan `dropIfExists` ditolak selama ada view atau foreign key
-tabel lain yang membutuhkan tabel itu, seperti di Laravel; rollback-nya lalu batal. Hapus
-dulu yang membutuhkannya, atau tulis sendiri `DROP TABLE ... CASCADE`.
+tabel lain yang membutuhkan tabel itu, seperti di Laravel. Rollback yang
+menemuinya tidak mengubah apa pun, kecuali bila migrasinya berjalan di luar transaksi
+(`withinTransaction => false`): yang sudah dikerjakan sebelumnya tetap terjadi. Hapus dulu
+yang membutuhkannya, atau tulis sendiri `DROP TABLE ... CASCADE`.
 
 `migrate:fresh` menghapus semua tabel, juga milik aplikasi Laravel di database yang sama.
-Di PostgreSQL semuanya terhapus atau tidak satu pun, beserta view yang membutuhkannya.
+Di PostgreSQL semuanya terhapus atau tidak satu pun, beserta view yang membutuhkannya;
+tabel bernama `spatial_ref_sys`, milik PostGIS, tetap ada.
 
 Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
 dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
