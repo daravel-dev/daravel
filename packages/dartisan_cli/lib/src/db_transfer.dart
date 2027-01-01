@@ -887,8 +887,15 @@ final class DatabaseTransfer {
       return copied;
     }
 
+    // Those of a key are read as SQLite holds them, and get their kind here.
+    final ofKey = !hasBits && dialect != SqlDialect.sqlite
+        ? key.toSet()
+        : const <String>{};
     Object? adapted(ColumnInfo column, Object? value) {
       final into = types[column.name]!;
+      if (ofKey.contains(column.name)) {
+        value = _ofKind(into, value, '$table: "${column.name}"');
+      }
       Object? sent;
       try {
         sent = adaptValue(
@@ -1068,6 +1075,27 @@ final class DatabaseTransfer {
                 'ELSE $value END'
           : value,
     );
+  }
+
+  /// [value] of SQLite as [_kindFor] would read it for a column of [into]; an
+  /// error that names [where] for bytes that are no text.
+  static Object? _ofKind(String into, Object? value, String where) {
+    final type = into.toLowerCase();
+    if (value is String && _byteType.hasMatch(type)) {
+      return utf8.encode(value);
+    }
+    if (value is Uint8List && _textTypes.hasMatch(type)) {
+      try {
+        // It drops one byte order mark: not that of the value.
+        return utf8.decode([0xEF, 0xBB, 0xBF, ...value]);
+      } on FormatException {
+        throw StateError(
+          '$where has bytes in the source that are no text, and the target has '
+          'a column of $into. Nothing was copied.',
+        );
+      }
+    }
+    return value;
   }
 
   /// The SQL [text] of a column of the source of [type], so that the driver

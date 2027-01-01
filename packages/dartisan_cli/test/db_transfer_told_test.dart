@@ -306,6 +306,59 @@ void main() {
         '2024-01-02 00:00:00',
       ]);
     });
+
+    test('and in a primary key they are the same', () async {
+      final source = open('sqlite::memory:');
+      final target = open(postgres);
+      for (final (type, into, values, sql, arrived) in const [
+        (
+          'BLOB',
+          'BYTEA',
+          [r"'\x41'", "x'ff'", "'\ufeffa'"],
+          "encode(v, 'hex')",
+          ['5c783431', 'efbbbf61', 'ff'],
+        ),
+        ('TEXT', 'TEXT', ["'a'", "x'6263'"], 'v', ['a', 'bc']),
+      ]) {
+        for (final (db, type) in [(source, type), (target, into)]) {
+          addTearDown(() => db.statement('DROP TABLE IF EXISTS xfer_told'));
+          await db.statement('DROP TABLE IF EXISTS xfer_told');
+          await db.statement(
+            'CREATE TABLE xfer_told (v $type NOT NULL PRIMARY KEY)',
+          );
+        }
+        for (final value in values) {
+          await source.statement('INSERT INTO xfer_told VALUES ($value)');
+        }
+        final transfer = DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          truncate: true,
+          tables: const {'xfer_told'},
+          chunk: 1,
+        );
+        await transfer.run();
+        final rows = await target.select(
+          'SELECT $sql AS v FROM xfer_told ORDER BY v',
+        );
+        expect([for (final row in rows) row['v']], arrived, reason: into);
+        if (type == 'TEXT') {
+          await source.statement("INSERT INTO xfer_told VALUES (x'ff')");
+          await expectLater(
+            transfer.run(),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('xfer_told: "v" has bytes'),
+              ),
+            ),
+          );
+        }
+      }
+    });
   }, skip: noPostgres);
 
   test('a day that does not exist stays one, which PostgreSQL refuses', () {
