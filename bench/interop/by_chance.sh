@@ -91,7 +91,7 @@ DOCKER
       -e APP_ENV=local -e APP_KEY="base64:$(printf 'interop-key-%020d' 1 | base64)" \
       -e CACHE_STORE=array -e SESSION_DRIVER=array -e QUEUE_CONNECTION=sync -e LOG_CHANNEL=null \
       "$image" sh -c '
-        dart pub get >/tmp/pub.txt 2>&1 || { tail -5 /tmp/pub.txt; exit 2; }
+        timeout 600 dart pub get >/tmp/pub.txt 2>&1 || { tail -5 /tmp/pub.txt; exit 2; }
         touch /tmp/chance.sqlite
         exec dart run bin/by_chance.dart --judge="php interop/by_chance.php" "$@"' sh \
       $PARTS --seed="$SEED" --cases="$CASES" --seconds="$SECONDS_EACH" ${CASE:+"--case=$CASE"} || status=1
