@@ -62,6 +62,17 @@ void main() {
       expect(refused.degraded, isTrue);
     });
 
+    test('also where the coordinator is in this isolate', () async {
+      // It has no service that counts.
+      final limiter = RateLimiter(
+        store: ProcessRateLimitStore(LocalCoordinatorChannel(Coordinator())),
+      );
+      expect((await limiter.attempt('k', 5, decay)).allowed, isTrue);
+      final refused = await limiter.attempt('k', 5, decay, failClosed: true);
+      expect(refused.allowed, isFalse);
+      expect(refused.degraded, isTrue);
+    });
+
     test('changes nothing while the store counts', () async {
       final limiter = RateLimiter(store: MemoryRateLimitStore());
       for (var i = 0; i < 2; i++) {

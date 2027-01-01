@@ -10,6 +10,7 @@ void main() {
   late Application app;
   late RateLimiter limiter;
   final shared = Object();
+  final kept = Response.text('kept');
 
   /// The answer to `GET [path]`: its status and the headers of the limits.
   Future<List<Object?>> get(String path) async {
@@ -73,6 +74,8 @@ void main() {
             route('/inside', ['throttle:wide', 'throttle:failing']);
             const twice = ThrottleMiddleware(limiterName: 'wide');
             route('/twice', [twice, const _Again(twice)]);
+            route('/kept', ['throttle:wide'], kept);
+            route('/broken', ['throttle:narrow', const _Broken(twice)]);
             const wavering = ThrottleMiddleware(limiterName: 'wavering');
             route('/wavering', const [wavering, _Fresh(), _Again(wavering)]);
             route('/seen', ['throttle:narrow', const _Seen(), 'throttle:wide']);
@@ -195,6 +198,22 @@ void main() {
     ]);
   });
 
+  test('an answer that the application keeps does not keep a count', () async {
+    expect(await get('/kept'), [
+      200,
+      {'limit': '100', 'remaining': '99'},
+    ]);
+    expect(kept.headers.first('x-ratelimit-limit'), isNull);
+    expect(kept.headers.first('x-ratelimit-remaining'), isNull);
+  });
+
+  test('one whose way back failed leaves its count to nobody', () async {
+    expect(await get('/broken'), [
+      500,
+      {'limit': '2', 'remaining': '1'},
+    ]);
+  });
+
   test('a count in this isolate is made without a future', () async {
     await app.run(() async {
       const layer = ThrottleMiddleware(limiterName: 'wide');
@@ -251,4 +270,18 @@ final class _Again implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) =>
       layer.handle(request, next);
+}
+
+/// [layer] around something that fails once the answer is there.
+final class _Broken implements Middleware {
+  const _Broken(this.layer);
+
+  final Middleware layer;
+
+  @override
+  Future<Response> handle(Request request, Next next) =>
+      layer.handle(request, (request) async {
+        await next(request);
+        throw StateError('on the way back');
+      });
 }

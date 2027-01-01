@@ -107,4 +107,19 @@ void main() {
     // The other connection's transaction is not this one's.
     expect(await titles('reporting'), ['changed']);
   });
+
+  test('also the one whose row is the first use of its connection', () async {
+    // Only the default one is open, and has the table.
+    final fresh = DatabaseManager(db.config);
+    addTearDown(fresh.closeAll);
+    await fresh.statement(
+      'CREATE TABLE reports (id INTEGER PRIMARY KEY, created_at TEXT, '
+      'updated_at TEXT)',
+    );
+    final made = Report()
+      ..attachDatabase(fresh)
+      ..fill({'id': 7});
+    await expectLater(made.save(), throwsA(isA<QueryException>()));
+    expect(await fresh.table('reports').count(), 0);
+  });
 }

@@ -2045,6 +2045,100 @@ void main() {
       });
     });
 
+    test('a user set beside the resolve, forgotten, and written by other '
+        'code: the guard\'s refusal stands', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          reached.complete();
+          await gate.future;
+          return null;
+        },
+      );
+      await request(named('nothing'), () async {
+        final bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard
+          ..setUser(bo)
+          ..forgetUser();
+        // As a guard that implements Guard itself may: write the user.
+        AuthScope.state()
+          ..users['wrapped'] = bo
+          ..resolved.add('wrapped');
+        gate.complete();
+        expect(await resolving, isNull);
+        expect(await guard.user(), isNull);
+      });
+    });
+
+    test('a user set beside the resolve and dropped by other code, then the '
+        'guard it asks answers and it throws: nobody is signed in', () async {
+      final asked = inner();
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var turn = 0;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          if (turn++ > 0) {
+            return null;
+          }
+          reached.complete();
+          await gate.future;
+          expect(principalOf(await asked.user()), 'Member#1');
+          throw StateError('refused');
+        },
+      );
+      await request(named('pat-ana'), () async {
+        final bo = await member('Bo');
+        final resolving = guard.user();
+        await reached.future;
+        guard.setUser(bo);
+        // As a guard that implements Guard itself may: drop the user.
+        AuthScope.state()
+          ..users.remove('wrapped')
+          ..resolved.remove('wrapped');
+        gate.complete();
+        await expectLater(resolving, throwsStateError);
+        expect(await guard.user(), isNull);
+        expect(token(), isNull);
+      });
+    });
+
+    test('an answer beside the resolve, then the guard sets a user on itself '
+        'and throws: nobody is signed in', () async {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var turn = 0;
+      final guard = ScriptGuard(
+        name: 'wrapped',
+        script: (self, request) async {
+          switch (turn++) {
+            case 0:
+              reached.complete();
+              await gate.future;
+              self.setUser(await member('Bo'));
+              throw StateError('refused');
+            case 1:
+              return member('Ana');
+            default:
+              return null;
+          }
+        },
+      );
+      await request(named('nothing'), () async {
+        final throwing = guard.user();
+        await reached.future;
+        expect(principalOf(await guard.user()), 'Member#1');
+        gate.complete();
+        await expectLater(throwing, throwsStateError);
+        expect(await guard.user(), isNull);
+      });
+    });
+
     test('three guards of one name, the outermost not waiting: the guard '
         'the middle one asks is left behind with it', () async {
       final asked = inner();

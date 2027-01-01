@@ -37,6 +37,11 @@ final class _Locks implements CacheStore {
   RegExp? broken;
   bool silent = false;
 
+  /// How many of the next releases fail, and how many have failed so far
+  /// because the store was [broken].
+  int failing = 0;
+  int refused = 0;
+
   /// The locks that were asked for, with the prefix of the store.
   final List<String> asked = [];
   String get first => asked.first;
@@ -66,8 +71,13 @@ final class _Locks implements CacheStore {
   @override
   Future<bool> releaseLock(String name, String owner) async {
     await stalls?.future;
+    if (failing > 0) {
+      failing--;
+      throw StateError('the lock store is still away');
+    }
     if (broken?.hasMatch(name) ?? false) {
       await (silent ? Completer<void>().future : null);
+      refused++;
       throw StateError('this part of the lock store is down');
     }
     return _ask(() => _inner.releaseLock(name, owner));
@@ -300,6 +310,53 @@ void main() {
       expect(await push(10), isNotNull);
     });
 
+    test('a try that fails leaves each of a thousand locks to the next '
+        'dispatch of its id', () async {
+      locks.broken = RegExp('');
+      dying.refuses = () {};
+      for (var id = 10; id < 1010; id++) {
+        await expectLater(push(id), throwsStateError);
+      }
+      final refused = locks.refused;
+      while (locks.refused == refused) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await workOne();
+        await pumpEventQueue();
+      }
+      locks.broken = null;
+      dying.refuses = null;
+      for (var id = 10; id < 1010; id++) {
+        expect(await push(id), isNotNull, reason: 'report $id');
+      }
+    });
+
+    test('two dispatches of an id fail at once, and the store takes back only '
+        'the lock of the second: the next one is queued', () async {
+      // A try that failed just now: none for a second.
+      locks.broken = RegExp('report 10');
+      dying.refuses = () {};
+      await expectLater(push(10), throwsStateError);
+      await expectLater(push(11), throwsStateError);
+      await pumpEventQueue();
+      dying.refuses = null;
+
+      final stalls = locks.stalls = Completer<void>();
+      locks.losesAnswer = true;
+      final both = [
+        for (final number in [1, 2])
+          expectLater(push(number), throwsStateError),
+      ];
+      await pumpEventQueue();
+      locks
+        ..losesAnswer = false
+        ..down = false
+        ..failing = 1;
+      stalls.complete();
+      await Future.wait(both);
+      expect(await isFree('daily'), isFalse);
+      expect(await push(3), isNotNull);
+    });
+
     test('the push of another job gives it back', () async {
       await outage();
       await push(10);
@@ -329,6 +386,20 @@ void main() {
         expect(await isFree(), freed);
       });
     }
+
+    test('the hour in which it is tried is not begun anew by a try', () async {
+      Clock.fake(DateTime.utc(2026, 12, 23, 8));
+      await outage();
+      locks.down = true;
+      Clock.travel(const Duration(minutes: 40));
+      await workOne();
+      await pumpEventQueue();
+      locks.down = false;
+      Clock.travel(const Duration(minutes: 21));
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await workOne();
+      expect(await isFree(), isFalse);
+    });
 
     test('a later owner keeps the lock', () async {
       await outage();

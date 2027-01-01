@@ -12,6 +12,12 @@ final class Author extends Model {
     relations: {
       'books': () =>
           HasMany<Book>(() => Book.definition, foreignKey: 'author_id'),
+      'edited': () => BelongsToMany<Book>(
+        () => Book.definition,
+        pivotTable: 'book_editor',
+        foreignPivotKey: 'author_id',
+        relatedPivotKey: 'book_id',
+      ),
     },
   );
 
@@ -244,6 +250,21 @@ void main() {
       (book.relations['siblings']! as List<Book>).map((b) => b.key),
       contains(1),
     );
+  });
+
+  test('a relation over a pivot table goes by the key that the model has now, '
+      'saved or not', () async {
+    await db.statement(
+      'CREATE TABLE book_editor (author_id INTEGER, book_id INTEGER)',
+    );
+    await db.table('book_editor').insert([
+      {'author_id': 1, 'book_id': 10},
+      {'author_id': 2, 'book_id': 20},
+    ]);
+    final author = await Author.definition.query(db: db).findOrFail(1);
+    author['id'] = 2;
+    await Author.definition.eagerLoad([author], 'edited', db: db);
+    expect((author.relations['edited']! as List<Book>).map((b) => b.key), [20]);
   });
 
   test(

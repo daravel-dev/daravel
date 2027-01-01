@@ -492,6 +492,8 @@ void main() {
       ('{bad', <String>[]),
       ('null', <String>[]),
       ('{"a":1}', <String>[]),
+      ('{"a":"*"}', <String>[]),
+      ('[["*"]]', <String>[]),
       ('[123]', <String>[]),
       ('["read",1,null]', ['read']),
       (Uint8List.fromList(utf8.encode('["read"]')), ['read']),
