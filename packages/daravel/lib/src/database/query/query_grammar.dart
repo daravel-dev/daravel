@@ -1370,6 +1370,14 @@ abstract class QueryGrammar {
   /// the selected columns, a `DISTINCT` of every row and the lock of the
   /// rows written (which the write takes itself) do not.
   void _refuseUnwritable(QueryAst query) {
+    // First: what the others advise, to read the keys, has every row here.
+    if (query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)) {
+      throw UnsupportedError(
+        "An update or delete with whereRaw('') as its only condition would be "
+        'of every row, and nothing was written. Give it the condition that was '
+        'meant, or leave the whereRaw() out when every row is.',
+      );
+    }
     final bounded = query.limit != null || query.offset != null;
     final joined = query.joins.isNotEmpty;
     final byAlias = bounded && _ordersByAlias(query);
@@ -1404,13 +1412,6 @@ abstract class QueryGrammar {
         'An update or delete cannot honour $what, and nothing was written. '
         "Read the keys of the rows first (pluck('id')) and write those "
         "(whereIn('id', keys)).",
-      );
-    }
-    if (query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)) {
-      throw UnsupportedError(
-        "An update or delete with whereRaw('') as its only condition would be "
-        'of every row, and nothing was written. Give it the condition that was '
-        'meant, or leave the whereRaw() out when every row is.',
       );
     }
   }
