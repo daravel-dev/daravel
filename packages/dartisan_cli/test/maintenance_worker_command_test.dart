@@ -95,6 +95,37 @@ void main() {
     expect((code, _Note.handled), (0, 1), reason: out);
   });
 
+  for (final option in [
+    'memory',
+    'tries',
+    'timeout',
+    'max-jobs',
+    'max-time',
+    'sleep',
+    'backoff',
+  ]) {
+    test('queue:work --$option=12x is a usage error and takes no job; an empty '
+        'one is as none', () async {
+      var (code, out) = await run([
+        'queue:work',
+        '--stop-when-empty',
+        '--force',
+        '--$option=12x',
+      ]);
+      expect((code, _Note.handled), (64, 0), reason: out);
+      expect(out, contains('--$option must be'));
+      expect(out, contains('got "12x"'));
+      // A script with a variable that is not set.
+      (code, out) = await run([
+        'queue:work',
+        '--stop-when-empty',
+        '--force',
+        '--$option=',
+      ]);
+      expect((code, _Note.handled), (0, 1), reason: out);
+    });
+  }
+
   test('schedule:run says what it skips, and runs a task that has '
       'evenInMaintenanceMode', () async {
     final (code, out) = await run(['schedule:run']);
