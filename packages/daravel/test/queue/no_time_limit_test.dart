@@ -82,6 +82,25 @@ void main() {
     });
   });
 
+  // Only 0 is false in PHP.
+  for (final (name, options) in const [
+    ('maxJobs', WorkerOptions(stopWhenEmpty: true, maxJobs: -1)),
+    (
+      'maxTime',
+      WorkerOptions(stopWhenEmpty: true, maxTime: Duration(seconds: -1)),
+    ),
+  ]) {
+    test('a worker with a $name below 0 ends after its first job', () {
+      return app.run(() async {
+        for (var i = 0; i < 3; i++) {
+          await Queue.dispatch(const Slow());
+        }
+        await QueueWorker(Queue.manager).run(options);
+        expect(log, hasLength(1));
+      });
+    });
+  }
+
   // Laravel: `pcntl_alarm(max($this->timeoutForJob($job, $options), 0))`.
   for (final none in [Duration.zero, const Duration(seconds: -1)]) {
     test('queue:work --timeout=${none.inSeconds} is no time limit', () async {
