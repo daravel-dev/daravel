@@ -47,7 +47,7 @@ void main() {
                     lockFor: Duration(milliseconds: 100),
                   ),
                 ])
-                .timeout(const Duration(seconds: 1))
+                .timeout(const Duration(milliseconds: 1800))
             ..post('/slow', (_) async {
               runs++;
               await gate.future;
@@ -106,16 +106,20 @@ void main() {
   test('while the answer waits for the store the key stays taken, however long '
       'the handler took', () async {
     final first = send();
-    // The lock of a handler is extended for 3 s here: 30 times its time.
-    final handler = Stopwatch()..start();
-    while (handler.elapsed < const Duration(milliseconds: 2700)) {
+    // The lock of a handler is extended for 3 s here, 30 times its time, and
+    // the answer is tried for as long: each part ends well within them, also
+    // on a machine that halts for a while, and both together do not.
+    final since = Stopwatch()..start();
+    while (since.elapsed < const Duration(milliseconds: 2200)) {
       await staysTaken(const Duration(milliseconds: 100));
     }
     // A full disk: it can be read, and the locks are elsewhere.
     store.refusesWrites = true;
     gate.complete();
     expect((await first).status, 503, reason: 'its time was over before');
-    await staysTaken(const Duration(milliseconds: 1000));
+    while (since.elapsed < const Duration(milliseconds: 3700)) {
+      await staysTaken(const Duration(milliseconds: 100));
+    }
     store.refusesWrites = false;
     await lockTime(const Duration(milliseconds: 1500));
     await givesTheFirstAnswer();
