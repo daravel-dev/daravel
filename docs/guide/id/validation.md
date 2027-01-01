@@ -189,7 +189,10 @@ yang berbeda dari pesan server.
   `prohibits`.
 - **Mengeluarkan field:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
-  sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
+  sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada (di
+  Laravel field itu tetap terlihat sampai aturan terakhir selesai:
+  `required_with:company` tetap meminta di sana walaupun `company` sudah
+  dikeluarkan sebelumnya, di sini tidak).
   Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
   mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
   urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
@@ -668,13 +671,22 @@ batas yang diketahui:
   `between`, `gt`, dan sejenisnya) mengukur angka JSON menurut nilainya, dan
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
-  menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
+  menulis "characters" kecuali field-nya punya rule untuk tipenya. Di samping
+  `array` atau `list`, pesannya adalah yang untuk item di keduanya. `true`,
   `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
   `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
   digitnya yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
-  `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
+  `encoding` menolak angka JSON, dan `json` menolak `true`; Laravel membacanya
+  sebagai teks. `encoding`
+  juga menolak null, list, dan map, yang lolos di sana. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
+- **`bool`** adalah `boolean` dalam segala hal. Di Laravel, `required_if:flag,true`
+  dan sejenisnya hanya mengenali field dengan rule `boolean`: di samping `bool`
+  mereka membandingkan `"1"` dengan teks `true`.
+- **`exists` dan `unique` untuk list atau map** menolak, atau menghitung setiap
+  nilainya. Di Laravel objek kosong "already taken", dan list di dalam list
+  adalah error.
 - **`in`** membandingkan teks yang ditulis PHP untuk sebuah nilai, seperti
   Laravel: `true` adalah `1`, `false` kosong, dan `1.0` dari JSON adalah `1`.
   `in:true` juga menerima `true`, yang ditolak Laravel. Di rule yang menghitung

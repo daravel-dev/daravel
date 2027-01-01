@@ -21,6 +21,7 @@ import 'rules.dart'
         DecimalRule,
         ExcludeRule,
         IntegerRule,
+        ListRule,
         NumericRule;
 
 import 'validated_data.dart';
@@ -389,7 +390,18 @@ final class Validator {
         return;
       }
       if (failure != null) {
-        addError(attribute, _message(failure, context, rule));
+        // FROZEN: the size beside `array` or `list` is one of items (1.38).
+        final kind = failure.split('.').last;
+        final ofItems =
+            !numeric &&
+            failure == '${rule.name}.$kind' &&
+            const {'numeric', 'string', 'file'}.contains(kind) &&
+            !(kind == 'numeric' && RegExp('^[gl]t').hasMatch(rule.name)) &&
+            ruleList.any((r) => r is ArrayRule || r is ListRule);
+        addError(
+          attribute,
+          _message(ofItems ? '${rule.name}.array' : failure, context, rule),
+        );
         _failed.putIfAbsent(attribute, () => []).add(rule.name);
         // Laravel's shouldStopValidating: `bail` stops at any failure; a
         // failed rule of Laravel's $implicitRules stops too, since the other
