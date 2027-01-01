@@ -89,7 +89,7 @@ void main() {
           final watch = Stopwatch()..start();
           final response = await post(app, key);
           expect(response.status, 503);
-          expect(response.headers['retry-after'], isNotNull);
+          expect(response.headers['retry-after'], isIn(['1', '2', '3']));
           // One command of 200 ms, not one after another.
           expect(watch.elapsedMilliseconds, lessThan(1500));
         }

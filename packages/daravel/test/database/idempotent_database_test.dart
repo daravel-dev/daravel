@@ -298,7 +298,7 @@ void idempotentDatabaseTests(StoreServer server) {
     for (final key in ['key-1', 'key-2']) {
       final response = await send(app, key: key);
       expect((response.status, runs), (503, 0));
-      expect(response.headers['retry-after'], isNotNull);
+      expect(response.headers['retry-after'], isIn(['1', '2', '3']));
       expect(replayed(response), isFalse);
     }
     proxy.back();

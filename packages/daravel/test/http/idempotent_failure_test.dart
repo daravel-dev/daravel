@@ -289,12 +289,15 @@ void main() {
     }
 
     test('refuses every request, and is a line a second in the log', () async {
+      final watch = Stopwatch()..start();
       for (final response in await refuseFifty(const _CacheGone())) {
         expect(response.status, 503);
-        expect(response.headers['retry-after'], isNotNull);
+        expect(response.headers['retry-after'], isIn(['1', '2', '3']));
       }
-      // One, unless the machine took its time for the fifty.
-      expect(log.records.length, lessThan(10));
+      expect(
+        log.records.length,
+        lessThanOrEqualTo(watch.elapsed.inSeconds + 1),
+      );
       final first = log.records.first;
       expect(first.message, contains('POST /orders'));
       expect('${first.error}', contains('the cache is gone'));
@@ -312,7 +315,7 @@ void main() {
         ),
       );
       expect(answers.first.status, 503);
-      expect(answers.first.headers['retry-after'], isNotNull);
+      expect(answers.first.headers['retry-after'], '1');
     });
   });
 
