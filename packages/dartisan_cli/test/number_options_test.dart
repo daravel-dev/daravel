@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:dartisan_cli/src/number_options.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -14,6 +16,25 @@ final class _Out implements Stdout {
   void writeln([Object? object = '']) => text.writeln(object);
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// Reads `--time` as [NumberOptions.seconds] does.
+final class _Ask extends Command<int> {
+  _Ask() {
+    argParser.addOption('time');
+  }
+
+  Duration? time;
+
+  @override
+  String get name => 'ask';
+  @override
+  String get description => 'Asks.';
+  @override
+  int run() {
+    time = seconds('time');
+    return 0;
+  }
 }
 
 /// A number of an option that is none is told, not passed over.
@@ -80,6 +101,45 @@ void main() {
     expect(code, 0);
     expect(out, contains('first'));
   });
+
+  Future<Duration?> seconds(String given) async {
+    final ask = _Ask();
+    await (CommandRunner<int>(
+      'x',
+      'x',
+    )..addCommand(ask)).run(['ask', '--time=$given']);
+    return ask.time;
+  }
+
+  test('a time above 0 is never none, nor less than a timer counts', () async {
+    expect(await seconds('0'), Duration.zero);
+    expect(await seconds('0.0000001'), const Duration(milliseconds: 1));
+    expect(await seconds('0.0009'), const Duration(milliseconds: 1));
+    expect(await seconds('0.5'), const Duration(milliseconds: 500));
+    expect(await seconds('90'), const Duration(seconds: 90));
+    expect(await seconds(''), isNull);
+  });
+
+  for (final given in ['1e308', '1e18', 'Infinity', 'NaN', '-1']) {
+    test('a time of $given is a usage error', () async {
+      await expectLater(seconds(given), throwsA(isA<UsageException>()));
+    });
+  }
+
+  for (final given in ['', '0', '-1']) {
+    test('db:replicate --retain=$given is a usage error: it says what to '
+        'delete', () async {
+      final (code, out) = await run([
+        'db:replicate',
+        '--once',
+        '--disk=local',
+        '--retain=$given',
+      ]);
+      expect(code, 64, reason: out);
+      expect(out, contains('--retain must be'));
+      expect(out, contains('got "$given"'));
+    });
+  }
 
   for (final option in [
     'interval',

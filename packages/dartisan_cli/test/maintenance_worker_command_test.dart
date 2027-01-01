@@ -157,6 +157,16 @@ void main() {
     }
   }
 
+  test('queue:work --once --max-jobs=12x is a usage error too', () async {
+    final (code, out) = await run([
+      'queue:work',
+      '--once',
+      '--force',
+      '--max-jobs=12x',
+    ]);
+    expect((code, _Note.handled), (64, 0), reason: out);
+  });
+
   for (final option in ['max-jobs', 'max-time', 'memory']) {
     test("queue:work --$option=0 is no limit, as Laravel's", () async {
       final app = downApp();

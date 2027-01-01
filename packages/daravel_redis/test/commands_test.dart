@@ -194,6 +194,8 @@ void main() {
       expect(await dartisan(['redis:ping']), 0);
       expect(await dartisan(['redis:stats']), 0);
       expect(await dartisan(['redis:keys-audit']), 0);
+      // A script with a variable that is not set.
+      expect(await dartisan(['redis:keys-audit', '--limit=']), 0);
       await expectLater(
         dartisan(['redis:keys-audit', '--limit=abc']),
         throwsA(
