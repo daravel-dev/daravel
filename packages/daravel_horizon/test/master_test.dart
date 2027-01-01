@@ -574,6 +574,29 @@ void main() {
   );
 
   test(
+    'a plan with timeout 0 has no time limit: a job that blocks past '
+    'killGrace is not killed',
+    timeout: const Timeout(Duration(minutes: 2)),
+    () async {
+      await app.run(() => Queue.push(const Hang('slow'), queue: 'a'));
+      final m = master(
+        plan(timeout: Duration.zero),
+        killGrace: const Duration(seconds: 1),
+      );
+      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+      await m.start();
+      await until(
+        () => marks().isNotEmpty || eventsNamed('WorkerKilled').isNotEmpty,
+        'the job done',
+        diagnose: () => diagnosis(m, 's', const {}),
+      );
+      expect(eventsNamed('WorkerKilled'), isEmpty);
+      expect(marks(), ['a:slow:1']);
+      await m.stop(timeout: const Duration(seconds: 20));
+    },
+  );
+
+  test(
     'at the stop deadline the worker is killed before its job is handed '
     'back: a handler still alive never sees its row free',
     timeout: const Timeout(Duration(minutes: 2)),

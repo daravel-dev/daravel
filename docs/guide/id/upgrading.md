@@ -97,6 +97,10 @@ pun.
   0, atau di atas 4000000000, menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa.
   Dengan `0`, yang dulu membuat semua token ditolak lalu dihapus, token kini berlaku sampai
   `expires_at`-nya sendiri, seperti di Sanctum.
+- **Cari timeout job yang bernilai `0`** (`--timeout=0`, `Duration.zero` di `Job.timeout` atau di sebuah plan
+  Horizon). Kini itu berarti tanpa batas, seperti di Laravel: job yang macet menahan worker-nya. Dulu job seperti
+  itu langsung gagal dan ada di `failed_jobs`: periksa apakah handler-nya sudah mengerjakan tugasnya sebelum Anda
+  menjalankan `queue:retry`.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.

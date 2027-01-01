@@ -18,7 +18,7 @@ final class QueueWorkCommand extends DaravelCommand {
       ..addOption('queue', help: 'Comma separated queues in priority order.')
       ..addOption('tries', help: 'Attempts before failing (0 = job default).')
       ..addOption('backoff', help: 'Comma separated retry delays in seconds.')
-      ..addOption('timeout', help: 'Per-job timeout in seconds.')
+      ..addOption('timeout', help: 'Per-job timeout in seconds (0 = no limit).')
       ..addOption(
         'sleep',
         defaultsTo: '3',

@@ -1071,7 +1071,10 @@ final class HorizonMaster {
       // what a payload without `timeout` reads as).
       null => w.plan.timeout ?? const Duration(minutes: 1),
     };
-    final limit = timeout + config.killGrace;
+    // 0 or less is no time limit: then only the reservation's end counts.
+    final limit = timeout > Duration.zero
+        ? timeout + config.killGrace
+        : const Duration(days: 365);
     final expiry = _reservationExpiry(w);
     if (expiry == null) {
       return limit;

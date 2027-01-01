@@ -83,6 +83,9 @@ Look at these first. No compiler and no start reports them:
 - **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0, or above
   4000000000, stops the start: `pruneExpired()` took every token for expired. With `0`, which was refused
   to every token and pruned them all, tokens count until their own `expires_at` now, as in Sanctum.
+- **Look for a job timeout of `0`** (`--timeout=0`, `Duration.zero` in `Job.timeout` or a Horizon plan). It is no
+  limit now, as in Laravel: a job that hangs keeps its worker. Such a job failed at once, and is in `failed_jobs`:
+  look whether its handler did the work before you run `queue:retry`.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
