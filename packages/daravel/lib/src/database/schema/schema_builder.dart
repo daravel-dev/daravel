@@ -266,9 +266,9 @@ final class SchemaBuilder {
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
-  /// So does one that another migration than [by] (null: any, where this one
-  /// is not recorded) is recorded to have made, or
-  /// may have (`..._create_<table>_table`, or of [madeWith] for a table that
+  /// So does one that another migration than [by], this one, is recorded to have
+  /// made (one of its name too where the record is not [isOwn]), or may have
+  /// (`..._create_<table>_table`, or of [madeWith] for a table that
   /// some releases of Laravel make in the migration of another): Laravel would
   /// not make it again. Rows that [signIn] whoever has the id they hold are
   /// told as such: a table of users that is made anew begins at 1 again.
@@ -282,7 +282,8 @@ final class SchemaBuilder {
   @internal
   Future<void> dropUnlessFilled(
     String table, {
-    required String? by,
+    required String by,
+    bool isOwn = true,
     String? madeWith,
     bool signIn = false,
   }) async {
@@ -295,7 +296,8 @@ final class SchemaBuilder {
     const signsIn =
         'Its rows sign in whoever has the id they hold: drop it too if the '
         'table of the users is made anew. ';
-    if (await _otherMaker({table, ?madeWith}, by) case final other?) {
+    if (await _otherMaker({table, ?madeWith}, by, isOwn: isOwn)
+        case final other?) {
       stderr.writeln(
         'The rollback left the table [$table], because the migration [$other] '
         'is recorded, which may have made it. '
@@ -368,9 +370,14 @@ final class SchemaBuilder {
   }
 
   /// The recorded migration, not [by], whose name says that it makes one of
-  /// [tables]. A table of that name on a connection of its own may be that of
-  /// another tool.
-  Future<String?> _otherMaker(Set<String> tables, String? by) async {
+  /// [tables]. Where the record is not [isOwn], [by] is another one too: the
+  /// same migration of another application. A table of that name on a connection
+  /// of its own may be that of another tool.
+  Future<String?> _otherMaker(
+    Set<String> tables,
+    String by, {
+    required bool isOwn,
+  }) async {
     if (!await hasColumn(Migrator.table, 'migration')) {
       return null;
     }
@@ -379,8 +386,9 @@ final class SchemaBuilder {
     );
     for (final row in rows) {
       final name = '${row['migration']}';
-      if (name != by &&
-          tables.any((table) => name.endsWith('_create_${table}_table'))) {
+      if (name == by
+          ? !isOwn
+          : tables.any((table) => name.endsWith('_create_${table}_table'))) {
         return name;
       }
     }

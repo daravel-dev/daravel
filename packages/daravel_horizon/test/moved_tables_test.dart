@@ -249,11 +249,16 @@ void _tests(TestServer server) {
     await within((logs) async {
       final db = App.make<DatabaseManager>();
       await at(_second, (other) async {
-        await Migrator(other, const [CreateSessionsTable()]).run();
+        await Migrator(other, const [
+          CreateBroadcastingTables(),
+          CreateHorizonTables(),
+          CreateSessionsTable(),
+        ]).run();
       });
       await App.make<Migrator>().run();
       await App.make<Migrator>().rollback();
-      expect(await tablesOn(db, 'second'), ['sessions']);
+      // Also where the name of the migration does not tell those of its tables.
+      expect(await tablesOn(db, 'second'), _tables);
     });
   });
 

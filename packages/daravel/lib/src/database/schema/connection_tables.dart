@@ -104,9 +104,8 @@ mixin ConnectionTables on Migration {
       await on.dropUnlessFilled(
         table,
         // Of another database the same name is another application's record.
-        by: recorded != null && (there?.readsTablesOf(recorded) ?? false)
-            ? name
-            : null,
+        by: name,
+        isOwn: recorded != null && (there?.readsTablesOf(recorded) ?? false),
         madeWith: laravelTablesMadeWith,
       );
     }
