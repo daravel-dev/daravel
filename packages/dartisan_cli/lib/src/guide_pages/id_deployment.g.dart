@@ -471,7 +471,10 @@ Begitu server itu tidak lagi listen, server yang baru dijalankan; `serve:swap`
 menemukannya setelah request terakhir server yang lama selesai. Server dengan
 `APP_PORT` lain berjalan di sampingnya dari `storage/` yang sama; server seperti itu
 yang memakai port milik server ini ditunggu seperti program lain, dan disebut di
-galatnya. Dua container yang berbagi `storage/` dan diberi host name yang sama
+galatnya. Server yang file `storage/framework/server-<APP_PORT>.json`-nya dihapus
+selama server itu berjalan hanya ketahuan dari port yang diminta keduanya: server
+itu tidak bisa dibedakan dari yang sedang berhenti, atau yang berjalan di container
+lain. Dua container yang berbagi `storage/` dan diberi host name yang sama
 dianggap satu mesin, kecuali bila pid server-nya sama di keduanya, misalnya 1:
 beri masing-masing host name atau `APP_PORT` sendiri.
 Pemeriksaan port ini tidak diulang:

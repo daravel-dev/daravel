@@ -25,7 +25,7 @@ void main() {
   var isFirst = true;
   late bool isFirstAtOnce;
 
-  setUp(() async {
+  Future<void> serve({Duration limit = const Duration(seconds: 5)}) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -51,12 +51,12 @@ void main() {
     addTearDown(app.shutdown);
     engine = ServerEngine(
       app,
-      const ServeOptions(
+      ServeOptions(
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
         engine: 'io',
-        maxQueueDelay: Duration(seconds: 5),
+        maxQueueDelay: limit,
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
@@ -64,7 +64,7 @@ void main() {
     await engine.start();
     addTearDown(engine.stop);
     addTearDown(() => ServeClock.heldAt = null);
-  });
+  }
 
   Future<void> burst() async {
     atOnce = fromLine = 0;
@@ -80,22 +80,31 @@ void main() {
     expect(isFirstAtOnce, isTrue, reason: 'nothing was late, or did anything');
   }
 
-  test('up to 50 ms they are begun as they come', () async {
-    lateUs = 55 * _ms;
-    for (var n = 0; n < 5; n++) {
-      await burst();
-      expect(fromLine, 0);
-    }
-  });
+  for (final (most, limit, what) in [
+    (50, const Duration(seconds: 5), '50 ms'),
+    // A lag that stays above the limit would be refused by nobody: that takes
+    // somebody who waits in line.
+    (10, const Duration(milliseconds: 10), 'a limit of less than that'),
+  ]) {
+    test('up to $what they are begun as they come', () async {
+      await serve(limit: limit);
+      lateUs = (5 + most) * _ms;
+      for (var n = 0; n < 5; n++) {
+        await burst();
+        expect(fromLine, 0);
+      }
+    });
 
-  test('beyond that they wait in line', () async {
-    lateUs = 55 * _ms + 1;
-    // Unless the timer ticks in between, on a machine that is busy.
-    for (var n = 0; n < 20 && (n == 0 || fromLine == 0); n++) {
-      await burst();
-    }
-    expect(fromLine, greaterThan(0));
-  });
+    test('beyond $what they wait in line', () async {
+      await serve(limit: limit);
+      lateUs = (5 + most) * _ms + 1;
+      // Unless the timer ticks in between, on a machine that is busy.
+      for (var n = 0; n < 20 && (n == 0 || fromLine == 0); n++) {
+        await burst();
+      }
+      expect(fromLine, greaterThan(0));
+    });
+  }
 }
 
 /// Asks [count] times in one go, on connections that the server has accepted.

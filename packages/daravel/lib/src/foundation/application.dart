@@ -3210,7 +3210,9 @@ final class Application {
   /// not reach its database) is one line on stderr and the exit code 1, as
   /// `dartisan serve` has it ([commandFailureReport]; `DARAVEL_DEBUG=true`
   /// adds the stack trace). Without them the error is thrown, as is one that
-  /// is not reported that way.
+  /// is not reported that way. A program that sets its `exitCode` to that 1
+  /// and is still running a second later, by what the failed start left, is
+  /// ended, unless it has called this again.
   ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
@@ -3299,9 +3301,15 @@ final class Application {
         }
         _writeToStderr(report);
         // Thrown, the error would end the process, whatever the boot left
-        // running. Not where a program runs this in an isolate of its own.
+        // running. Not where a program runs this in an isolate of its own,
+        // nor where it does not end with what this returns.
         if (Isolate.current.debugName == 'main') {
-          await ExitBackstop.arm(const Duration(seconds: 1), 1, () async {});
+          await ExitBackstop.arm(
+            const Duration(seconds: 1),
+            1,
+            () async {},
+            ifFailed: true,
+          );
         }
         return 1;
       }
@@ -3324,6 +3332,8 @@ final class Application {
       );
     }
     concurrency?.checkBounds('concurrency');
+    // A server before this one may have ended, or failed to start.
+    ExitBackstop.disarm();
     final guard = ServeGuard();
     final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
@@ -3524,18 +3534,20 @@ final class Application {
       // The server before this one may have it still, and so may one that goes
       // on: the supervisor sees to that.
       var isHeld = false;
-      Future<SwapReport?> open(Duration wait) => SwapReport.open(
-        probe.basePath,
-        port: options.port,
-        // The new processes get ready, then the old ones drain.
-        limit:
-            options.readyTimeout +
-            options.shutdownTimeout +
-            const Duration(seconds: 2),
-        logger: logger,
-        wait: wait,
-        onHeld: () => isHeld = true,
-      );
+      Future<SwapReport?> open(Duration wait, {bool throws = false}) =>
+          SwapReport.open(
+            probe.basePath,
+            port: options.port,
+            // The new processes get ready, then the old ones drain.
+            limit:
+                options.readyTimeout +
+                options.shutdownTimeout +
+                const Duration(seconds: 2),
+            logger: logger,
+            wait: wait,
+            onHeld: () => isHeld = true,
+            throws: throws,
+          );
       final report = await open(const Duration(seconds: 2));
       if (starting.asked) {
         await report?.close();
@@ -3571,7 +3583,7 @@ final class Application {
         ..servers = () => runningServers(probe.basePath);
       if (isHeld) {
         // Not waited for: it is asked for again.
-        supervisor.takeReport = () => open(Duration.zero);
+        supervisor.takeReport = () => open(Duration.zero, throws: true);
       }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
@@ -4122,6 +4134,7 @@ final class Application {
         'serve again: build another. It had failed with: $failure',
       );
     }
+    ExitBackstop.disarm(); // As [serveWith].
     final guard = ServeGuard()..app = this;
     // As [serveWith], which boots before it calls this.
     final starting = _booted || _supervised || options?.handleSignals == false

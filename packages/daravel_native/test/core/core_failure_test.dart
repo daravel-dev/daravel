@@ -7,9 +7,12 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/core/core.dart'
+    show CoreHttpEvents, CoreSocketEvents;
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -19,6 +22,40 @@ import '../support/without_stderr.dart';
 final class _Mute implements Exception {
   @override
   String toString() => throw StateError('no words');
+}
+
+/// A server that counts how often it is told that it is lost.
+final class _Listening implements CoreHttpEvents {
+  _Listening(NativeCore core) {
+    core
+      ..http = this
+      ..listen(
+        InternetAddress.loopbackIPv4,
+        0,
+        shared: false,
+        headBytes: 1 << 16,
+        headFields: 100,
+        inlineBody: 0,
+        maxConnections: 10,
+        idle: const Duration(seconds: 5),
+        head: const Duration(seconds: 5),
+        body: const Duration(seconds: 5),
+        stall: const Duration(seconds: 5),
+      );
+  }
+
+  int losses = 0;
+
+  @override
+  void lost() => losses++;
+  @override
+  void request(Uint8List batch, ByteData data, int at) {}
+  @override
+  void body(int id, int end, Uint8List bytes) {}
+  @override
+  void gone(int id) {}
+  @override
+  void flushed(int id) {}
 }
 
 void main() {
@@ -176,6 +213,93 @@ void main() {
       await next.close();
     });
   }
+
+  group('what is called as a failure is told', () {
+    late NativeCore own;
+    late ServerSocket echo;
+    late List<String> said;
+    setUp(() async {
+      said = [];
+      own = NativeCore.open()!..log = said.add;
+      addTearDown(own.close);
+      echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(echo.close);
+      echo.listen((peer) => peer.listen(peer.add, onError: (Object _) {}));
+    });
+
+    /// [opened] hears of the connect, and of its end if that comes first.
+    void connect(void Function() opened) => own.connectSocket(
+      InternetAddress.loopbackIPv4,
+      echo.port,
+      const Duration(seconds: 5),
+      CoreSocketEvents(
+        opened: (_, _) => opened(),
+        data: (_) {},
+        ended: (_) {},
+        written: () {},
+      ),
+    );
+
+    test('a log that connects hears of it once, and keeps its '
+        'connection', () async {
+      final told = <Future<RawSocket>>[];
+      own.log = (message) {
+        said.add(message);
+        // A fourth failure would end the process.
+        if (said.length < 3) {
+          told.add(CoreSocket.connect(own, '127.0.0.1', echo.port));
+        }
+      };
+      final isHeld = Completer<bool>();
+      connect(() {
+        // Fetched at once after this batch, and told in a turn of its own.
+        own.fail();
+        scheduleMicrotask(() => isHeld.complete(own.holdsBatch));
+      });
+      expect(await isHeld.future, isTrue);
+      // Before that turn: it has to be on the new core.
+      final next = await CoreSocket.connect(own, '127.0.0.1', echo.port);
+      addTearDown(next.close);
+
+      expect(said, [contains('lost 0 requests and 1 connections')]);
+      final logs = await told.single;
+      addTearDown(logs.close);
+      logs.write([7]);
+      await logs
+          .firstWhere((event) => event == RawSocketEvent.read)
+          .timeout(const Duration(seconds: 5));
+    });
+
+    test('a server that a socket begins is not one that was lost', () {
+      _Listening? begun;
+      connect(() => begun = _Listening(own));
+      own
+        ..fail()
+        ..handOver();
+      expect(begun?.losses, 0);
+      expect(said, hasLength(1));
+
+      // The next one is its own.
+      own
+        ..fail()
+        ..handOver();
+      expect(begun?.losses, 1);
+    });
+
+    test('a server hears of two failures at once one time', () {
+      final server = _Listening(own);
+      connect(
+        () => own
+          ..fail()
+          ..handOver(),
+      );
+      own
+        ..fail()
+        ..handOver();
+      expect(said, hasLength(2));
+      expect(server.losses, 1);
+    });
+  });
 
   test('a stopping server does not listen again', () async {
     final (server, held) = await serve();

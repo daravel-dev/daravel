@@ -27,7 +27,8 @@ final class SwapReport {
   /// whose swap takes [limit] at most. Null, with a warning in the log, where
   /// none can be kept: the server runs and swaps without it. Where another
   /// launcher holds it for longer than [wait], [onHeld] is called instead of
-  /// the warning, if there is one.
+  /// the warning, if there is one. With [throws] the caller gets the error
+  /// that the warning would tell.
   static Future<SwapReport?> open(
     String basePath, {
     required int port,
@@ -35,6 +36,7 @@ final class SwapReport {
     required Logger logger,
     Duration wait = const Duration(seconds: 2),
     void Function()? onHeld,
+    bool throws = false,
   }) async {
     FileMutex? lock;
     try {
@@ -62,6 +64,9 @@ final class SwapReport {
       return report;
     } on FileSystemException catch (error) {
       await lock?.close();
+      if (throws) {
+        rethrow;
+      }
       logger.warning(
         '`serve:swap` cannot learn how a swap of this server ends: '
         '${error.message} (${error.path}).',

@@ -326,7 +326,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   @override
   int get unanswered =>
-      _open.toList().where((exchange) => !exchange._isGone).length;
+      _open._all.where((exchange) => !exchange._isGone).length;
 
   @override
   bool hasLeft(daravel.ServerTransportExchange exchange) =>
@@ -475,8 +475,10 @@ final class _OpenExchanges {
     return true;
   }
 
+  Iterable<_Exchange> get _all => _newest.nonNulls.followedBy(_others);
+
   /// Those that are open now: what is done to one may end others.
-  List<_Exchange> toList() => [..._newest.nonNulls, ..._others];
+  List<_Exchange> toList() => _all.toList();
 }
 
 /// The target of a request line as a [Uri]. One such as `//x` is a path

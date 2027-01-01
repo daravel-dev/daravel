@@ -512,7 +512,12 @@ final class ProcessSupervisor {
       ];
       if (taken.isEmpty) {
         if (takeReport case final take? when report == null) {
-          final opened = await take();
+          SwapReport? opened;
+          try {
+            opened = await take();
+          } on FileSystemException {
+            // It serves without it, and asks again.
+          }
           if (_stopping) {
             return await opened?.close();
           }
@@ -555,11 +560,22 @@ final class ProcessSupervisor {
   /// has let go of its ports, but may be at its last requests for as long as
   /// its shutdown takes, and this one serves meanwhile. Another start may come
   /// first then, and has it until it fails for the ports of this one.
-  void _takeLater(Future<SwapReport?> Function() take, {bool told = true}) {
-    if (_stopping) {
+  ///
+  /// What cannot be read, or has a holder that tells nothing of itself, is
+  /// [warned] of once and asked for every minute from then on: a disk that was
+  /// away comes back.
+  void _takeLater(
+    Future<SwapReport?> Function() take, {
+    Duration after = const Duration(seconds: 1),
+    bool told = true,
+    bool warned = false,
+  }) {
+    if (_stopping || report != null) {
       return;
     }
-    _asking = Timer(const Duration(seconds: 1), () async {
+    _asking = Timer(after, () async {
+      var tells = false;
+      Object? why;
       try {
         if (await take() case final taken?) {
           if (_stopping) {
@@ -575,18 +591,26 @@ final class ProcessSupervisor {
           return;
         }
         // None at one look may have been the end of one, before the next.
-        final tells = await _holder() != null;
+        tells = await _holder() != null;
         if (!told && !tells) {
-          throw StateError('a server that tells nothing of itself has it');
+          why = 'a server that tells nothing of itself has it';
         }
-        _takeLater(take, told: tells);
       } on Object catch (error) {
+        why = error;
+      }
+      if (why != null && !warned) {
         // It serves without it.
         logger.warning(
           '`serve:swap` cannot ask this server for a swap, for it has no '
-          'report: $error',
+          'report: $why. It is asked for again every minute',
         );
       }
+      _takeLater(
+        take,
+        after: Duration(seconds: why == null ? 1 : 60),
+        told: tells,
+        warned: warned || why != null,
+      );
     });
   }
 

@@ -36,6 +36,13 @@ final class _Custom {
   Object? toJson() => json();
 }
 
+final class _Given implements JsonSerializable {
+  _Given(this.json);
+  final Object? json;
+  @override
+  Object? toJson() => json;
+}
+
 Object? _callToJson(Object? object) => (object as dynamic).toJson();
 
 List<int> _body(Object? data) => (Response.json(data).body as BytesBody).bytes;
@@ -308,6 +315,36 @@ void main() {
         utf8.encode(Response.encodePhpJson(data)),
       );
     });
+  });
+
+  test('a map that a toJson gives is written as the map itself, whatever its '
+      'keys are', () {
+    for (final map in <Map<Object?, Object?>>[
+      {1: 'Ana', 2: 'Budi'},
+      {
+        true: {1.5: 'x'},
+        null: [
+          {3: 'y'},
+        ],
+      },
+      {
+        7: _Given({
+          8: _Given(<Object?, Object?>{'a': 1, 9: null}),
+        }),
+      },
+      <Object?, Object?>{'name': 'Ana'},
+      <String, Object?>{'name': 'Ana'},
+      <int, String>{},
+    ]) {
+      final given = _Given(map);
+      expect(_body(given), _body(map));
+      expect(_body([given]), _body([map]));
+      expect(Response.encodeJson(given), Response.encodeJson(map));
+    }
+    expect(
+      () => Response.json(_Given({const _NotJson(): 1})),
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
   });
 
   group('Response.json errors', () {

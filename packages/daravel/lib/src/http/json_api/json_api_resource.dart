@@ -97,10 +97,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
 
   static int _depth = 5;
 
-  /// How deep `?include=` reaches.
+  /// How deep `?include=` reaches, and a resolver whose resources lead on.
   static int get relationshipDepth => _depth;
 
-  /// Limits how deep `?include=` reaches (5 by default).
+  /// Limits how deep `?include=` reaches, and a resolver whose resources lead
+  /// on (5 by default).
   static void maxRelationshipDepth(int depth) {
     _depth = depth < 0 ? 0 : depth;
   }
@@ -148,6 +149,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   /// Set on included resources: what is loaded shows as well.
   bool _includesLoaded = false;
 
+  /// How many relationships lead to it from the resource that was returned.
+  int _level = 0;
+
   List<_Include>? _includes;
 
   /// The query [_includes] is for: another one asks for other relations. It
@@ -186,10 +190,17 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         query.declared.remove(this) ?? toRelationships(query.request);
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
+    final level = _level;
     for (final MapEntry(key: name, value: relationship) in declared.entries) {
+      // What is loaded has an end. A resolver may make its models anew, each
+      // with the next: it is followed as deep as a request can ask.
       final nested =
           requested[name] ??
-          (_includesLoaded && model.relationLoaded(name) ? .none : null);
+          (_includesLoaded &&
+                  model.relationLoaded(name) &&
+                  (!relationship.isCustom || level < _depth)
+              ? .none
+              : null);
       if (nested == null) {
         continue;
       }
@@ -200,7 +211,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         JsonApiResource<Object?> included, {
         required bool unique,
       }) {
-        included._requested = nested;
+        included
+          .._requested = nested
+          .._level = level + 1;
         if (!nested.isEmpty) {
           included
             .._includesLoaded = true
@@ -301,8 +314,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   }
 
   /// Each object once, as `uniqueStrict('_uniqueKey')`: by its id and type,
-  /// and one of a `BelongsToMany` by its content too, which is written out
-  /// only when there is another to compare it with.
+  /// and one of a `BelongsToMany` by its content too, also beside one that
+  /// another relation names. It is written out only when there is another to
+  /// compare it with.
   static List<Map<String, Object?>> _unique(
     Iterable<(_Include, Map<String, Object?>)> included,
   ) {
@@ -311,8 +325,8 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     final contents = <(String, String), Set<String>>{};
     bool isNew(_Include include, Map<String, Object?> object) {
       final key = (include.id, include.type);
-      if (include.unique) {
-        return seen.add(key);
+      if (include.unique && !seen.add(key)) {
+        return false;
       }
       final other = first[key];
       if (other == null) {

@@ -787,6 +787,50 @@ void swaps(Cases cases) {
         });
       }
 
+      for (final (what, error) in [
+        ('cannot be read', const FileSystemException('not now')),
+        ('is held by one that tells nothing of itself', null),
+      ]) {
+        test('as soon as it can, when it $what for a while, with one '
+            'warning', () async {
+          var isAway = true;
+          var takes = 0;
+          final waits = <Duration>[];
+          manager
+            ..holder = (() async => null)
+            ..takeReport = () async {
+              takes++;
+              if (!isAway) return open();
+              return error == null ? null : throw error;
+            };
+          await before.close();
+          await runZoned(
+            manager.start,
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, run) {
+                if (duration < const Duration(seconds: 30)) {
+                  return parent.createTimer(zone, duration, run);
+                }
+                waits.add(duration);
+                return parent.createTimer(
+                  zone,
+                  const Duration(milliseconds: 10),
+                  run,
+                );
+              },
+            ),
+          );
+          await pumpUntil(() => takes > 6);
+          expect(log, [contains('serve:swap')]);
+          expect(waits.toSet(), {const Duration(minutes: 1)});
+
+          isAway = false;
+          await pumpUntil(() => manager.report != null);
+          expect(await told(), [false, port, port + 1]);
+          expect(log, hasLength(1));
+        });
+      }
+
       test('also when that one told nothing of itself at the first '
           'look', () async {
         final tells = manager.holder!;
