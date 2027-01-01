@@ -140,31 +140,32 @@ void main() {
       }
     });
 
-    test(
-      'a whole number with a fraction of zero is looked for as one',
-      () async {
-        // `{"id": 1.0}` is what Dart's jsonEncode makes of a double.
-        final db = sqliteInMemory();
-        addTearDown(db.closeAll);
-        await db.unprepared(
-          'create table things (id integer primary key, code varchar(40));'
-          "insert into things values (1, '1'), (2, '2');",
-        );
-        final container = Container()..instance<DatabaseManager>(db);
-        Future<List<String>> failing(String rule, Object? value) async =>
-            (await Validator(
-              {'of': value},
-              {'of': rule},
-              container: container,
-            ).run()).keys.toList();
-        for (final column in ['id', 'code']) {
-          expect(await failing('exists:things,$column', 1.0), isEmpty);
-          expect(await failing('exists:things,$column', [1.0, 2.0]), isEmpty);
-          expect(await failing('unique:things,$column', 1.0), ['of']);
-          expect(await failing('exists:things,$column', 1.5), ['of']);
-        }
-      },
-    );
+    test('a whole number with a fraction of zero is found where it is one, and '
+        'where it was written so', () async {
+      // `{"id": 1.0}` is what Dart's jsonEncode makes of a double.
+      final db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await db.unprepared(
+        'create table things (id integer primary key, code varchar(40))',
+      );
+      await db.table('things').insert([
+        {'id': 1, 'code': 1.0},
+        {'id': 2, 'code': 2.0},
+      ]);
+      final container = Container()..instance<DatabaseManager>(db);
+      Future<List<String>> failing(String rule, Object? value) async =>
+          (await Validator(
+            {'of': value},
+            {'of': rule},
+            container: container,
+          ).run()).keys.toList();
+      for (final column in ['id', 'code']) {
+        expect(await failing('exists:things,$column', 1.0), isEmpty);
+        expect(await failing('exists:things,$column', [1.0, 2.0]), isEmpty);
+        expect(await failing('unique:things,$column', 1.0), ['of']);
+        expect(await failing('exists:things,$column', 1.5), ['of']);
+      }
+    });
 
     test('null is not the text `null` in a list of values', () async {
       expect(await refused({'kind': 'in:null'}, {'kind': null}), {

@@ -60,6 +60,39 @@ void main() {
   setUp(WriteTexts.clear);
 
   for (final dialect in SqlDialect.values) {
+    test('what 1.0 is looked for as, on ${dialect.name}', () async {
+      final driver = _Recorder(dialect);
+      final db = _recorded(driver);
+      addTearDown(db.closeAll);
+      final container = Container()..instance<DatabaseManager>(db);
+      Future<Object?> bound(String rules, Object? value) async {
+        driver.asked.clear();
+        final input = {'id': value};
+        await Validator(input, {'id': rules}, container: container).run();
+        return driver.asked.single.$2.first;
+      }
+
+      // A column of integers of PostgreSQL refuses `1.0`. One of texts has it
+      // so where it was written so, which only MySQL does not.
+      final (asItIs, ofNumbers) = switch (dialect) {
+        .mysql || .mariadb => (isA<String>(), isA<String>()),
+        .postgres => (isA<double>(), isA<int>()),
+        .sqlite => (isA<double>(), isA<double>()),
+      };
+      for (final rule in ['exists:users,id', 'unique:users,id']) {
+        expect(await bound(rule, 1.0), asItIs, reason: rule);
+        for (final number in ['numeric', 'integer']) {
+          final rules = '$number|$rule';
+          expect(await bound(rules, 1.0), ofNumbers, reason: rules);
+        }
+        expect(
+          await bound('numeric|$rule', 1.5),
+          dialect.isMySqlFamily ? '1.5' : 1.5,
+          reason: rule,
+        );
+      }
+    });
+
     test('the statement of a count, on ${dialect.name}', () async {
       final driver = _Recorder(dialect);
       final db = _recorded(driver);

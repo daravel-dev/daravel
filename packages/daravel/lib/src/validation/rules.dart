@@ -11,6 +11,7 @@ import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../database/query/query_grammar.dart';
+import '../database/query_executor.dart';
 import '../database/run_at_once.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -4096,7 +4097,7 @@ final class UniqueRule extends Rule {
     // value of it, flattened (`Builder::flattenValue`); an empty one matches
     // nothing. Binding the list itself failed (a 500).
     final from = _table(table);
-    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(db));
+    final value = _bindable(_firstFlat(c.value), _dialectFor(c, db));
     if (value == _noMatch) {
       return null;
     }
@@ -4135,28 +4136,38 @@ const Object _noMatch = Object();
 /// `0`, which columns of booleans, numbers and texts all take (Laravel's
 /// `DatabasePresenceVerifier::prepareValue`).
 ///
-/// With [mysql] a number as its text too, as `prepareValue` does: there a
-/// column of texts is turned into numbers to be compared with one.
+/// On MySQL a number as its text too, as `prepareValue` does: there a column of
+/// texts is turned into numbers to be compared with one.
 ///
-/// A double without a fraction is a whole number, as it is for PHP once it is
-/// bound: JSON that Dart wrote has `1.0`, which a column of integers of
-/// PostgreSQL refuses, and one of texts does not hold.
-Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
+/// A double without a fraction (JSON that Dart wrote has `1.0`) is a whole
+/// number for PHP once it is bound. It is one here on MySQL, and on PostgreSQL
+/// for a field of numbers ([_dialectFor]), whose column of integers refuses
+/// the other one. Else it stays what it is: a column of texts has `1.0` where
+/// it was written so.
+Object? _bindable(Object? value, SqlDialect? dialect) => switch (value) {
   true => '1',
   false => '0',
-  final double number
-      when number.abs() < 9007199254740992.0 &&
-          number == number.truncateToDouble() =>
-    mysql ? '${number.toInt()}' : number.toInt(),
-  final num number when mysql => '$number',
+  final num number when dialect != null => switch (number) {
+    double()
+        when number.abs() < 9007199254740992.0 &&
+            number == number.truncateToDouble() =>
+      dialect.isMySqlFamily ? '${number.toInt()}' : number.toInt(),
+    _ => dialect.isMySqlFamily ? '$number' : number,
+  },
   _ => value,
 };
 
 /// Whether a query with [value] has the same text as with any other.
 bool _isPlain(Object? value) => value is String || value is num;
 
-bool _isMySql(DatabaseManager db) =>
-    QueryBuilder.dialectIn(db)?.isMySqlFamily ?? false;
+/// The dialect of [db] when [_bindable] has something to do for it: MySQL, and
+/// PostgreSQL for a field with a rule for numbers.
+SqlDialect? _dialectFor(ValidationContext c, DatabaseManager db) =>
+    switch (QueryBuilder.dialectIn(db)) {
+      final dialect? when dialect.isMySqlFamily => dialect,
+      .postgres when c.numeric => .postgres,
+      _ => null,
+    };
 
 /// Laravel's `Builder::flattenValue` for `where`: a list or a map gives its
 /// first value, depth first; an empty one gives [_noMatch]. Other values
@@ -4237,7 +4248,7 @@ final class ExistsRule extends Rule {
       final other => other,
     };
     final from = _table(table);
-    final mysql = _isMySql(db);
+    final dialect = _dialectFor(c, db);
     if (value is List<Object?>) {
       // 13.x validateExists (1039-1059) and getMultiCount: every distinct
       // value (array_unique compares as text) must be found, counted with
@@ -4254,7 +4265,7 @@ final class ExistsRule extends Rule {
       final distinct = LinkedHashMap<String, Object?>(hashCode: secretHash);
       for (final v in value) {
         // As it is bound, so `false` and `0` are one. No row holds `null`.
-        final value = _bindable(v, mysql: mysql);
+        final value = _bindable(v, dialect);
         if (value == null) {
           return 'exists';
         }
@@ -4275,7 +4286,7 @@ final class ExistsRule extends Rule {
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
-    final bound = _bindable(value, mysql: mysql);
+    final bound = _bindable(value, dialect);
     if (constraints.isEmpty && _isPlain(bound)) {
       final rows = await QueryBuilder.countRowsWith(
         db,

@@ -374,6 +374,14 @@ final class ValidationByChance implements Chance {
     if (isAsked && (isWhole || data.containsKey('a.b'))) {
       return false;
     }
+    // Laravel writes `1.0` as `1` and looks for that. Daravel does so on MySQL,
+    // and on PostgreSQL for a field of numbers.
+    if (isAsked &&
+        value is double &&
+        value == value.roundToDouble() &&
+        !(_isMySql || _isPostgres && isNumber)) {
+      return false;
+    }
     // MySQL reads a number in the text that begins with one.
     if (isAsked &&
         _isMySql &&
@@ -434,6 +442,8 @@ final class ValidationByChance implements Chance {
   }
 
   static final bool _isMySql = Platform.environment['DB_CONNECTION'] == 'mysql';
+  static final bool _isPostgres =
+      Platform.environment['DB_CONNECTION'] == 'pgsql';
 
   static final RegExp _iso = RegExp(r'^\d{4}-\d\d-\d\d');
 

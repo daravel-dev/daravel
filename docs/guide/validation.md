@@ -624,10 +624,10 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   and its message speaks of what was sent, a list of "items". Laravel measures
   the length of the number as text, so `min:1` takes `0` there, and writes
   "characters" unless the field has a rule for its type. Beside `array` or
-  `list` the message is the one for items in both. `true`, `false` and
-  `null` have no size here and fail such a rule. The bound of `min`, `max`,
-  `size` and `between` is a Dart number, so about 16 of its digits count;
-  Laravel compares all of them.
+  `list` the message is the one for items in both, unless `gt` and the like
+  compare two numbers. `true`, `false` and `null` have no size here and fail
+  such a rule. The bound of `min`, `max`, `size` and `between` is a Dart
+  number, so about 16 of its digits count; Laravel compares all of them.
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
   `encoding` refuse a JSON number, and `json` refuses `true`; Laravel reads
   them as text. `encoding` refuses
@@ -638,6 +638,10 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   compare `"1"` with the text `true`.
 - **`exists` and `unique` of a list or map** refuse, or count each value. In
   Laravel an empty object is "already taken", and a list in a list is an error.
+- **`exists` and `unique` of a JSON `1.0`**, which is how Dart writes a whole
+  double, look for `1` on MySQL, and on PostgreSQL for a field with `integer` or
+  `numeric`. Otherwise they look for `1.0`, which is what such a value becomes
+  here in a column of texts. Laravel writes `1`, and looks for it.
 - **`in`** compares the text PHP gives a value, as Laravel does: `true` is
   `1`, `false` is empty, and a JSON `1.0` is `1`. `in:true` takes `true` as
   well, which Laravel refuses. In the rules that count digits (`digits`,

@@ -89,11 +89,11 @@ Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
 Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
 (`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
-(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel
-mencocokkan `*` pada key rule dengan teks tanpa titik, sehingga
-`items.*.price` tidak menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak diberikan,
-seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
-`same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
+(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel mencocokkan
+`*` pada key rule dengan teks tanpa titik, sehingga `items.*.price` tidak
+menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak
+diberikan, seperti di Laravel. Field lain yang disebut sebuah rule (`:other`
+pada `same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
 dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
 mendaftarkan baris.
 
@@ -662,7 +662,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:2ee2cc512121 -->
+<!-- sha256:7cd18cb5814a -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -672,10 +672,11 @@ batas yang diketahui:
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
   menulis "characters" kecuali field-nya punya rule untuk tipenya. Di samping
-  `array` atau `list`, pesannya adalah yang untuk item di keduanya. `true`,
-  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
-  `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
-  digitnya yang dihitung; Laravel membandingkan semuanya.
+  `array` atau `list`, pesannya adalah yang untuk item di keduanya, kecuali
+  bila `gt` dan sejenisnya membandingkan dua angka. `true`, `false`, dan
+  `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas `min`,
+  `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16 digitnya
+  yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON, dan `json` menolak `true`; Laravel membacanya
   sebagai teks. `encoding`
@@ -687,6 +688,10 @@ batas yang diketahui:
 - **`exists` dan `unique` untuk list atau map** menolak, atau menghitung setiap
   nilainya. Di Laravel objek kosong "already taken", dan list di dalam list
   adalah error.
+- **`exists` dan `unique` untuk `1.0` dari JSON**, yaitu cara Dart menulis double
+  yang bulat, mencari `1` di MySQL, dan di PostgreSQL untuk field dengan
+  `integer` atau `numeric`. Selain itu yang dicari adalah `1.0`, yaitu bentuk
+  nilai itu di sini di dalam kolom teks. Laravel menulis `1`, dan mencari itu.
 - **`in`** membandingkan teks yang ditulis PHP untuk sebuah nilai, seperti
   Laravel: `true` adalah `1`, `false` kosong, dan `1.0` dari JSON adalah `1`.
   `in:true` juga menerima `true`, yang ditolak Laravel. Di rule yang menghitung
