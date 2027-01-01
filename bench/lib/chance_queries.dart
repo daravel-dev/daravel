@@ -619,8 +619,10 @@ final class QueriesByChance implements Chance {
           random.one(const ['union', 'unionAll']),
           {'table': other, 'steps': half(other)},
         ],
-        // In binary order: what MySQL holds for one name are two here.
+        // In binary order: what MySQL holds for one name are two here. Two
+        // tables have the same ids.
         ['orderBy', 'id'],
+        ['orderBy', 'name'],
         if (random.chance(30)) ['limit', random.from(0, 9)],
       ],
       random.one([
