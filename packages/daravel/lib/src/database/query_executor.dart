@@ -1001,7 +1001,9 @@ final class QueryExceptionExecutor
 
   /// Throws what the caller of a query that failed with [error] is told.
   /// [told] is the future of that caller: the closure that calls this has to
-  /// hold it, for the trace.
+  /// hold it, for the trace. Nobody reads it here, and a native binary leaves
+  /// such a parameter out, unless the method is an entry point.
+  @pragma('vm:entry-point')
   Never _failed(
     String sql,
     List<Object?> bindings,
