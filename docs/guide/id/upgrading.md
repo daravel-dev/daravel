@@ -107,7 +107,8 @@ pun.
   `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, bukan `30s` atau `1.5`. Nilai lain menghentikan start di PostgreSQL, MySQL,
   dan MariaDB. Dulu nilai itu dilewati: yang berlaku nilai bawaannya, dan untuk transaksi yang diam tidak ada batas.
 - **Tulis `JWT_DENYLIST_MAX_ENTRIES` sebagai 1 atau lebih, serta `CACHE_MAX_ENTRIES` dan `CACHE_PROCESS_MAX_ENTRIES`
-  sebagai 0 atau lebih.** Angka lain menghentikan start. Dengan denylist 0 entri, token tetap berlaku sesudah logout.
+  sebagai 0 atau lebih.** Angka lain menghentikan start, juga di `CacheConfig` yang ditulis di Dart. Dengan denylist 0 entri,
+  token tetap berlaku sesudah logout.
 - **Tulis nilai di atas 0 untuk** `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
   `REVERB_APP_ACTIVITY_TIMEOUT`, dan `REVERB_PULSE_INGEST_INTERVAL`. Dengan 0, start kini berhenti. Dulu akibatnya
   loop tanpa jeda, rate limit yang mati, dan koneksi yang tertutup setelah dua detik.
