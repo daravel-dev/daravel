@@ -94,7 +94,8 @@ pun.
   tanpa batas itu, tanpa pemberitahuan; kini ia menyebutkannya dan berakhir dengan exit code 64 sebelum
   job pertamanya. `--sleep` dan `--max-time` boleh berupa pecahan detik, `--sleep=0.5`.
 - **Tulis `AUTH_TOKEN_EXPIRATION` sebagai jumlah menit, atau `0` bila tanpa masa berlaku.** Nilai di bawah
-  0, atau di atas 4000000000, menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa.
+  0 menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa. Begitu juga nilai di atas 500000000
+  (sekitar 950 tahun), batas tertinggi yang diterima.
   Dengan `0`, yang dulu membuat semua token ditolak lalu dihapus, token kini berlaku sampai
   `expires_at`-nya sendiri, seperti di Sanctum; begitu juga `expiration: Duration.zero` pada guard yang dibuat di
   Dart.

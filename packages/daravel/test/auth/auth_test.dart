@@ -408,7 +408,15 @@ void main() {
     });
   }
 
-  for (final value in ['-1', '99999999999999999']) {
+  test('AUTH_TOKEN_EXPIRATION: the date of the most is one that a database '
+      'reads', () {
+    final most = AuthConfig.fromEnv(
+      Env.fromMap(const {'AUTH_TOKEN_EXPIRATION': '500000000'}),
+    ).tokenExpiration!;
+    expect(DateTime.now().toUtc().subtract(most).year, greaterThan(1000));
+  });
+
+  for (final value in ['-1', '500000001', '99999999999999999']) {
     test('AUTH_TOKEN_EXPIRATION=$value is refused by name', () {
       expect(
         () => AuthConfig.fromEnv(Env.fromMap({'AUTH_TOKEN_EXPIRATION': value})),
