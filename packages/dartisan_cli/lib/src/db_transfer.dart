@@ -502,17 +502,30 @@ final class DatabaseTransfer {
           await copy();
         }
         if (dialect == SqlDialect.postgres) {
+          // In a transaction of the caller only those of the copied tables are
+          // its business: a row of another one may still wait for its parent.
+          final waiting = ofCaller
+              ? await _deferrable(executor, order)
+              : const <_Constraint>[];
           // Check every deferred key now, then restore the definitions.
-          await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
+          if (!ofCaller) {
+            await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
+          } else if (waiting.isNotEmpty) {
+            await executor.execute(
+              'SET CONSTRAINTS ${waiting.map((c) => c.name).join(', ')} '
+              'IMMEDIATE',
+            );
+          }
           for (final (table, constraint) in deferred) {
             await executor.execute(
               'ALTER TABLE ${_pgQuote(table)} ALTER CONSTRAINT '
               '${_pgQuote(constraint)} NOT DEFERRABLE',
             );
           }
-          if (ofCaller) {
-            await _deferAgain(executor);
-          }
+          await _deferAgain([
+            for (final c in waiting)
+              if (c.deferred && !deferred.contains((c.table, c.key))) c.name,
+          ], report.notes);
           for (final table in order) {
             await _resetSequences(
               executor,
@@ -666,18 +679,66 @@ final class DatabaseTransfer {
     return result;
   }
 
-  /// Has PostgreSQL check at the end of the transaction again what is defined
-  /// so, after all of it was checked at once.
-  static Future<void> _deferAgain(QueryExecutor executor) async {
-    final rows = await executor.select(
-      "SELECT DISTINCT format('%I.%I', n.nspname, c.conname) AS name "
-      'FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace '
-      "WHERE c.condeferred AND has_schema_privilege(n.oid, 'USAGE')",
-    );
-    if (rows.isNotEmpty) {
-      await executor.execute(
-        'SET CONSTRAINTS ${rows.map((row) => row['name']).join(', ')} DEFERRED',
-      );
+  /// The constraints of [tables] in PostgreSQL that can wait for the end of a
+  /// transaction, and with [truncate] the foreign keys of others to them: a
+  /// deleted row is looked for there.
+  Future<List<_Constraint>> _deferrable(
+    QueryExecutor executor,
+    List<String> tables,
+  ) async {
+    if (tables.isEmpty) {
+      return const [];
+    }
+    final of = [for (var i = 1; i <= tables.length; i++) 'to_regclass(\$$i)']
+        .join(', ');
+    return [
+      for (final row in await executor.select(
+        "SELECT format('%I.%I', n.nspname, c.conname) AS name, "
+        'c.conname::text AS key, t.relname::text AS of, '
+        'c.condeferred AS deferred FROM pg_constraint c '
+        'JOIN pg_namespace n ON n.oid = c.connamespace '
+        'JOIN pg_class t ON t.oid = c.conrelid '
+        'WHERE c.condeferrable AND (c.conrelid IN ($of)'
+        '${truncate ? ' OR c.confrelid IN ($of)' : ''})',
+        [for (final table in tables) _pgQuote(table)],
+      ))
+        (
+          name: row['name']! as String,
+          table: row['of']! as String,
+          key: row['key']! as String,
+          deferred: row['deferred']! as bool,
+        ),
+    ];
+  }
+
+  /// Has PostgreSQL check the constraints [names] at the end of the caller's
+  /// transaction again, as they are defined. A name may stand for one of another
+  /// table too, which cannot wait: that is one of the [notes], and no reason to
+  /// undo the copy.
+  Future<void> _deferAgain(List<String> names, List<String> notes) async {
+    Future<Object?> defer(List<String> names) async {
+      try {
+        // A savepoint, or the transaction would be lost with an error.
+        await target.transaction(
+          () =>
+              target.statement('SET CONSTRAINTS ${names.join(', ')} DEFERRED'),
+        );
+        return null;
+      } on QueryException catch (error) {
+        return error.previous;
+      }
+    }
+
+    if (names.isEmpty || await defer(names) == null) {
+      return;
+    }
+    for (final name in names) {
+      if (await defer([name]) case final error?) {
+        notes.add(
+          '$name is checked with each statement until the transaction ends, '
+          'and no longer at its end ($error)',
+        );
+      }
     }
   }
 
@@ -1385,6 +1446,10 @@ final class DatabaseTransfer {
     }
   }
 }
+
+/// A constraint of PostgreSQL that can be [deferred], and is by its definition:
+/// its quoted [name] with the schema, its [table], and its [key] alone.
+typedef _Constraint = ({String name, String table, String key, bool deferred});
 
 /// The last id that a counter gave, and whether it counts downwards.
 typedef _LastGiven = ({BigInt id, bool down});
