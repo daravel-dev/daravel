@@ -581,6 +581,21 @@ void main() {
     expect(log, everyElement(contains('serve:swap')));
   });
 
+  test('and nothing is logged for a caller that wants the error', () async {
+    final log = <String>[];
+    await expectLater(
+      SwapReport.open(
+        p.join(base.path, 'none'),
+        port: 8000,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .warning, handlers: [_Lines(log)]),
+        throws: true,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(log, isEmpty);
+  });
+
   test('where another launcher has the port, it is told so instead, if it '
       'asks', () async {
     final first = await launcher();
