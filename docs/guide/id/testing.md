@@ -365,7 +365,7 @@ ditawarkan sebagai baris tersendiri; `expectsConfirmation` menjawab `yes`
 atau `no` (default `answer: false`).
 
 ## Di dalam proses atau lewat socket
-<!-- sha256:fdf8b8922184 -->
+<!-- sha256:f391395663a9 -->
 
 `TestClient` memanggil `Application.handle` secara langsung: cepat, dan
 cukup untuk sebagian besar test. Apa yang dilakukan `dart:io` sendiri
@@ -384,7 +384,10 @@ final client = TestClient(app, transport: .socket); // satu client
 Aplikasi melihat request yang sama dengan cara mana pun (host `localhost`,
 byte JSON, form, dan multipart yang sama), `actingAs`, `withSession`, serta
 assertion session dan guard tetap bekerja, redirect hanya diikuti dengan
-`followingRedirects()`, dan body gzip tidak dibuka. Dua hal tetap di dalam proses:
+`followingRedirects()`, dan body gzip tidak dibuka. `terminate()` milik
+middleware dan callback `request.defer` sudah berjalan saat panggilan
+kembali, seperti di server, dan error yang tidak di-`await` siapa pun
+menggagalkan panggilan itu. Dua hal tetap di dalam proses:
 `withoutExceptionHandling()` (exception tidak bisa menyeberangi socket) dan
 header yang tidak bisa dikirim `HttpClient` (nilai non-ASCII, seperti pada
 fuzzing). Di bawah `refreshDatabase`, server berjalan di dalam transaksi

@@ -309,8 +309,9 @@ final class ServerTransportResponse {
   /// one a `HEAD` answer declares without a body.
   final int? contentLength;
 
-  /// Whether the status allows a body: not for 1xx, 204 and 304, which
-  /// end with their headers and declare no length.
+  /// Whether anything follows the headers: not for 1xx, 204 and 304, nor
+  /// for a `HEAD` whose `GET` has a length that nobody knows, which end
+  /// with their headers and declare no length.
   final bool hasBody;
 
   /// Whether the connection closes after this response (the engine is
