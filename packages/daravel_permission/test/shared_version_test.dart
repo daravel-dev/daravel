@@ -49,8 +49,9 @@ final class SwitchedStore implements CacheStore {
   bool timesOut = false;
 
   /// The key that is neither written nor forgotten: the store fails for one of
-  /// two writes.
+  /// two writes, or for [refusesAll].
   String? refuses;
+  Set<String> refusesAll = const {};
 
   /// The key whose write has no answer until [goesOn].
   String? hangs;
@@ -63,8 +64,8 @@ final class SwitchedStore implements CacheStore {
 
   Future<T> _write<T>(Future<T> Function() run, [String? key]) {
     writes++;
-    if (key != null && key == refuses) {
-      throw const SocketException('Not this one');
+    if (key != null && (key == refuses || refusesAll.contains(key))) {
+      throw SocketException('Not $key');
     }
     if (key != null && key == hangs) {
       waits = true;
@@ -420,6 +421,21 @@ void main() {
         expect(lines(), hasLength(1));
       });
     }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('both, of which the version is told', () async {
+      final key = await a.run(() async => '${Cache.store().prefix}$versionKey');
+      shared.refusesAll = {list, key};
+      await expectLater(
+        revoke(a),
+        throwsA(
+          isA<SocketException>().having(
+            (error) => error.message,
+            'message',
+            contains(key),
+          ),
+        ),
+      );
+    });
 
     test('the version, which has no answer', () async {
       shared.hangs = await a.run(

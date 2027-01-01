@@ -451,7 +451,8 @@ final class PermissionRegistrar {
       written = true;
     } finally {
       await _publish(written ? version : null);
-      await list;
+      // Of two failures that of the version is told: every server goes by it.
+      await (written ? list : list.catchError((Object _) {}));
     }
   });
 
