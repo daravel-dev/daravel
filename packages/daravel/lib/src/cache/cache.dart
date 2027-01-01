@@ -8,6 +8,8 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
@@ -1970,7 +1972,7 @@ final class CacheManager {
 /// migration name of its own `cache.stub`, `expiration` a big integer since
 /// Laravel 12.55). Those that are there are kept: up to Laravel 10 its
 /// migration of them has another name.
-final class CreateCacheTable extends Migration {
+final class CreateCacheTable extends Migration implements KeepsTables {
   /// The migration creating `cache` and `cache_locks`, as Laravel's.
   const CreateCacheTable();
 
@@ -1979,17 +1981,28 @@ final class CreateCacheTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.createIfNotExists('cache', (table) {
-      table.string('key').primary();
-      table.mediumText('value');
-      table.bigInteger('expiration').index();
-    });
-    await schema.createIfNotExists('cache_locks', (table) {
-      table.string('key').primary();
-      table.string('owner');
-      table.bigInteger('expiration').index();
-    });
+    await schema.createIfNotExists('cache', _define);
+    await schema.createIfNotExists('cache_locks', _defineLocks);
   }
+
+  static void _define(Blueprint table) {
+    table.string('key').primary();
+    table.mediumText('value');
+    table.bigInteger('expiration').index();
+  }
+
+  static void _defineLocks(Blueprint table) {
+    table.string('key').primary();
+    table.string('owner');
+    table.bigInteger('expiration').index();
+  }
+
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) async => [
+    ...await schema.lacking('cache', _define),
+    ...await schema.lacking('cache_locks', _defineLocks),
+  ];
 
   /// As [CreateJobsTable] does.
   @override
