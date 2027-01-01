@@ -81,6 +81,34 @@ void main() {
       );
     });
 
+    for (final (where, store) in [
+      ('in this isolate', MemoryRateLimitStore.new),
+      ('in another isolate', () => ProcessRateLimitStore(remote)),
+    ]) {
+      test('each of several limits counted $where counts, and any of them '
+          'refuses', () async {
+        limiter = RateLimiter(store: store())
+          ..define(
+            'three',
+            (_) => [
+              Limit.perMinute(9).by('a'),
+              Limit.perMinute(2)
+                  .by('b')
+                  .response((_, _) => Response.text('busy', status: 503)),
+              const Limit.none(),
+              Limit.perMinute(9).by('c'),
+            ],
+          );
+
+        expect(
+          [for (var i = 0; i < 3; i++) await send('three')],
+          [200, 200, 503],
+        );
+        expect(await limiter.attempts('three:a', minute), 3);
+        expect(await limiter.attempts('three:c', minute), 2);
+      });
+    }
+
     // All spellings of a key have one counter ([RateLimiter.storeKey]).
     test('also when the keys are two spellings of one', () async {
       limiter.define(

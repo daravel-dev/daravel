@@ -13,6 +13,36 @@ final class Member extends Model with AuthenticatableModel {
   ModelDefinition<Member> get modelDefinition => Member.definition;
 }
 
+/// A driver of [dialect] that keeps what it is asked and finds nothing.
+final class _Asked implements DatabaseDriver {
+  _Asked(this.dialect);
+
+  final List<String> sql = [];
+
+  @override
+  final SqlDialect dialect;
+  @override
+  String get name => dialect.name;
+  @override
+  bool get isConnected => true;
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async {
+    this.sql.add(sql);
+    return const [];
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// The row of a token is asked for on every request, by a statement that
 /// `TokenGuard` keeps. What it finds is the row as it is at that moment.
 void main() {
@@ -118,5 +148,32 @@ void main() {
         expect(query.bindings, [int.parse(token.split('|').first)]);
       }
     });
+  });
+
+  test('a guard whose application changes the connection asks each in its own '
+      'SQL', () async {
+    final mysql = _Asked(SqlDialect.mysql);
+    final postgres = _Asked(SqlDialect.postgres);
+    final guard = TokenGuard<Member>(
+      name: 'token',
+      provider: ModelUserProvider<Member>(Member.definition),
+    );
+    for (final driver in [mysql, postgres, mysql, postgres]) {
+      final db = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'main',
+          connections: {
+            'main': ConnectionConfig(driver: driver.name, database: 'x'),
+          },
+        ),
+        drivers: {driver.name: (name, connection) => driver},
+      );
+      final container = Container()..instance<DatabaseManager>(db);
+      await container.runScoped('request', (_) => guard.findToken('7|secret'));
+    }
+    expect(mysql.sql, hasLength(2));
+    expect(mysql.sql.toSet().single, contains('`personal_access_tokens`'));
+    expect(postgres.sql, hasLength(2));
+    expect(postgres.sql.toSet().single, contains('"personal_access_tokens"'));
   });
 }
