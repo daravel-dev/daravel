@@ -679,8 +679,11 @@ final class JobProcessor {
               // Only this timer is the job's timeout: a TimeoutException of
               // the handler's own (an HTTP client's) is an ordinary failure,
               // retried with backoff.
-              ctx.cancellation.expireIn(limit, ctx.givenUp);
-              alarm = Timer(limit, giveUp);
+              // None for 0 or less, as Laravel's `pcntl_alarm(max($timeout, 0))`.
+              if (limit > Duration.zero) {
+                ctx.cancellation.expireIn(limit, ctx.givenUp);
+                alarm = Timer(limit, giveUp);
+              }
               final chain = _runWithMiddleware(ctx, job, () async {
                 if (timedOut) {
                   // The middleware went on too late: the job was released or
@@ -3013,7 +3016,8 @@ final class WorkerOptions {
   /// The waits between attempts, overriding the jobs' own.
   final List<Duration>? backoff;
 
-  /// How long one job may run.
+  /// How long one job may run, overriding the jobs' own; [Duration.zero] is
+  /// no limit.
   final Duration? timeout;
 
   /// How long to wait when the queue is empty.
