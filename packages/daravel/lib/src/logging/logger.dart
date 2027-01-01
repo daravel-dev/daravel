@@ -311,13 +311,29 @@ void _notice(String message) {
 final Map<int, LogLineQueue> _stdQueues = <int, LogLineQueue>{};
 
 LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
+  // What is written there without this queue fails `done` too, when nobody
+  // reads it any more: the isolate would end with an uncaught error.
   // ignore: close_sinks (the process's stdout or stderr, never closed)
-  final sink = (error ? stderr : stdout).nonBlocking;
+  final std = (error ? stderr : stdout)..done.ignore();
+  // ignore: close_sinks (the same)
+  final sink = std.nonBlocking;
   // A failed write also fails `done`; the queue already counted it.
   sink.done.ignore();
-  return LogLineQueue((bytes, _) {
-    sink.add(bytes);
-    return sink.flush();
+  var isBroken = false;
+  return LogLineQueue((bytes, _) async {
+    // Whoever read the pipe is gone (the supervisor of this process was
+    // killed), and `dart:io` closed it with the first failure. Its answer to
+    // one more write is an error that nobody can catch.
+    if (isBroken) {
+      throw const FileSystemException('Nobody reads this output any more');
+    }
+    try {
+      sink.add(bytes);
+      await sink.flush();
+    } on Object {
+      isBroken = true;
+      rethrow;
+    }
   }, label: error ? 'stderr' : 'stdout');
 });
 

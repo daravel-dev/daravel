@@ -706,6 +706,9 @@ final class ProcessSupervisor {
     _starting.remove(port);
     _uptime[process] = Stopwatch()..start();
     // Logs go where this process's go; stdin stays open as the lifeline.
+    // When nobody reads those any more the lines are lost, not the server.
+    stdout.done.ignore();
+    stderr.done.ignore();
     process.stdout.listen(stdout.add, onError: (Object _) {});
     process.stderr.listen(stderr.add, onError: (Object _) {});
     logger.info(
