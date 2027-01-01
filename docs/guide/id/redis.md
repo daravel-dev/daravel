@@ -157,6 +157,19 @@ kedaluwarsa: session dan lock, bukan job. Beri cache Redis tersendiri, dan yang 
 dengan `noeviction`: push yang menemukannya penuh lalu gagal, di tempat yang
 terlihat.
 
+Redis yang tidak menyimpan berkas (`appendonly no` tanpa `save`, seperti sering
+dipakai untuk cache) kembali dalam keadaan kosong setelah crash atau restart, dan
+juga tidak memberi tahu siapa pun: job yang menunggu hilang, termasuk milik
+request yang sudah dijawab, session dan jawaban
+[`.idempotent()`](routing.md#safe-retries) terlupakan, dan lock bebas sementara
+pemegangnya masih bekerja. Pasang `appendonly yes` untuk Redis yang menyimpan
+lebih dari sekadar cache: bila prosesnya dimatikan, semua yang sudah dijawabnya
+tetap ada, dan setelah listrik padam semuanya kecuali kira-kira detik terakhir
+(`appendfsync everysec`, bawaannya). Job yang tidak boleh hilang tempatnya di
+queue `database`, dalam transaksi baris yang diurusnya (`beforeCommit()`), atau
+biarkan task terjadwal mencari baris yang job-nya belum berjalan lalu
+men-dispatch-nya lagi.
+
 ## Sentinel dan Cluster
 <!-- sha256:b8d7b82ed848 -->
 
@@ -481,7 +494,8 @@ tidak ikut mengompilasi CLI.
   Laravel. Ini lock satu instance, bukan Redlock: failover dengan replikasi
   asinkron bisa menghilangkannya. Untuk pekerjaan yang tidak boleh berjalan
   dua kali (penagihan), gunakan lock di database.
-- **Job berjalan minimal sekali:** job yang di-reserve worker yang mati akan
+- **Job berjalan minimal sekali,** selama Redis
+  [menyimpan datanya](#konfigurasi): job yang di-reserve worker yang mati akan
   berjalan lagi setelah `QUEUE_RETRY_AFTER`. Handler sebaiknya idempoten,
   seperti di Laravel. Payload job tetap persis seperti yang di-push.
 - **Pub/Sub paling banyak sekali:** event yang terbit saat sebuah server

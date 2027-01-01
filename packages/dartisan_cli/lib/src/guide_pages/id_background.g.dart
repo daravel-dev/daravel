@@ -650,6 +650,15 @@ berhenti:
   PostgreSQL, `LISTEN` yang tidak bisa dibuka, atau yang terputus, dibuka
   lagi 30 detik kemudian (`DatabaseQueue(listenRetry:)`); sementara itu
   worker melakukan polling.
+- Bila sebuah job gagal karena yang dibutuhkannya sedang tidak ada (database,
+  Redis, dan apa yang Anda sebut dengan `exceptions.unavailable<T>()`), worker
+  menunggu sebelum mengambil job berikutnya: selama `--sleep`, dan lebih lama
+  untuk setiap job berikutnya yang berturut-turut gagal dengan cara itu, seperti
+  di atas. Job itu sendiri sudah memakai satu percobaan. Tanpa jeda ini, outage
+  beberapa detik menghabiskan semua percobaan dari semua job yang antre di
+  tempat lain, misalnya di Redis. Dengan `--stop-when-empty` worker berakhir di
+  situ dan meninggalkan job lainnya untuk worker berikutnya. Worker Laravel
+  berakhir dalam kedua keadaan itu, lalu process manager menjalankannya lagi.
 - Push yang gagal melepas unique lock yang diambilnya, sehingga dispatch
   berikutnya dari unique job tidak dilewati. Bila koneksi ke database terputus
   di tengah push, job-nya bisa saja sudah masuk queue, dan dispatch berikutnya

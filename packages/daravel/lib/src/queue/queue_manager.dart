@@ -394,6 +394,18 @@ final class JobProcessor {
   @internal
   void Function()? onStillReserved;
 
+  /// Whether an error says that something a job needs is away for now, as the
+  /// application answers it with a 503 (`exceptions.unavailable`).
+
+  bool Function(Object error) isAway = _isUnreachable;
+  static bool _isUnreachable(Object error) =>
+      error is DatabaseUnreachableException;
+
+  /// How many attempts ended with such an error. The worker waits when it
+  /// grows: the next job would fail for the same reason.
+
+  int outages = 0;
+
   /// How long a release has while the handler still runs.
   static const Duration _releasePatience = Duration(seconds: 10);
 
@@ -786,6 +798,9 @@ final class JobProcessor {
         ),
       );
       return .processed;
+    }
+    if (!timedOut && isAway(error)) {
+      outages++;
     }
     // `CallQueuedHandler::handleModelNotFound`: another attempt cannot bring
     // the row back.
@@ -3132,7 +3147,9 @@ final class QueueWorker {
   /// restart after a timeout); [exitMemoryLimit] past
   /// [WorkerOptions.memory]. Errors of the database or the cache (a worker
   /// started during an outage, a signal store that fails) are logged and
-  /// retried with a growing wait; they do not end it.
+  /// retried with a growing wait; they do not end it. Nor does a job that could
+  /// not reach its database: the same wait comes before the next job, or with
+  /// [WorkerOptions.stopWhenEmpty] the end.
   Future<int> run(WorkerOptions options) => Scope.loop(() => _run(options));
 
   Future<int> _run(WorkerOptions options) async {
@@ -3165,8 +3182,12 @@ final class QueueWorker {
     var (markKnown, restartMark) = await _restartSignal();
     _running = true;
     final forgetContext = Context.keep();
+    final processor = manager.processor;
+    // Jobs in a row that could not reach what they need.
+    var away = 0;
     try {
       while (!_stop) {
+        final outages = processor.outages;
         final ran = await runNextJob(driver, options);
         if (ran) {
           // What listeners of the job's events added. Not after a look that
@@ -3208,6 +3229,17 @@ final class QueueWorker {
             break;
           }
           await _waitForWork(driver, options);
+        } else if (processor.outages == outages) {
+          away = 0;
+        } else if (options.stopWhenEmpty) {
+          break; // Laravel's worker ends whenever a job lost its connection.
+        } else if (!_stop) {
+          final wait = _jittered(options.sleep, ++away);
+          _logger?.notice(
+            'A job could not reach what it needs; the worker takes the next '
+            'one in ${wait.inMilliseconds} ms.',
+          );
+          await _idleFor(wait);
         }
       }
     } finally {
@@ -3264,16 +3296,11 @@ final class QueueWorker {
     final sleep = _down && options.sleep <= Duration.zero
         ? const Duration(seconds: 1)
         : options.sleep;
+    if (_errors > 0) {
+      return _idleFor(_jittered(options.sleep, _errors));
+    }
     final idle = _idle = Completer<void>();
     try {
-      if (_errors > 0) {
-        // Jitter, so workers that failed together do not retry together.
-        final backoff = errorBackoff(options.sleep, _errors);
-        final jittered = backoff * (0.8 + 0.2 * _random.nextDouble());
-        final wait = jittered < options.sleep ? options.sleep : jittered;
-        await Future.any([Future<void>.delayed(wait), idle.future]);
-        return;
-      }
       try {
         await Future.any([
           if (driver is WakeableQueueDriver && queues.isNotEmpty)
@@ -3290,6 +3317,21 @@ final class QueueWorker {
     } finally {
       _idle = null;
     }
+  }
+
+  /// [errorBackoff] with jitter, so workers that failed together do not retry
+  /// together.
+  Duration _jittered(Duration sleep, int errors) {
+    final wait =
+        errorBackoff(sleep, errors) * (0.8 + 0.2 * _random.nextDouble());
+    return wait < sleep ? sleep : wait;
+  }
+
+  /// Waits for [wait], or until [stop].
+  Future<void> _idleFor(Duration wait) async {
+    final idle = _idle = Completer<void>();
+    await Future.any([Future<void>.delayed(wait), idle.future]);
+    _idle = null;
   }
 
   /// Counts an error of the outage under way and reports it.

@@ -2097,7 +2097,7 @@ final class Application {
       debounceStore: () => lockStore,
       exceptionStore: () => lockStore,
       uniqueLockStore: () => lockStore,
-    );
+    )..isAway = exceptions.isUnavailable;
     manager =
         QueueManager(
             config: queueConfig,
