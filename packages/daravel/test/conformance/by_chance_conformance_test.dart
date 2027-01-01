@@ -61,4 +61,23 @@ void main() {
       );
     });
   });
+
+  test('a name that an enum does not have is not stored', () {
+    final cast = Cast.enumeration(_Level.values);
+    expect(cast.set('high'), 'high');
+    expect(cast.set(_Level.low), 'low');
+    expect(cast.set(null), isNull);
+    expect(
+      () => cast.set('mid'),
+      throwsA(
+        isArgumentError.having(
+          (error) => '$error',
+          'its text',
+          allOf(contains('mid'), contains('_Level')),
+        ),
+      ),
+    );
+  });
 }
+
+enum _Level { low, high }
