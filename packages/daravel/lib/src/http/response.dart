@@ -438,7 +438,8 @@ final class Response {
 
   /// Server-sent events (Laravel's `response()->eventStream()`): each item of
   /// [events] (an [SseEvent], or a value sent as an `update` event) is
-  /// written as it comes, a `: keep-alive` comment every [heartbeat] keeps
+  /// written as it comes, a `: keep-alive` comment every [heartbeat] (null or
+  /// zero for none) keeps
   /// proxies from closing an idle stream, and [endStreamWith] (`</stream>`,
   /// as Laravel; `null` for none) closes it. The stream also ends when the
   /// server starts draining, so `EventSource` reconnects elsewhere. A client
