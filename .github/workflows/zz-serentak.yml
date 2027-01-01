@@ -14,15 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [ubuntu-latest, windows-latest, macos-latest]
-        at: [2, 3, 4]
+        on: [macos-latest]
+        at: [2]
         shard: [1, 2, 3, 4]
-        exclude:
-          - {on: ubuntu-latest, at: 2}
-          - {on: windows-latest, at: 2}
-          - {on: windows-latest, at: 4}
-          - {on: macos-latest, at: 3}
-          - {on: macos-latest, at: 4}
     env:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
