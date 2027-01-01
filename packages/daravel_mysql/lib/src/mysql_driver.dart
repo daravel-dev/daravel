@@ -1214,7 +1214,7 @@ final class MySqlDriver
     // prepare between the last check and the KILL.
     final kill = 'KILL CONNECTION $connectionId';
     return _withConnection(
-      (connection, _) async {
+      (connection, _, _) async {
         if (proceed != null && !proceed()) {
           return false;
         }
@@ -1836,7 +1836,11 @@ final class MySqlDriver
   /// The list of [bindings] is the caller's, who may change it while the
   /// statement waits: [body] is given what they were at the call.
   Future<T> _withConnection<T>(
-    Future<T> Function(my.MySQLConnection connection, List<Object?> bindings)
+    Future<T> Function(
+      my.MySQLConnection connection,
+      List<Object?> bindings,
+      _Ending<T>? ending,
+    )
     body, {
     String sql = '',
     List<Object?> bindings = const [],
@@ -1855,12 +1859,13 @@ final class MySqlDriver
     if (_pool case final pool?
         when CancellationToken.current?.isCancelled != true) {
       if (pool.takeReady() case final lent?) {
-        Future<T> run(my.MySQLConnection connection) =>
-            body(connection, bindings);
         return _onReady(
           pool,
           lent,
-          read == null ? run : (c) => _timed(c, read.history, run),
+          read == null
+              ? (c, ending) => body(c, bindings, ending)
+              : (c, _) =>
+                    _timed(c, read.history, (c) => body(c, bindings, null)),
           sql,
           bindings,
           ownTransaction: ownTransaction,
@@ -1875,7 +1880,7 @@ final class MySqlDriver
       return Future<T>.error(error, stack);
     }
     return _onNext(
-      (connection) => body(connection, values),
+      (connection) => body(connection, values, null),
       sql,
       bindings,
       ownTransaction: ownTransaction,
@@ -1891,7 +1896,7 @@ final class MySqlDriver
   Future<T> _onReady<T>(
     my.MySQLConnectionPool pool,
     my.LentConnection lent,
-    Future<T> Function(my.MySQLConnection connection) body,
+    Future<T> Function(my.MySQLConnection connection, _Ending<T> ending) body,
     String sql,
     List<Object?> bindings, {
     required bool ownTransaction,
@@ -1907,16 +1912,7 @@ final class MySqlDriver
       stack,
       ownTransaction,
     );
-    final Future<T> running;
     final begun = my.ReadBatch.now;
-    try {
-      ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
-      PoolWaitProbe.current?.waited = Duration.zero;
-      _poolWait?.observe(0);
-      running = body(connection);
-    } catch (error, stack) {
-      return failed(error, stack);
-    }
     FutureOr<T> done(T value) {
       final bool leftOpen;
       if (!ownTransaction && _mayShare) {
@@ -1940,12 +1936,25 @@ final class MySqlDriver
       return value;
     }
 
-    return running.then(
+    final ending = _Ending<T>(
       (value) => !ownTransaction && _isUnsaved(connection)
           ? _save(connection).then((_) => done(value), onError: failed)
           : done(value),
-      onError: failed,
+      failed,
     );
+    final Future<T> running;
+    try {
+      ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
+      PoolWaitProbe.current?.waited = Duration.zero;
+      _poolWait?.observe(0);
+      running = body(connection, ending);
+    } catch (error, stack) {
+      return failed(error, stack);
+    }
+    // Else what the statement waits for does it ([_MySqlExecutor._send]).
+    return ending.isTaken
+        ? running
+        : running.then(ending.value, onError: ending.error);
   }
 
   /// [value], once [closing] has closed the connection it came on.
@@ -2801,7 +2810,7 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c, values) => _executor(c).select(sql, values),
+    (c, values, ending) => _executor(c, ending: ending).select(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2813,7 +2822,8 @@ final class MySqlDriver
     String sql,
     List<Object?> bindings,
   ) => _withConnection(
-    (c, values) => _executor(c).selectColumns(sql, values),
+    (c, values, ending) =>
+        _executor(c, ending: ending).selectColumns(sql, values),
     sql: sql,
     bindings: bindings,
     read: _readText(sql, bindings),
@@ -2823,7 +2833,8 @@ final class MySqlDriver
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _withConnection(
-        (c, values) => _executor(c).execute(sql, values),
+        (c, values, ending) =>
+            _executor(c, ending: ending).execute(sql, values),
         sql: sql,
         bindings: bindings,
       );
@@ -2833,7 +2844,8 @@ final class MySqlDriver
     String sql, [
     List<Object?> bindings = const [],
   ]) => _withConnection(
-    (c, values) => _executor(c).insertGetId(sql, values),
+    (c, values, ending) =>
+        _executor(c, ending: ending).insertGetId(sql, values),
     sql: sql,
     bindings: bindings,
   );
@@ -2845,7 +2857,7 @@ final class MySqlDriver
   /// after a `SET`. The server rolls a transaction back that is open when the
   /// connection ends; a script it still runs then may go on to its `COMMIT`.
   @override
-  Future<void> unprepared(String sql) => _withConnection((c, _) async {
+  Future<void> unprepared(String sql) => _withConnection((c, _, _) async {
     try {
       await _executor(c).unprepared(sql);
     } catch (_) {
@@ -2860,7 +2872,7 @@ final class MySqlDriver
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _withConnection((connection, _) async {
+      _withConnection((connection, _, _) async {
         try {
           return await connection.transactional<T>(
             (tx) async {
@@ -2891,6 +2903,7 @@ final class MySqlDriver
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
     bool inTransaction = false,
+    _Ending<Object?>? ending,
   }) => _MySqlExecutor(
     connection,
     _timeLeft ?? queryTimeout,
@@ -2900,6 +2913,7 @@ final class MySqlDriver
     onZoneSet: _warnOfTimeZone,
     serverSide: serverSideTimeouts,
     inTransaction: inTransaction,
+    ending: ending,
   );
 }
 
@@ -3215,6 +3229,19 @@ final class _StatementCounts {
   int evictions = 0;
 }
 
+/// What is done behind the answer to a statement on a connection lent for it
+/// alone: the connection is given back, and then the caller is told.
+final class _Ending<T> {
+  _Ending(this.value, this.error);
+
+  final FutureOr<T> Function(T value) value;
+  final Future<T> Function(Object error, StackTrace stack) error;
+
+  /// Whether whoever waits for the answer does it, in the same callback: then
+  /// no future of its own is needed.
+  bool isTaken = false;
+}
+
 /// Runs statements on one connection (a pooled one, or a transaction's).
 final class _MySqlExecutor
     implements
@@ -3232,6 +3259,7 @@ final class _MySqlExecutor
     required this.onZoneSet,
     this.serverSide = false,
     this.inTransaction = false,
+    this._ending,
   }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
@@ -3253,6 +3281,10 @@ final class _MySqlExecutor
   /// Inside a transaction: the client backstop is not for what may take long
   /// ([_mayTakeLong]).
   final bool inTransaction;
+
+  /// What is to be done behind the answer, for the one statement of a
+  /// connection lent for it.
+  final _Ending<Object?>? _ending;
 
   /// Whether the body of the transaction has returned: a statement that comes
   /// now would run after its COMMIT, on its own.
@@ -3774,11 +3806,11 @@ final class _MySqlExecutor
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes && bindings.isNotEmpty) {
-      return _send(sql, values, rows, read, own: own);
+      return _send(sql, values, rows, read, own: own, ending: _ending);
     }
     final seen = _single[_connection] ??= _SingleStatements();
     if (!changes && seen.waiting == 0 && seen.touch(sql)) {
-      return _send(sql, values, rows, read, own: own);
+      return _send(sql, values, rows, read, own: own, ending: _ending);
     }
     return _runInTurn(sql, values, rows, read, checked, own, changes, seen);
   }
@@ -3831,6 +3863,7 @@ final class _MySqlExecutor
     T Function(my.IResultSet result) read, {
     bool isScript = false,
     bool own = false,
+    _Ending<Object?>? ending,
   }) {
     final timeout = _queryTimeout;
     final mayTakeLong = _mayTakeLong(sql, own: own);
@@ -3898,28 +3931,39 @@ final class _MySqlExecutor
         isScript: isScript,
       );
     }
+    Object told(Object error) => switch (error) {
+      MySQLServerException(:final errorCode, :final message)
+          when serverSide && MySqlDriver.isTimeoutCode(errorCode) =>
+        StatementTimeoutException(message, code: errorCode, timeout: timeout),
+      MySQLTimeoutException(:final message, :final isUnanswered)
+          when !limit.ofWork =>
+        StatementTimeoutException(
+          message,
+          timeout: timeout,
+          isUnanswered: isUnanswered,
+        ),
+      _ => error,
+    };
+    if (ending is _Ending<T> && !ending.isTaken) {
+      ending.isTaken = true;
+      return running.then(
+        (result) {
+          final T value;
+          try {
+            value = read(result);
+          } catch (error, stack) {
+            return ending.error(error, stack);
+          }
+          return ending.value(value);
+        },
+        onError: (Object error, StackTrace stack) =>
+            ending.error(told(error), stack),
+      );
+    }
     return running.then(
       read,
-      onError: (Object error, StackTrace stack) {
-        final told = switch (error) {
-          MySQLServerException(:final errorCode, :final message)
-              when serverSide && MySqlDriver.isTimeoutCode(errorCode) =>
-            StatementTimeoutException(
-              message,
-              code: errorCode,
-              timeout: timeout,
-            ),
-          MySQLTimeoutException(:final message, :final isUnanswered)
-              when !limit.ofWork =>
-            StatementTimeoutException(
-              message,
-              timeout: timeout,
-              isUnanswered: isUnanswered,
-            ),
-          _ => error,
-        };
-        Error.throwWithStackTrace(told, stack);
-      },
+      onError: (Object error, StackTrace stack) =>
+          Error.throwWithStackTrace(told(error), stack),
     );
   }
 
@@ -4054,8 +4098,17 @@ final class _MySqlExecutor
   }
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
-    _ensureOpen();
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) {
+    if (_isOver) {
+      return Future.error(_tooLate, StackTrace.current);
+    }
+    return inTransaction
+        ? _executeNoting(sql, bindings)
+        : _run(sql, bindings, _affected);
+  }
+
+  /// [execute], which sees what unlocks the tables that [_note] has counted.
+  Future<int> _executeNoting(String sql, List<Object?> bindings) async {
     final locks = _locks;
     final affected = await _run(sql, bindings, _affected);
     if (locks > _unlocked && _unlocksTables(sql)) {
