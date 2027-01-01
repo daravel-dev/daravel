@@ -201,6 +201,53 @@ void main() {
     expect(await next(target), [6, 6, 1]);
   }, skip: noPostgres);
 
+  test(
+    'MySQL gives the next id also to a row that waits for the copy',
+    () async {
+      final source = open(memory);
+      final target = open(mysql), other = open(mysql), late = open(mysql);
+      for (final db in [source, target]) {
+        await make(db);
+        addTearDown(() => db.statement('DROP TABLE IF EXISTS xfer_ids_z'));
+        await db.statement('DROP TABLE IF EXISTS xfer_ids_z');
+        await db.statement('CREATE TABLE xfer_ids_z (n INT)');
+      }
+      await source.table(some).insert({'id': 5});
+      await source.table(some).delete();
+      Future<Object?>? waits;
+      Future<TransferReport>? copied;
+      // The copy waits for this one when it looks at its last table once more.
+      // It is rolled back: a row that came and went ends the copy on MariaDB.
+      final over = other.transaction(() async {
+        await other.table('xfer_ids_z').insert({'n': 1});
+        copied = DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          tables: const {some, 'xfer_ids_z'},
+        ).run();
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        waits = late.table(some).insertGetId({'name': 'late'});
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        throw const FormatException('rolled back');
+      });
+      await expectLater(over, throwsFormatException);
+      expect((await copied!).notes, isEmpty);
+      expect(await waits, 6);
+    },
+    skip: noMysql,
+  );
+
+  test('MySQL: a copy that is refused leaves the next id', () async {
+    final source = await used(open(memory));
+    final target = open(mysql);
+    await make(target);
+    await target.table(none).insert({'name': 'theirs'});
+    await expectLater(copy(source, target), throwsStateError);
+    expect(await next(target), [1, 2, 1]);
+  }, skip: noMysql);
+
   test('inside a transaction of the caller MySQL would end it: a note says '
       'the next id', () async {
     final source = await used(open(memory));

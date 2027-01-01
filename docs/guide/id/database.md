@@ -1016,8 +1016,11 @@ database.
   kini sudah tidak ada tidak diberikan lagi (sejak 1.38.0), sejauh source
   mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
   untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
-  `ALTER TABLE ... AUTO_INCREMENT` setelah penyalinan; sebuah catatan
-  menampilkan pernyataannya bila tidak dapat dijalankan. Sequence PostgreSQL (dari
+  `ALTER TABLE ... AUTO_INCREMENT`, yang tidak dikembalikan oleh transaksi mana
+  pun: ia dijalankan sebelum baris pertama, jadi penyalinan yang gagal setelahnya
+  meninggalkan tabel kosong dengan angka yang lebih tinggi, dan setelah
+  penyalinan bila angkanya harus turun. Sebuah catatan menampilkan pernyataannya
+  bila tidak dapat dijalankan. Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence

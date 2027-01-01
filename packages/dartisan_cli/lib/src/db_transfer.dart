@@ -393,6 +393,10 @@ final class DatabaseTransfer {
     Object? mode;
     final given = <String, BigInt>{};
     final ofCaller = target.inTransaction;
+    if (dialect.isMySqlFamily && !ofCaller) {
+      await _refuseUnlessFree(order);
+      await _countBefore(order, counters, columns);
+    }
     await _keepingSettings(
       target,
       () => target.transaction(() async {
@@ -405,28 +409,7 @@ final class DatabaseTransfer {
             'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
           );
         }
-        if (!truncate) {
-          final filled = [
-            for (final table in order)
-              if (await target.table(table).count() > 0) table,
-          ];
-          if (filled.isNotEmpty) {
-            throw StateError(
-              'The target already has rows in ${filled.join(', ')}; pass '
-              '--truncate to replace them.',
-            );
-          }
-        } else {
-          final others = await _changedByDelete(order.toSet());
-          if (others.isNotEmpty) {
-            throw StateError(
-              'Emptying the target tables would also delete or change rows of '
-              '${others.join(', ')}, which would not be copied (ON DELETE '
-              'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
-              'empty them yourself. No row was changed.',
-            );
-          }
-        }
+        await _refuseUnlessFree(order);
         // Order already respects foreign keys; on SQLite and MySQL checks
         // are also relaxed for cycles and self-references.
         switch (dialect) {
@@ -488,7 +471,10 @@ final class DatabaseTransfer {
                 counters[table]!,
                 columns[table]!,
               );
-              if (last != null) {
+              // MySQL may count from there already: see [_countBefore].
+              if (last != null &&
+                  (!dialect.isMySqlFamily ||
+                      await _nextOfMySql(target, table) != last + BigInt.one)) {
                 given[table] = last;
               }
             }
@@ -572,17 +558,86 @@ final class DatabaseTransfer {
     return report;
   }
 
-  /// Has MySQL go on after the ids [given] in the source. It ends a transaction
-  /// for that, so it comes last, and is left to a caller who has one open.
+  /// An error where the [tables] of the target may not be written: they have
+  /// rows, or to empty them would change those of others.
+  Future<void> _refuseUnlessFree(List<String> tables) async {
+    if (!truncate) {
+      final filled = [
+        for (final table in tables)
+          if (await target.table(table).count() > 0) table,
+      ];
+      if (filled.isNotEmpty) {
+        throw StateError(
+          'The target already has rows in ${filled.join(', ')}; pass '
+          '--truncate to replace them.',
+        );
+      }
+      return;
+    }
+    final others = await _changedByDelete(tables.toSet());
+    if (others.isNotEmpty) {
+      throw StateError(
+        'Emptying the target tables would also delete or change rows of '
+        '${others.join(', ')}, which would not be copied (ON DELETE '
+        'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
+        'empty them yourself. No row was changed.',
+      );
+    }
+  }
+
+  /// Has MySQL go on after the last ids of the source ([counters]) before a row
+  /// is copied. It takes the id of an insert before that waits for the copy: a
+  /// row that comes as it ends had the id of a deleted one otherwise.
+  Future<void> _countBefore(
+    List<String> tables,
+    Map<String, Map<String, _LastGiven>> counters,
+    Map<String, List<ColumnInfo>> columns,
+  ) async {
+    for (final table in tables) {
+      for (final column in columns[table]!.where((c) => c.autoIncrement)) {
+        final last = counters[table]![column.name];
+        if (last == null ||
+            last.down ||
+            last.id < await _nextOfMySql(target, table)) {
+          continue;
+        }
+        try {
+          await target.statement(_countFrom(table, last.id + BigInt.one));
+        } on QueryException {
+          // It is tried once more after the copy, and is a note then.
+        }
+      }
+    }
+  }
+
+  String _countFrom(String table, BigInt next) =>
+      'ALTER TABLE ${target.grammarFor(null).wrap(table)} '
+      'AUTO_INCREMENT = $next';
+
+  /// The id that the next row of [table] gets in the MySQL of [db]; 1 without a
+  /// column for it.
+  static Future<BigInt> _nextOfMySql(DatabaseManager db, String table) async {
+    // Not from information_schema, which MySQL 8 remembers for a day.
+    final made = await db.select(
+      'SHOW CREATE TABLE ${db.grammarFor(null).wrap(table)}',
+    );
+    final next = RegExp(
+      r'^\).*?\bAUTO_INCREMENT=(\d+)',
+      multiLine: true,
+    ).firstMatch('${made.first.values.last}');
+    return next == null ? BigInt.one : BigInt.parse(next[1]!);
+  }
+
+  /// Has MySQL go on after the ids [given] in the source where it does not yet:
+  /// it counts from further, as with the rows that were deleted for the copy,
+  /// or [_countBefore] could not. It ends a transaction for that, so it comes
+  /// last, and is left to a caller who has one open.
   Future<void> _countOn(
     Map<String, BigInt> given,
     TransferReport report,
   ) async {
-    final grammar = target.grammarFor(null);
     for (final MapEntry(key: table, value: last) in given.entries) {
-      final sql =
-          'ALTER TABLE ${grammar.wrap(table)} '
-          'AUTO_INCREMENT = ${last + BigInt.one}';
+      final sql = _countFrom(table, last + BigInt.one);
       Object? error;
       if (!target.inTransaction) {
         try {
@@ -648,15 +703,8 @@ final class DatabaseTransfer {
         id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
         down = rows.isNotEmpty && rows.first['down'] == true;
       case SqlDialect.mysql || SqlDialect.mariadb:
-        // Not from information_schema, which MySQL 8 remembers for a day.
-        final made = await _reader.select(
-          'SHOW CREATE TABLE ${_reader.grammarFor(null).wrap(table)}',
-        );
-        final next = RegExp(
-          r'^\).*?\bAUTO_INCREMENT=(\d+)',
-          multiLine: true,
-        ).firstMatch('${made.first.values.last}');
-        id = next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
+        final next = await _nextOfMySql(_reader, table);
+        id = next == BigInt.one ? null : next - BigInt.one;
     }
     return id == null ? null : (id: id, down: down);
   }
