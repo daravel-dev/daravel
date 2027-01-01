@@ -2476,9 +2476,8 @@ final class QueueManager {
     if (locks._released) {
       return; // Maybe by another push of its id ([_giveBackFirst]).
     }
-    final key = locks.uniqueKey;
-    if (key != null) {
-      _waiting.putIfAbsent(key, () => locks);
+    if (locks.uniqueKey != null) {
+      _wait(locks);
     }
     await DatabaseManager.afterwards(
       () async {
@@ -2500,21 +2499,31 @@ final class QueueManager {
   /// for the other processes ([_releaseAgain]).
   Future<void> _release(_DispatchLocks locks) async {
     await locks.release();
-    final key = locks.uniqueKey;
-    if (key != null &&
+    if (locks.uniqueKey != null &&
         !locks._released &&
         (_unreleased.length < 1000 || _unreleased.containsKey(locks))) {
-      _waiting.putIfAbsent(key, () => locks);
+      _wait(locks);
       _unreleased.putIfAbsent(locks, Clock.now);
-    } else if (identical(_waiting[key], locks)) {
-      _waiting.remove(key);
+    } else {
+      _waitNoMore(locks);
     }
   }
 
   /// The locks of jobs that will never be queued and that are not given back
   /// yet, by lock key: the next push here does it first, or it would be
-  /// skipped as a duplicate of such a job.
-  final Map<String, _DispatchLocks> _waiting = {};
+  /// skipped as a duplicate of such a job. Dispatches of an id that fail at once
+  /// leave one each, and any of these may be the one that the store has.
+  final Map<String, Set<_DispatchLocks>> _waiting = {};
+
+  void _wait(_DispatchLocks locks) =>
+      (_waiting[locks.uniqueKey!] ??= Set.identity()).add(locks);
+
+  void _waitNoMore(_DispatchLocks locks) {
+    final left = _waiting[locks.uniqueKey];
+    if (left != null && left.remove(locks) && left.isEmpty) {
+      _waiting.remove(locks.uniqueKey);
+    }
+  }
 
   /// Those of [_waiting] that the store did not take back, and since when.
   final Map<_DispatchLocks, DateTime> _unreleased = Map.identity();
@@ -2545,8 +2554,8 @@ final class QueueManager {
         try {
           _unreleased.removeWhere((locks, since) {
             final isOver = _isTriedEnough(since);
-            if (isOver && identical(_waiting[locks.uniqueKey], locks)) {
-              _waiting.remove(locks.uniqueKey);
+            if (isOver) {
+              _waitNoMore(locks);
             }
             return isOver;
           });
@@ -2621,14 +2630,14 @@ final class QueueManager {
     final ttl = job.uniqueFor == Duration.zero
         ? const Duration(days: 365)
         : job.uniqueFor;
-    if (_waiting[uniqueKey] case final left?) {
-      await _giveBackFirst(uniqueKey, left);
+    while (_waiting[uniqueKey] != null) {
+      await _giveBackFirst(_waiting[uniqueKey]!.first);
     }
     final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
-        if (store.store case DatabaseStore(:final db, :final connection)) {
+        if (_lockRows case DatabaseStore(:final db, :final connection)?) {
           // Its row may be in another transaction than the push waits for.
           db.afterRollbackAtOnceOn(connection, () {
             locks.isLost = true;
@@ -2639,6 +2648,8 @@ final class QueueManager {
     } catch (_) {
       // The store may have the key, and only its answer is lost.
       if (take == null || take.isOpen) {
+        // First: the next push of the id waits for it then.
+        _wait(locks);
         await _release(locks);
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
@@ -2660,24 +2671,28 @@ final class QueueManager {
   /// the queue all the same, and gives back the lock of that owner when it
   /// ends. A store that fails now, or does not answer, fails the push, and
   /// [left] waits on.
-  Future<void> _giveBackFirst(String uniqueKey, _DispatchLocks left) async {
+  Future<void> _giveBackFirst(_DispatchLocks left) async {
     await left.unique!.release().timeout(_releaseLimit);
-    left._released = true; // What still waits to give it back lets it be.
-    if (identical(_waiting[uniqueKey], left)) {
-      _waiting.remove(uniqueKey);
-    }
+    left._released = left._isBack = true; // Others let it be now.
+    _waitNoMore(left);
     _unreleased.remove(left);
     left.isLeft = true;
     _giveBackAgain(left);
+  }
+
+  /// The store of the unique locks when they are rows of a database.
+  DatabaseStore? get _lockRows {
+    final store = lockStore?.lockStore ?? lockStore?.store;
+    return store is DatabaseStore ? store : null;
   }
 
   /// Gives back the lock of [left] once more when the transaction around this
   /// rolls back, which brings it back in a database store. When that was an
   /// inner one, this happens in the one around it, which may roll back too.
   void _giveBackAgain(_DispatchLocks left) {
-    if (lockStore?.store case DatabaseStore(:final db, :final connection)) {
+    if (_lockRows case DatabaseStore(:final db, :final connection)?) {
       db.afterRollbackAtOnceOn(connection, () {
-        left._released = false;
+        left._released = left._isBack = false;
         return _giveBack(left);
       });
     }
@@ -3896,9 +3911,14 @@ final class _DispatchLocks {
   /// have given it back in a transaction.
   bool isLeft = false;
 
-  /// Whether there is nothing to give back: false again after a store that
-  /// failed, which may still have the unique lock.
+  /// Whether there is nothing to give back, or a try to do it runs: false again
+  /// after a store that failed, which may still have the unique lock.
   bool _released = false;
+
+  /// Whether the store has taken the unique lock back, for any of those that
+  /// tried: another that fails later changes nothing. Until a rollback brings
+  /// the lock back.
+  bool _isBack = false;
 
   /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {
@@ -3908,11 +3928,13 @@ final class _DispatchLocks {
     _released = true;
     try {
       await unique?.release().timeout(_releaseLimit);
+      _isBack = true;
       if (undoDebounce case final undo?) {
         await CancellationToken.uncancellable(undo).timeout(_releaseLimit);
       }
     } on Object catch (error, stackTrace) {
-      _released = unique == null; // A job has a unique lock or a debounce.
+      // A job has a unique lock or a debounce.
+      _released = _isBack || unique == null;
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
         error: error,

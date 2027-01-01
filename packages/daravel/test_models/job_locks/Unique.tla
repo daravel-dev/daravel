@@ -35,7 +35,7 @@ Taken(t, d) ==
         others == {q \in D \ {d} : \/ Queued(t, q) /\ t.named[q]
                                   \/ t.at[q] \in {"open","push"}}
     IN IF \E q \in others : t.why[q] = "" THEN Wrong(u, "two")
-       ELSE [u EXCEPT !.causes = @ \cup {t.why[q] : q \in others}]
+       ELSE u
 
 ----------------------------------------------------------------------------
 \* The dispatch.
@@ -48,7 +48,7 @@ Init ==
            left |-> [d \in D |-> FALSE], why |-> [d \in D |-> ""],
            does |-> [w \in Workers |-> "idle"], has |-> [w \in Workers |-> 0],
            fails |-> [w \in Workers |-> FALSE],
-           mishaps |-> Mishaps, causes |-> {}, wrong |-> {}]
+           mishaps |-> Mishaps, wrong |-> {}]
 
 \* QueueManager._acquireUnique. One whose answer is lost is given back, or is left
 \* for later. The next dispatch of the same process does that first (_giveBackFirst).
@@ -113,8 +113,9 @@ Again(w) ==
 \* It is done, or fails for good. JobProcessor._finish: in one transaction where
 \* the queue and the locks are in one database ...
 Removed(t, w) ==
-    [t EXCEPT !.job[t.has[w]] = IF t.fails[w] THEN "failed" ELSE "gone",
-              !.by[t.has[w]] = 0]
+    LET u == IF Queued(t, t.has[w]) /\ ~Owns(t, w) THEN Wrong(t, "removed") ELSE t
+    IN [u EXCEPT !.job[t.has[w]] = IF t.fails[w] THEN "failed" ELSE "gone",
+                 !.by[t.has[w]] = 0]
 Done(w) ==
     /\ s.does[w] = "work"
     /\ \E f \in BOOLEAN :
@@ -203,13 +204,17 @@ NoneLeft ==
       \/ Queued(s, d) \/ s.at[d] \in {"open","push"}
       \/ s.left[d] \/ s.why[d] \in {"died","killed"}
       \/ \E w \in Workers : s.has[w] = d /\ s.does[w] # "dead"
-\* A second worker does not end the job of the first.
-OneHolder == \A d \in D : s.job[d] = "held" => s.does[s.by[d]] # "idle"
+\* A worker does not end a job that waits again or that another has by now.
+OneHolder == /\ "removed" \notin s.wrong
+             /\ \A d \in D : s.job[d] = "held" => s.does[s.by[d]] # "idle"
 
-\* What is to be reached all the same (witnesses.sh). A second job is queued since
-NotTime == "time" \notin s.causes        \* uniqueFor was over,
-NotUnheard == "unheard" \notin s.causes  \* the answer to the push was lost,
-NotBetween == "between" \notin s.causes  \* the lock was given back and the job not yet removed.
+\* What is to be reached all the same (witnesses.sh). A second job is queued beside
+\* one that has no lock any more, since
+Beside(why) == \E d \in D : /\ Queued(s, d) /\ s.why[d] = why
+                            /\ \E q \in D \ {d} : Queued(s, q) /\ s.named[q]
+NotTime == ~Beside("time")        \* uniqueFor was over,
+NotUnheard == ~Beside("unheard")  \* the answer to the push was lost,
+NotBetween == ~Beside("between")  \* the lock was given back and the job not yet removed.
 \* A lock is left behind until its time ends, since the process that had dispatched
 \* the job, or cleared it, died; or the worker of a job that was cleared.
 NotDied == ~(s.own # 0 /\ s.why[s.own] = "died")

@@ -260,7 +260,8 @@ Ends(k) ==
                !.rec[k] = IF @.kind = "bad" THEN [@ EXCEPT !.kind = "old"]
                           ELSE [kind |-> "none", by |-> 0],
                !.did = [r \in R |-> IF s.who[r] = k /\ @[r] \in {"final","kept"}
-                                    THEN "past" ELSE @[r]]]
+                                    THEN IF s.rec[k].kind = "bad" THEN "spoilt" ELSE "past"
+                                    ELSE @[r]]]
 \* A call that its caller gave up is done all the same.
 Lands ==
     \E m \in s.air :
@@ -358,5 +359,5 @@ NotLast == \A r \in R : s.got[r] # "last"
 NotOther == \A r \in R : s.got[r] # "other"
 NotOvertaken == \A r \in R : ~(s.did[r] = "kept" /\ Known(s, r) /\ Rec(s, r).by # r)
 \* The place of a damaged record whose time is over is taken, and the key runs.
-NotAnew == \A r \in R : ~(s.did[r] = "kept" /\ \E q \in R : s.did[q] = "past")
+NotAnew == \A r \in R : ~(s.did[r] = "kept" /\ \E q \in R : s.did[q] = "spoilt")
 ====

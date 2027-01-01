@@ -61,12 +61,23 @@ final class _Log extends ServiceProvider {
       container.instance<Logger>(Logger(handlers: [log]));
 }
 
+/// A cache store whose locks alone are in the database.
+final class _Split extends ServiceProvider {
+  @override
+  void boot(Container container) => container.make<CacheManager>().extend(
+    'split',
+    MemoryStore.new,
+    lockStore: DatabaseStore(container.make<DatabaseManager>()),
+  );
+}
+
 /// What a transaction on `legacy` leaves for after its commit runs in the
 /// transaction around it, on the default connection, which can still roll
 /// back or be over already.
 void main() {
   group('sqlite, locks in the process store:', () => _tests('process'));
   group('sqlite, locks in the database:', () => _tests('database'));
+  group('sqlite, only the locks in the database:', () => _tests('split'));
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url == null || url.isEmpty) {
     return;
@@ -109,7 +120,7 @@ void _tests(String store, [String Function()? url]) {
           ),
         )
         .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
-        .withProviders([_Log(log)])
+        .withProviders([_Log(log), _Split()])
         .withQueueDriver('broken', (_) => broken)
         .withJobs([
           JobDefinition('only', (j) => Only(j['id']! as String)),
@@ -263,7 +274,7 @@ void _tests(String store, [String Function()? url]) {
       await dispatch();
       // A lock in the database is a row of the outer transaction, and gone
       // with it, as in Laravel. A store outside the database keeps it.
-      expect(await queued('memory'), store == 'database' ? 2 : 1);
+      expect(await queued('memory'), store == 'process' ? 1 : 2);
     });
   });
 

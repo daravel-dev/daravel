@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
@@ -614,9 +615,10 @@ final class IdempotentMiddleware implements Middleware {
   /// error is tried again at the next one; a lock that is gone (the isolate
   /// stood still for longer than [lockFor]) cannot be taken back, and
   /// [onLost] is told why. A no that comes after the next beat has asked is
-  /// none: the store may have taken so long that it could not say yes any
-  /// more, and that beat is told. Not cancelled with the request: its handler
-  /// runs on. [atOnce]: the first time now, and not after a [_beat].
+  /// none yet: the store may have taken so long that it could not say yes any
+  /// more, and that beat is told. Two of them are one, unless a beat after the
+  /// first was told yes. Not cancelled with the request: its handler runs on.
+  /// [atOnce]: the first time now, and not after a [_beat].
   Timer _keepAlive(
     Lock lock,
     Stopwatch held,
@@ -624,6 +626,9 @@ final class IdempotentMiddleware implements Middleware {
     void Function(String why) onLost, {
     bool atOnce = false,
   }) {
+    // The last beats that were told so.
+    var yes = -1;
+    var no = -1;
     Future<void> extend(Timer timer) async {
       final beat = timer.tick;
       if (held.elapsed >= longest) {
@@ -639,7 +644,11 @@ final class IdempotentMiddleware implements Middleware {
         final extended = await DatabaseManager.outsideEndedTransactions.run(
           () => CancellationToken.uncancellable(lock.refresh),
         );
-        if (!extended && beat == timer.tick && timer.isActive) {
+        if (extended) {
+          yes = math.max(yes, beat);
+        } else if (beat < timer.tick && math.min(beat, no) <= yes) {
+          no = math.max(no, beat);
+        } else if (timer.isActive) {
           timer.cancel();
           onLost('');
         }

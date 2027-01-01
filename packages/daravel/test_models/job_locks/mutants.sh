@@ -54,6 +54,8 @@ mutant 'a worker that lost the job gives its lock back' UniqueOne Locked \
   '/^Done(w)/,/^$/s/IF t.job\[t.has\[w\]\] = "gone" /IF TRUE /'
 mutant 'nor does it ask, with the locks elsewhere' UniqueTwo Locked \
   's/THEN Go(t, w, "ask")/THEN Go(t, w, "free")/'
+mutant 'and a worker removes a job that another has by now' UniqueTwo OneHolder \
+  '/^Remove(w)/,/^$/s/IF Owns(s, w) THEN Removed(s, w) ELSE s/Removed(s, w)/'
 mutant 'a job tried again after its failure names its old lock' UniqueOne Locked \
   's/, !.named\[d\] = FALSE\]/]/'
 mutant 'a job gives back the lock of another try' Overlap Locked \
