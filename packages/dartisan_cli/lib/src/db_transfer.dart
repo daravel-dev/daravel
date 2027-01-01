@@ -827,8 +827,13 @@ final class DatabaseTransfer {
       for (final c in from)
         if (written.contains(c.name))
           c.name: _whole('${_pgQuote(c.name)}::text', c.type)
-        else if ((types.containsKey(c.name) || key.contains(c.name)) &&
-            _mayBeText(c.type))
+        else if (_mayBeText(c.type)
+            ? types.containsKey(c.name) || key.contains(c.name)
+            // SQLite keeps a text in a column of numbers too, but not in the
+            // one that is the rowid.
+            : _reader.dialectOf() == SqlDialect.sqlite &&
+                  key.contains(c.name) &&
+                  (key.length > 1 || c.type.toLowerCase() != 'integer'))
           // Behind a key that was read as another kind of value there would be
           // other rows.
           c.name: key.contains(c.name)
@@ -916,6 +921,11 @@ final class DatabaseTransfer {
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
+    // The key of a page is beyond that of each one before it. It is compared
+    // with the key of page 1, then 2, 4, 8 and so on: pages that go round meet
+    // it again, however many they are.
+    List<Object?>? seen;
+    var page = 0;
     while (true) {
       var query = rowsOf().select([
         for (final name in {...names, ...key})
@@ -969,7 +979,31 @@ final class DatabaseTransfer {
       if (rows.length < chunk) {
         return done(copied);
       }
+      if (key.isNotEmpty) {
+        if (seen != null && _isSameKey(seen, last)) {
+          throw StateError(
+            '$table: the source gives the rows up to the key '
+            '${last.join(', ')} again and again. Nothing was copied.',
+          );
+        }
+        page++;
+        if (page & (page - 1) == 0) {
+          seen = last;
+        }
+      }
     }
+  }
+
+  static bool _isSameKey(List<Object?> one, List<Object?> other) {
+    for (final (i, value) in one.indexed) {
+      final beside = other[i];
+      if (value is Uint8List && beside is Uint8List
+          ? base64.encode(value) != base64.encode(beside)
+          : value != beside) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Notes the dates of MySQL in [columns] of [table] that are none, such as
