@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/database/query_executor.dart';
 import 'package:daravel/src/foundation/wait_marks.dart';
 import 'package:test/test.dart';
 

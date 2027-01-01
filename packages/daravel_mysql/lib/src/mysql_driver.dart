@@ -8,6 +8,8 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
+// ignore: implementation_imports
+import 'package:daravel/src/database/query_executor.dart';
 
 import 'bindings.dart';
 import 'mysql_plain_read.dart';
