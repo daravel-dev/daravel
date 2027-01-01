@@ -15,7 +15,8 @@ bash bench/chaos/run.sh /tmp/chaos --acts=pg-kill --settle -- --acts=swap --sett
 `run.sh` builds `app/server.dart` once for each state of its sources, and
 `servers.sh` unpacks PostgreSQL and Valkey from the packages of the system: as
 processes of the run they can be killed and frozen without Docker. A run needs
-about 1.5 GB of memory. Its exit code is 1 when the judge says no; `--out=FOLDER`
+about 1.5 GB of memory. It ends at once when another program listens on one of its
+ports (8100 to 8103, 54329, 63799). Its exit code is 1 when the judge says no; `--out=FOLDER`
 then keeps its history (`history.jsonl`, each request and each act), the logs
 and the report. `dart run bench/chaos/chaos.dart` without options lists them.
 
@@ -40,14 +41,16 @@ and the report. `dart run bench/chaos/chaos.dart` without options lists them.
 | `queue-kill`, `scheduler-kill` | `kill -9` of the worker, of one scheduler |
 | `pg-kill`, `pg-restart`, `pg-terminate`, `pg-freeze` | `kill -9` and a start up to 3 s later, a restart in order, `pg_terminate_backend` of every connection, 1 to 8 s without an answer |
 | `redis-kill`, `redis-clients`, `redis-freeze` | `kill -9` and a start up to 3 s later (with `--redis-file` it keeps its append-only file), `CLIENT KILL TYPE normal`, 1 to 8 s without an answer |
-| `log-full` | the file system of the log folder is full for 2 to 6 s |
+| `log-full` | the file system of the log folder (`/dev/shm`) is full for 2 to 6 s; left out, and the run says so, when it has 256 MB or more, for then others use it too |
 
 ## What the judge asks
 
 - A transfer or an order that was told is there, with its key; none is there
-  that nobody sent or that was undone; the balances are those of the transfers.
+  that nobody sent or that was undone; each transfer is the one
+  that was asked for, and the balances, also those that were read, are those of
+  the transfers.
 - One key has one row. Two are reported as `may` when a process ended, or a
-  store was lost, while a request of that key had no answer: that is what
+  store was away, during a request of that key that had no good answer: that is what
   [the guide](../../docs/guide/routing.md#safe-retries) says of `idempotent()`.
   With `--unique-key`, what it says for money, two are never allowed.
 - Each order has one booking, and its job ran once; one that was told at once
@@ -57,9 +60,11 @@ and the report. `dart run bench/chaos/chaos.dart` without options lists them.
   balance for no longer than the time of the cache.
 - One row for each minute of the scheduler.
 - No request takes longer than the timeout of the server. Ten seconds after the
-  last act every endpoint answers within 200 ms, nine requests each. Memory,
+  last act every endpoint is asked nine times, and each answer has the status of a
+  system that is well and comes within 200 ms, all of them within 30 s. Memory,
   open files and connections are back to what they were.
-- The log has no stack trace, and no line a hundred times.
+- The log has no line a hundred times, and no stack trace but, fewer than sixty
+  times, where the line names the store that is away.
 
 A line that begins with `NO` is a promise that did not hold; `may` is an
 exception that the guide names, with its place. `--plant=FAULTS` breaks the

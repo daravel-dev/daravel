@@ -32,7 +32,7 @@ final class Service {
     _wanted = true;
     _stopped = Completer();
     unawaited(_keep());
-    while (_process == null) {
+    while (_process == null && _wanted) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
   }
@@ -48,6 +48,10 @@ final class Service {
         environment: environment,
       );
       _process = process;
+      if (!_wanted) {
+        // It was stopped while it started. Its group is not there yet.
+        process.kill(ProcessSignal.sigkill);
+      }
       final code = await process.exitCode;
       _process = null;
       File(log).writeAsStringSync(
@@ -71,6 +75,10 @@ final class Service {
     _wanted = false;
     if (pid case final pid?) {
       await signalGroup(pid, signal);
+      if (signal == 'KILL') {
+        // It leads its group only a moment after its start.
+        Process.killPid(pid, ProcessSignal.sigkill);
+      }
     }
     await _stopped.future;
   }
@@ -125,6 +133,25 @@ List<int> _processes(bool Function(List<String> fields) test) {
   return (memory: memory ~/ 1024, files: files);
 }
 
+/// The first of [ports] on which somebody listens.
+Future<int?> takenPort(List<int> ports) async {
+  for (final port in ports) {
+    try {
+      (await Socket.connect(
+        '127.0.0.1',
+        port,
+        timeout: const Duration(seconds: 1),
+      )).destroy();
+      return port;
+    } on SocketException {
+      // Nobody.
+    }
+  }
+  return null;
+}
+
+bool _lives(int? pid) => pid != null && Directory('/proc/$pid').existsSync();
+
 /// PostgreSQL and Valkey as processes of this run ([programs]: what
 /// `servers.sh` prints).
 final class Stores {
@@ -134,6 +161,7 @@ final class Stores {
       _environment = {'LD_LIBRARY_PATH': programs[2]};
 
   static const int postgresPort = 54329, redisPort = 63799;
+  static const List<int> ports = [postgresPort, redisPort];
 
   final String _postgres, _redis, folder;
   final Map<String, String> _environment;
@@ -172,7 +200,7 @@ final class Stores {
 
   Future<void> startPostgres() async {
     for (var i = 0; i < 300; i++) {
-      if (_database == null || !Directory('/proc/$_database').existsSync()) {
+      if (!_lives(_database)) {
         _database = await _start('postgres.log', '$_postgres/postgres', [
           ...['-D', '$folder/pg', '-p', '$postgresPort', '-h', '127.0.0.1'],
           ...['-k', '', '-c', 'dynamic_shared_memory_type=mmap'],
@@ -188,9 +216,10 @@ final class Stores {
         ]);
       }
       if ((await _run('$_postgres/pg_isready', [
-            ...['-h', '127.0.0.1', '-p', '$postgresPort'],
-          ])).exitCode ==
-          0) {
+                ...['-h', '127.0.0.1', '-p', '$postgresPort'],
+              ])).exitCode ==
+              0 &&
+          _lives(_database)) {
         return;
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -236,6 +265,9 @@ final class Stores {
     ]);
     for (var i = 0; i < 300; i++) {
       if ((await redis(['ping'])).contains('PONG')) {
+        if (!_lives(_cache)) {
+          throw StateError('Another Redis answers on port $redisPort.');
+        }
         return;
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -270,7 +302,11 @@ final class Stores {
   }
 
   Future<void> stop() async {
-    await stopPostgres();
-    await killRedis();
+    if (_lives(_database)) {
+      await stopPostgres();
+    }
+    if (_lives(_cache)) {
+      await killRedis();
+    }
   }
 }

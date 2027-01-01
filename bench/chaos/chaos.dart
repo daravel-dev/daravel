@@ -47,6 +47,10 @@ Future<void> main(List<String> arguments) async {
     stderr.write(usage);
     exit(64);
   }
+  if (await takenPort([...Run.ports, ...Stores.ports]) case final port?) {
+    stderr.writeln('chaos: another program listens on port $port');
+    exit(2);
+  }
   final run = Run(options);
   try {
     exitCode = await run.go() ? 0 : 1;
@@ -55,6 +59,50 @@ Future<void> main(List<String> arguments) async {
   }
   exit(exitCode);
 }
+
+/// The acts of `--acts=`[wanted] out of [kinds]. `log-full` fills the file
+/// system of the log folder, and only one that is as small as a container's
+/// `/dev/shm` is this run's alone: on a larger one the act is left out.
+({List<String> chosen, String? leftOut}) chooseActs(
+  String wanted,
+  Iterable<String> kinds, {
+  required bool onRedis,
+  required int logBytes,
+}) {
+  final chosen = switch (wanted) {
+    'none' => const <String>[],
+    'all' => [
+      for (final kind in kinds)
+        if (onRedis || !kind.startsWith('redis')) kind,
+    ],
+    _ => wanted.split(','),
+  };
+  if (logBytes < 256 << 20 || !chosen.contains('log-full')) {
+    return (chosen: chosen, leftOut: null);
+  }
+  return (
+    chosen: [...chosen]..remove('log-full'),
+    leftOut:
+        'log-full is left out: the file system of the log folder has '
+        '${logBytes >> 20} MB, and is not this run\x27s alone',
+  );
+}
+
+/// The size of the file system of [folder]; a very large one when nobody says.
+int sizeOf(Directory folder) {
+  final asked = Process.runSync('df', ['-B1', '--output=size', folder.path]);
+  return int.tryParse('${asked.stdout}'.split('\n').elementAtOrNull(1) ?? '') ??
+      1 << 62;
+}
+
+/// Fills the file system of the file `$0`, for `$1` seconds, and deletes the
+/// file at its end, also when it is told to end before.
+const String fillScript = r'''
+trap 'kill $(jobs -p) 2>/dev/null; wait; rm -f "$0"' EXIT
+trap 'exit 143' TERM INT
+cat /dev/zero >"$0" 2>/dev/null & wait
+sleep "$1" & wait
+''';
 
 final class Run {
   Run(this.options)
@@ -81,11 +129,21 @@ final class Run {
   late final Map<String, String> environment;
   bool clientsWork = true, clientsRepeat = true;
   int _keys = 0;
+  Process? _filler;
+  late final ({List<String> chosen, String? leftOut}) picked = chooseActs(
+    options['acts'] ?? 'all',
+    kinds.keys,
+    onRedis: onRedis,
+    logBytes: sizeOf(logs),
+  );
 
   bool get onRedis => options['store'] != 'database';
 
   Future<bool> go() async {
     final seconds = int.parse(options['seconds'] ?? '60');
+    if (picked.leftOut case final leftOut?) {
+      stdout.writeln(leftOut);
+    }
     await stores.create();
     await startApplication();
     final clients = [
@@ -196,6 +254,9 @@ final class Run {
         timeout: const Duration(seconds: 5),
       );
       if (reply case (status: 200, headers: _, body: _)) {
+        if (server.pid == null) {
+          throw StateError('Another server answers on its ports.');
+        }
         break;
       }
       if (clock.elapsed > const Duration(seconds: 40)) {
@@ -207,7 +268,7 @@ final class Run {
   }
 
   /// Both banks of the two processes.
-  List<int> get ports => [for (var i = 0; i < 4; i++) firstPort + i];
+  static final List<int> ports = [for (var i = 0; i < 4; i++) firstPort + i];
 
   // The clients.
 
@@ -236,18 +297,31 @@ final class Run {
   Future<Attempt> read(Wire wire, int account) =>
       ask(wire, 'account', 'GET', '/accounts/$account', account: account);
 
-  /// Sends one write until somebody says what became of it.
-  Future<Attempt> write(Wire wire, Random random, String op) async {
+  /// Sends one write until somebody says what became of it, or [once], as a
+  /// client that asks for nothing unusual.
+  Future<Attempt> write(
+    Wire wire,
+    Random random,
+    String op, {
+    bool once = false,
+  }) async {
     final key = '$op-${++_keys}';
     final source = 1 + random.nextInt(accounts);
-    final undo = op == 'order' && random.nextInt(10) == 0;
-    final body = op == 'transfer'
-        ? {
-            'source': source,
-            'target': 1 + (source + random.nextInt(accounts - 1)) % accounts,
-            'amount': 1 + random.nextInt(50),
-          }
-        : {'undo': undo};
+    final undo = !once && op == 'order' && random.nextInt(10) == 0;
+    final asked = op != 'transfer'
+        ? null
+        : (
+            source: source,
+            target: 1 + (source + random.nextInt(accounts - 1)) % accounts,
+            amount: 1 + random.nextInt(50),
+          );
+    final body = asked == null
+        ? {'undo': undo}
+        : {
+            'source': asked.source,
+            'target': asked.target,
+            'amount': asked.amount,
+          };
     while (true) {
       final attempt = await ask(
         wire,
@@ -256,8 +330,9 @@ final class Run {
         '/${op}s',
         key: key,
         undo: undo,
+        asked: asked,
         body: jsonEncode(body),
-        leave: random.nextInt(30) == 0
+        leave: !once && random.nextInt(30) == 0
             ? Duration(milliseconds: random.nextInt(20))
             : null,
       );
@@ -266,7 +341,7 @@ final class Run {
           attempt.status == null ||
           (!attempt.replayed &&
               (attempt.status! >= 500 || attempt.status == 409));
-      if (!again || !clientsRepeat) {
+      if (!again || once || !clientsRepeat) {
         return attempt;
       }
       await Future<void>.delayed(
@@ -283,6 +358,7 @@ final class Run {
     String? key,
     int? account,
     bool undo = false,
+    Moved? asked,
     String body = '',
     Duration? leave,
   }) async {
@@ -298,7 +374,7 @@ final class Run {
       timeout: const Duration(seconds: requestTimeout + 5),
     );
     final took = clock.elapsedMilliseconds;
-    int? status, id, version;
+    int? status, id, version, balance;
     String? error;
     var versions = const <int, int>{};
     var replayed = false;
@@ -309,6 +385,7 @@ final class Run {
         final json = jsonDecode(reply.body) as Map<String, Object?>;
         id = json['id'] as int?;
         version = json['version'] as int?;
+        balance = json['balance'] as int?;
         if (json['versions'] case final Map<String, Object?> told) {
           versions = {
             for (final MapEntry(:key, :value) in told.entries)
@@ -335,6 +412,8 @@ final class Run {
       id: id,
       versions: versions,
       version: version,
+      balance: balance,
+      asked: asked,
       replayed: replayed,
       undo: undo,
     );
@@ -425,11 +504,13 @@ final class Run {
       return '';
     },
     'log-full': () async {
-      final ballast = File('${logs.path}/ballast');
       // Not here: the clients share this isolate.
-      await Process.run('bash', ['-c', r'cat /dev/zero > "$0"', ballast.path]);
-      await Future<void>.delayed(seconds(2, 6));
-      ballast.deleteSync();
+      final filler = _filler = await Process.start('bash', [
+        ...['-c', fillScript, '${logs.path}/ballast'],
+        '${seconds(2, 6).inMilliseconds / 1000}',
+      ]);
+      await filler.exitCode;
+      _filler = null;
       return '';
     },
   };
@@ -443,14 +524,7 @@ final class Run {
   }
 
   Future<void> disturb(int length) async {
-    final chosen = switch (options['acts'] ?? 'all') {
-      'none' => const <String>[],
-      'all' => [
-        for (final kind in kinds.keys)
-          if (onRedis || !kind.startsWith('redis')) kind,
-      ],
-      final names => names.split(','),
-    };
+    final chosen = picked.chosen;
     final end = now() + length * 1000;
     final [from, to] = [
       for (final bound in (options['every'] ?? '1-5').split('-'))
@@ -503,34 +577,17 @@ final class Run {
     final rest = quiet + 10000 - now();
     await Future<void>.delayed(Duration(milliseconds: max(0, rest)));
     final wire = Wire(ports);
-    final findings = <Finding>[];
     final own = Random(1);
-    for (final (name, ask) in [
-      ('/up', () => up(wire)),
-      ('/accounts', () => read(wire, 1)),
-      ('/transfers', () => write(wire, own, 'transfer')),
-      ('/orders', () => write(wire, own, 'order')),
-    ]) {
-      final took = <int>[];
-      for (var i = 0; i < 9; i++) {
-        final attempt = await ask();
-        if (attempt.failed) {
-          findings.add(
-            Finding(
-              'all is well after ten seconds',
-              '$name: ${attempt.status} ${attempt.error}',
-            ),
-          );
-        }
-        took.add(attempt.took);
-      }
-      took.sort();
-      if (took[4] > 200) {
-        findings.add(
-          Finding('all is well after ten seconds', '$name takes $took ms'),
-        );
-      }
-    }
+    final findings = await probe([
+      (name: '/up', status: 200, ask: () => up(wire)),
+      (name: '/accounts', status: 200, ask: () => read(wire, 1)),
+      for (final op in ['transfer', 'order'])
+        (
+          name: '/${op}s',
+          status: 201,
+          ask: () => write(wire, own, op, once: true),
+        ),
+    ]);
     wire.close();
     return findings;
   }
@@ -680,6 +737,9 @@ final class Run {
         '${history.where((a) => a.replayed).length} kept answers; '
         '${acts.length} acts in ${(quiet - begun) ~/ 1000} s',
       );
+    if (picked.leftOut case final leftOut?) {
+      out.writeln(leftOut);
+    }
     for (final MapEntry(key: what, :value) in before.entries) {
       out.write('$what $value>${after[what]}  ');
     }
@@ -771,6 +831,8 @@ final class Run {
   }
 
   Future<void> end() async {
+    _filler?.kill();
+    await _filler?.exitCode;
     for (final service in services) {
       await service.stop('KILL');
     }

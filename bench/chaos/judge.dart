@@ -16,6 +16,8 @@ final class Attempt {
     this.id,
     this.versions = const {},
     this.version,
+    this.asked,
+    this.balance,
     this.replayed = false,
     this.undo = false,
   });
@@ -36,6 +38,12 @@ final class Attempt {
 
   /// Which version of the balance a read got.
   final int? version;
+
+  /// What the balance was in it.
+  final int? balance;
+
+  /// What a transfer asked for.
+  final Moved? asked;
   final bool replayed, undo;
 
   bool get told => status == 201;
@@ -63,6 +71,9 @@ final class Attempt {
     if (versions.isNotEmpty)
       'versions': {for (final e in versions.entries) '${e.key}': e.value},
     'version': ?version,
+    'balance': ?balance,
+    if (asked case final asked?)
+      'asked': [asked.source, asked.target, asked.amount],
     if (replayed) 'replayed': true,
     if (undo) 'undo': true,
   };
@@ -84,6 +95,8 @@ final class Act {
     'detail': detail,
   };
 }
+
+typedef Moved = ({int source, int target, int amount});
 
 typedef TransferRow = ({
   int id,
@@ -169,6 +182,9 @@ const _push =
 const _again = 'background.md "runs each job at least once"';
 const _stale = 'cached for that long, the forget of the write came first';
 
+String? _because(String sentence, String? kind) =>
+    kind == null ? null : '$sentence; $kind';
+
 /// Kinds of acts that end processes which answer requests.
 const Set<String> serverEnds = {
   'worker-kill',
@@ -187,7 +203,7 @@ List<Finding> judge(
 ) => [
   ..._transfers(history, acts, tables, terms),
   ..._orders(history, acts, tables, terms),
-  ..._reads(history, acts, terms),
+  ..._reads(history, acts, tables, terms),
   ..._minutes(history, acts, tables),
   for (final attempt in history)
     if (attempt.took > terms.timeout)
@@ -216,21 +232,57 @@ Map<String, List<Attempt>> _byKey(List<Attempt> history, String op) {
 /// noticed, and are ended with them: an act reaches this far past its end.
 const int _dying = 1000;
 
-/// Why one key may have run twice: a process that ended with a request of it,
-/// or a store that forgot or was away.
-String? _twice(List<Attempt> tries, List<Act> acts, Terms terms) {
-  final act = _during(
-    acts,
-    tries.first.begin - _dying,
-    tries.last.end,
-    (act) =>
-        serverEnds.contains(act.kind) ||
-        act.kind.startsWith('redis') ||
-        act.kind.startsWith('pg'),
-  );
-  return act == null || !tries.any((attempt) => attempt.bad)
-      ? null
-      : '$_once; ${act.kind}';
+/// Why a key may have run twice, or its push be lost after the commit: a
+/// process that ended with a try of it, a store that was away during one, or
+/// one that forgot it since.
+String? _cause(List<Attempt> tries, List<Act> acts, Terms terms) {
+  for (final attempt in tries.where((a) => a.bad && a.error != 'refused')) {
+    // The server works on for a client that went away, until a later try was
+    // answered at most.
+    final end = attempt.error == Attempt.left || attempt.error == 'timeout'
+        ? max(attempt.end, min(attempt.begin + terms.timeout, tries.last.end))
+        : attempt.end;
+    final act =
+        _during(
+          acts,
+          attempt.begin,
+          end,
+          (act) =>
+              serverEnds.contains(act.kind) ||
+              act.kind.startsWith('redis') ||
+              act.kind.startsWith('pg'),
+        ) ??
+        _during(
+          acts,
+          attempt.begin - _dying,
+          end,
+          (act) => serverEnds.contains(act.kind),
+        ) ??
+        _during(
+          acts,
+          attempt.begin,
+          tries.last.end,
+          (act) => terms.redisForgets && act.kind == 'redis-kill',
+        );
+    if (act != null) {
+      return act.kind;
+    }
+  }
+  return null;
+}
+
+/// The balance of each account after each of its transfers, the first without
+/// any: version 1. The ids of an account's transfers are in the order of its
+/// versions, since the row of the account is locked first.
+Map<int, List<int>> _books(Tables tables, Terms terms) {
+  final books = {
+    for (final id in tables.balances.keys) id: [terms.startBalance],
+  };
+  for (final row in [...tables.transfers]..sort((a, b) => a.id - b.id)) {
+    books[row.source]!.add(books[row.source]!.last - row.amount);
+    books[row.target]!.add(books[row.target]!.last + row.amount);
+  }
+  return books;
 }
 
 Iterable<Finding> _transfers(
@@ -242,15 +294,8 @@ Iterable<Finding> _transfers(
   final sent = _byKey(history, 'transfer');
   final rows = {for (final row in tables.transfers) row.id: row};
   final perKey = <String, int>{};
-  final balances = {
-    for (final id in tables.balances.keys) id: (terms.startBalance, 1),
-  };
   for (final row in tables.transfers) {
     perKey.update(row.key, (n) => n + 1, ifAbsent: () => 1);
-    final (source, a) = balances[row.source]!;
-    balances[row.source] = (source - row.amount, a + 1);
-    final (target, b) = balances[row.target]!;
-    balances[row.target] = (target + row.amount, b + 1);
   }
   for (final MapEntry(:key, value: tries) in sent.entries) {
     for (final attempt in tries.where((attempt) => attempt.told)) {
@@ -270,11 +315,22 @@ Iterable<Finding> _transfers(
       yield Finding(
         'one transfer for a key',
         '$key is there $count times',
-        terms.uniqueKey ? null : _twice(tries, acts, terms),
+        terms.uniqueKey ? null : _because(_once, _cause(tries, acts, terms)),
       );
     }
   }
-  for (final MapEntry(key: id, value: wanted) in balances.entries) {
+  for (final row in tables.transfers) {
+    final asked = sent[row.key]?.first.asked;
+    final moved = (source: row.source, target: row.target, amount: row.amount);
+    if (asked != null && asked != moved) {
+      yield Finding(
+        'a transfer is the one that was asked for',
+        '${row.key} is $moved, not $asked',
+      );
+    }
+  }
+  for (final MapEntry(key: id, value: book) in _books(tables, terms).entries) {
+    final wanted = (book.last, book.length);
     if (tables.balances[id] != wanted) {
       yield Finding(
         'the balances are those of the transfers',
@@ -316,7 +372,7 @@ Iterable<Finding> _orders(
       yield Finding(
         'one order for a key',
         '$key is there $count times',
-        _twice(tries, acts, terms),
+        _because(_once, _cause(tries, acts, terms)),
       );
     }
   }
@@ -350,8 +406,8 @@ Iterable<Finding> _orders(
       // that is asked to stop ends its job first: that is no reason.
       final act = _during(
         acts,
-        min(tries.first.begin, ran[0]) - terms.reservedFor,
-        ran[1],
+        ran[0],
+        min(ran[1], ran[0] + terms.reservedFor),
         (act) =>
             act.kind == 'queue-kill' ||
             act.kind.startsWith('redis') ||
@@ -361,7 +417,7 @@ Iterable<Finding> _orders(
         'a unique job runs once',
         'that of order ${row.id} ran ${ran.length} times, '
             '${ran[1] - ran[0]} ms apart',
-        act == null ? null : '$_again; ${act.kind}',
+        _because(_again, act?.kind),
       );
     }
     if (!mails.containsKey(row.id)) {
@@ -375,21 +431,12 @@ Iterable<Finding> _orders(
           : null;
       final cut = told.contains(row.id) && !tries.any((a) => a.bad)
           ? null
-          : _during(
-              acts,
-              tries.first.begin - _dying,
-              tries.last.end,
-              (_) => true,
-            );
+          : _cause(tries, acts, terms);
       yield Finding(
         'a mail for an order',
         'order ${row.id} (${row.key}) has none, '
             '${told.contains(row.id) ? 'and was told' : 'and was not told'}',
-        forgot != null
-            ? 'Redis without its file'
-            : cut != null
-            ? '$_push; ${cut.kind}'
-            : null,
+        forgot != null ? 'Redis without its file' : _because(_push, cut),
       );
     }
   }
@@ -416,6 +463,7 @@ Map<int, List<int>> _perOrder(List<JobRow> rows) {
 Iterable<Finding> _reads(
   List<Attempt> history,
   List<Act> acts,
+  Tables tables,
   Terms terms,
 ) sync* {
   // By account: when each version was told for the first time.
@@ -430,6 +478,7 @@ Iterable<Finding> _reads(
       );
     }
   }
+  final books = _books(tables, terms);
   var reads = 0, within = 0, without = 0;
   for (final read in history) {
     final version = read.version;
@@ -437,6 +486,14 @@ Iterable<Finding> _reads(
       continue;
     }
     reads++;
+    final balance = books[read.account]?.elementAtOrNull(version - 1);
+    if (read.balance != null && read.balance != balance) {
+      yield Finding(
+        'a read shows the balance of its version',
+        'account ${read.account} was read as ${read.balance} at version '
+            '$version, which was $balance',
+      );
+    }
     // The write that made this version the old one: the first told of those
     // after it.
     var since = 1 << 62;
@@ -522,6 +579,44 @@ Iterable<Finding> _minutes(
   }
 }
 
+/// Asks each of [probes] nine times, one after the other: each answer has the
+/// status that the route gives when all is well, within [limit] ms. What is
+/// not answered [within] that time, all of them together, is a finding too.
+Future<List<Finding>> probe(
+  List<({String name, int status, Future<Attempt> Function() ask})> probes, {
+  Duration within = const Duration(seconds: 30),
+  int limit = 200,
+}) async {
+  const rule = 'all is well after ten seconds';
+  final findings = <Finding>[];
+  final clock = Stopwatch()..start();
+  for (final (:name, :status, :ask) in probes) {
+    final took = <int>[];
+    for (var i = 0; i < 9; i++) {
+      final left = within - clock.elapsed;
+      final attempt = left <= Duration.zero
+          ? null
+          : await ask()
+                .then<Attempt?>((a) => a)
+                .timeout(left, onTimeout: () => null);
+      if (attempt == null) {
+        findings.add(Finding(rule, '$name: no answer in time'));
+        break;
+      }
+      took.add(attempt.took);
+      if (attempt.status != status) {
+        findings.add(
+          Finding(rule, '$name: ${attempt.status} ${attempt.error}'),
+        );
+      }
+    }
+    if (took.any((ms) => ms > limit)) {
+      findings.add(Finding(rule, '$name takes $took ms'));
+    }
+  }
+  return findings;
+}
+
 /// The same line in the log again and again, and stack traces. Numbers, ids
 /// and addresses make no other line. What is no warning (each request, each
 /// dispatch of a unique job that waits already) may come as often as it likes.
@@ -554,9 +649,8 @@ List<Finding> judgeLog(
 }
 
 final RegExp _away = RegExp(
-  'Unreachable|Cannot connect to|Connection (failed|lost|refused|was lost)|'
-  'connection was lost|RedisConnectionException|Service Unavailable|'
-  'No space left',
+  'DatabaseUnreachableException|Redis(Connection|Unavailable)Exception|'
+  'Cannot connect to redis|No space left',
 );
 
 /// [text] without what differs from one line to the next.
