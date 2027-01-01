@@ -82,10 +82,10 @@ final class SupervisorPlan {
   /// How often the pool is evaluated.
   final Duration balanceCooldown;
 
-  /// A worker is replaced after this long (`--max-time`).
+  /// A worker is replaced after this long (`--max-time`; 0 is never).
   final Duration? maxTime;
 
-  /// A worker is replaced after this many jobs (`--max-jobs`).
+  /// A worker is replaced after this many jobs (`--max-jobs`; 0 is never).
   final int? maxJobs;
 
   /// Overrides the jobs' `tries`.

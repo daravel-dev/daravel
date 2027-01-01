@@ -97,7 +97,7 @@ A `SupervisorPlan` describes one supervisor:
 | `minProcesses`, `maxProcesses` | `1`, `1` | The fewest and the most workers. `minProcesses: 0` leaves an idle `auto` pool without workers |
 | `balanceMaxShift` | `1` | The most workers added or removed per evaluation |
 | `balanceCooldown` | 3 s | The time between two evaluations of an `auto` pool |
-| `maxJobs`, `maxTime` | none | A worker exits after that many jobs or that long, and a new one starts |
+| `maxJobs`, `maxTime` | none (`0` too) | A worker exits after that many jobs or that long, and a new one starts |
 | `tries`, `backoff`, `timeout` | none | Override those of the jobs |
 | `sleep` | 3 s | The wait of an idle worker between polls |
 | `force` | `false` | The workers take jobs while the application is down too ([Maintenance mode](deployment.md#maintenance-mode)) |

@@ -65,6 +65,24 @@ void main() {
     );
   });
 
+  // Laravel: `$options->maxTime && …`, `$options->maxJobs && …`, and
+  // `config/horizon.php` ships 0 for both.
+  test('a worker with maxJobs 0 and maxTime 0 works until it is stopped', () {
+    return app.run(() async {
+      for (var i = 0; i < 3; i++) {
+        await Queue.dispatch(const Slow());
+      }
+      await QueueWorker(Queue.manager).run(
+        const WorkerOptions(
+          stopWhenEmpty: true,
+          maxJobs: 0,
+          maxTime: Duration.zero,
+        ),
+      );
+      expect(log, hasLength(3));
+    });
+  });
+
   // Laravel: `pcntl_alarm(max($this->timeoutForJob($job, $options), 0))`.
   for (final none in [Duration.zero, const Duration(seconds: -1)]) {
     test('queue:work --timeout=${none.inSeconds} is no time limit', () async {

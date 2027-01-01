@@ -106,7 +106,7 @@ Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 | `minProcesses`, `maxProcesses` | `1`, `1` | Jumlah worker paling sedikit dan paling banyak. `minProcesses: 0` membiarkan pool `auto` yang menganggur tanpa worker |
 | `balanceMaxShift` | `1` | Jumlah worker paling banyak yang ditambah atau dikurangi per evaluasi |
 | `balanceCooldown` | 3 detik | Jarak waktu antara dua evaluasi pool `auto` |
-| `maxJobs`, `maxTime` | tidak ada | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
+| `maxJobs`, `maxTime` | tidak ada (`0` juga) | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
 | `tries`, `backoff`, `timeout` | tidak ada | Menggantikan nilai milik job |
 | `sleep` | 3 detik | Jeda worker yang menganggur di antara dua poll |
 | `force` | `false` | Worker tetap mengambil job selama mode maintenance ([Mode maintenance](deployment.md#mode-maintenance)) |
