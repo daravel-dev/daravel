@@ -83,6 +83,32 @@ GONE
     expect(env.string('SEEN'), path);
   });
 
+  test('an APP_ENV that says nothing is not set, so production', () async {
+    for (final blank in ['', '  ', 'null', '(null)', 'NULL']) {
+      final env = Env.fromMap({'APP_ENV': blank, 'APP_DEBUG': 'true'});
+      final app = AppConfig.fromEnv(env);
+      expect(app.env, 'production', reason: '"$blank"');
+      expect(
+        ConfigValidator()
+            .validate(env, ConfigRepository()..register(app))
+            .where((issue) => issue.isError)
+            .single
+            .message,
+        contains('APP_DEBUG=true while APP_ENV=production'),
+        reason: '"$blank"',
+      );
+    }
+    final dir = await Directory.systemTemp.createTemp('daravel_env');
+    addTearDown(() => dir.delete(recursive: true));
+    await File(p.join(dir.path, '.env')).writeAsString('APP_ENV=\n');
+    final env = await Env.load(basePath: dir.path, includePlatform: false);
+    expect(env.string('APP_ENV', 'production'), 'production');
+    expect(
+      env.overriddenBy({'APP_ENV': ''}).string('APP_ENV', 'production'),
+      'production',
+    );
+  });
+
   test('knows the words that env() of Laravel knows', () {
     final env = Env.fromMap({
       'A': '(true)',
