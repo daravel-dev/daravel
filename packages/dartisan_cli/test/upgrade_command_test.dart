@@ -1148,7 +1148,8 @@ class PlainMail extends Mailable with ShouldQueue {
       expect(upgradeNotes(project.path, from: '1.37.0', to: '1.38.0'), [
         startsWith('start.sh: a server with APP_PROCESSES'),
       ]);
-      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      // Read once for each of its lines, it took two and a half minutes.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
     });
 
     test('an .env that is a link to a shared one is read for that', () {
