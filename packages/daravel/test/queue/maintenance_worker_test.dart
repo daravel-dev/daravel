@@ -392,6 +392,21 @@ void main() {
         await end();
       });
     }
+    test('a forced look does not ask leaves what it said last', () async {
+      look = () => true;
+      await start();
+      await more();
+      await end();
+      final driver = worker.manager.connection();
+      Future<bool> runs({bool force = false}) =>
+          worker.runNextJob(driver, WorkerOptions(force: force));
+      expect(await runs(force: true), isTrue);
+      look = () => throw StateError('the store is gone');
+      await worker.manager.push(const _Ping());
+      expect(await runs(), isFalse, reason: 'it may still be down');
+      look = () => false;
+      expect(await runs(), isTrue);
+    });
   });
 
   test('a store that cannot be read keeps the state read last', () async {

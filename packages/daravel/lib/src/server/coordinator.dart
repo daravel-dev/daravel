@@ -1518,7 +1518,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        _tellTimeout(waiting.service);
+        _tell(onCallTimeout, waiting.service);
         continue;
       }
       // Refused now rather than sent to be refused (ACK 238, Addendum 1).
@@ -1769,14 +1769,14 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       _sweeper?.cancel();
       _sweeper = null;
     }
-    timedOut?.forEach(_tellTimeout);
+    timedOut?.forEach((service) => _tell(onCallTimeout, service));
   }
 
-  /// Calls [onCallTimeout]. An error of it is reported, and keeps no other
-  /// call from its end.
-  void _tellTimeout(String service) {
+  /// Calls [hook] ([onCallTimeout], [onShortCircuit]). An error of it is
+  /// reported, and keeps no other call from its end.
+  void _tell(void Function(String service)? hook, String service) {
     try {
-      onCallTimeout?.call(service);
+      hook?.call(service);
     } catch (error, stackTrace) {
       _reportHook(error, stackTrace);
     }
@@ -1934,7 +1934,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       }
       // The hook may call in here.
       for (final waiting in refused) {
-        onShortCircuit?.call(waiting.service);
+        _tell(onShortCircuit, waiting.service);
       }
     }
   }
@@ -1954,7 +1954,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Records a call failed at once ([shortCircuits], or a store deciding
   /// so for a call it would otherwise wait on) and returns its error.
   CoordinatorOverloaded shortCircuit(String service) {
-    onShortCircuit?.call(service);
+    _tell(onShortCircuit, service);
     return CoordinatorOverloaded(service);
   }
 

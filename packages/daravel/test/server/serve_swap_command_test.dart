@@ -175,6 +175,18 @@ void commands(Cases cases) {
     expect(await served(port), '1');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('a storage directory that is away at the start is looked for again, '
+      'with one warning', () async {
+    final storage = Directory(p.join(directory.path, 'storage'))..deleteSync();
+    await serve(const {
+      'SERVER_SWAP': 'true',
+      'CACHE_STORE': 'process',
+    }, until: 'asked for again every minute');
+    expect('$output', contains('There is no storage directory'));
+    expect('serve:swap'.allMatches('$output'), hasLength(1));
+    expect(storage.existsSync(), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
   group('a second server on the port', () {
     const settings = {'SERVER_SWAP': 'true', 'CACHE_STORE': 'process'};
 

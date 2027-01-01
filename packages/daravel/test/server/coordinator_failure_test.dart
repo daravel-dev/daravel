@@ -557,5 +557,47 @@ void main() {
       expect(uncaught, hasLength(3));
       expect(uncaught, everyElement(isStateError));
     });
+
+    test('onShortCircuit: every refusal is told, and ends its call', () async {
+      // A coordinator that answers nothing.
+      final sent = <CoordinatorRequest>[];
+      final port = ReceivePort()
+        ..listen((message) {
+          if (message is CoordinatorRequest) sent.add(message);
+        });
+      addTearDown(port.close);
+      final refusing = runZonedGuarded(
+        () => RemoteCoordinatorChannel(port.sendPort, bulkWindow: 1),
+        (error, _) => uncaught.add(error),
+      )!;
+      addTearDown(refusing.close);
+      var told = 0;
+      refusing.onShortCircuit = (_) {
+        told++;
+        throw StateError('recorder closed');
+      };
+      final ends = <Object?>[];
+      void call() => unawaited(
+        refusing
+            .callBulk('log', 'add', {}, timeout: const Duration(minutes: 1))
+            .then(ends.add, onError: ends.add),
+      );
+      for (var i = 0; i < 4; i++) {
+        call();
+      }
+      await eventually(() => sent.isNotEmpty);
+      // Three of them wait.
+      sent.single.replyTo.send(
+        CoordinatorHealth(CoordinatorState.saturated.index, 1000, 1, 'log'),
+      );
+      await eventually(() => ends.length == 3);
+      await pumpEventQueue();
+      expect(told, 3);
+      call();
+      await eventually(() => ends.length == 4);
+      expect(ends, everyElement(isA<CoordinatorOverloaded>()));
+      expect(uncaught, hasLength(4));
+      expect(uncaught, everyElement(isStateError));
+    });
   });
 }

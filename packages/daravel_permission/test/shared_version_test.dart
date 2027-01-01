@@ -453,7 +453,9 @@ void main() {
           ..refuses = list;
         await change();
         shared.goesOn.complete();
-        // The hour of the older one is over, that of the newer one is not.
+        // The older one fails while its own hour is not over yet.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // Now it is, and that of the newer one is not.
         wall = wall.add(const Duration(minutes: 2));
         await Future<void>.delayed(const Duration(milliseconds: 2500));
         expect(spy.matching(LogLevel.warning, 'Permission: the list'), isEmpty);

@@ -125,7 +125,9 @@ void main() {
       unawaited(server.stdout.drain<void>());
       await server.stderr
           .transform(utf8.decoder)
-          .firstWhere((said) => said.contains('port = $port'));
+          .transform(const LineSplitter())
+          .firstWhere((said) => said.contains('port = $port'))
+          .timeout(const Duration(seconds: 60));
       // The process had a second to end, and two more.
       final ended = await server.exitCode
           .then<int?>((code) => code)

@@ -751,7 +751,9 @@ final class Scheduler {
   /// Whether the application is in maintenance mode (`dartisan down`): a
   /// task that is due then is skipped (`ScheduledTaskSkipped` with reason
   /// `maintenance`) unless it has [ScheduledTask.evenInMaintenanceMode].
-  /// Every due task runs when null, and [runTask] never asks.
+  /// Every due task runs when null, and [runTask] never asks. While this fails,
+  /// or has no answer within ten seconds, what it said last holds; the
+  /// application counts as down before its first answer.
   final Future<bool> Function()? isDownForMaintenance;
 
   /// What the last drain gave up on ([work] once stopped, [finish]): the
@@ -971,6 +973,7 @@ final class Scheduler {
     _MinuteNotes? notes,
     bool simulated = false,
   }) async {
+    _isUnanswered = false;
     final at = (now ?? _clock()).toUtc();
     final serverUntil = _serverLockEnd(at, simulated: simulated);
     final repeating = [
@@ -1236,9 +1239,37 @@ final class Scheduler {
 
   /// Whether maintenance mode holds [task]: asked before its filters, which
   /// may read what is being migrated, and before its locks.
-  Future<bool> _isHeld(ScheduledTask task) async =>
-      !task.runsInMaintenanceMode &&
-      (await isDownForMaintenance?.call() ?? false);
+  Future<bool> _isHeld(ScheduledTask task) async {
+    final isDown = isDownForMaintenance;
+    if (isDown == null || task.runsInMaintenanceMode) {
+      return false;
+    }
+    if (!_isUnanswered) {
+      try {
+        return _down = await isDown().timeout(_maintenancePatience);
+      } on Object catch (error, stackTrace) {
+        _isUnanswered = error is TimeoutException;
+        logger?.error(
+          'Could not read whether the application is in maintenance mode; the '
+          'scheduled tasks ${_down ? 'wait' : 'go on'}',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+    return _down;
+  }
+
+  /// As long as the look of a queue worker.
+  static const Duration _maintenancePatience = Duration(seconds: 10);
+
+  /// What the look at the maintenance mode said last: an outage must not send a
+  /// task into a migration.
+  bool _down = true;
+
+  /// Whether a look had no answer in this minute: the next tasks of it do not
+  /// wait as long again.
+  bool _isUnanswered = false;
 
   Future<TaskRunResult> _skipped(ScheduledTask task, String reason) async {
     await _announce(ScheduledTaskSkipped(task.name, reason));

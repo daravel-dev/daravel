@@ -340,9 +340,26 @@ void main() {
       expect(_body(given), _body(map));
       expect(_body([given]), _body([map]));
       expect(Response.encodeJson(given), Response.encodeJson(map));
+      // And so does `phpCompatible`, to which an empty map is an empty list.
+      if (map.isEmpty) continue;
+      for (final data in [
+        map,
+        given,
+        [map],
+        {'data': map},
+      ]) {
+        expect(
+          Response.encodePhpJson(data),
+          phpJsonFromDart(Response.encodeJson(data)),
+        );
+      }
     }
     expect(
       () => Response.json(_Given({const _NotJson(): 1})),
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
+    expect(
+      () => Response.encodePhpJson({const _NotJson(): 1}),
       throwsA(isA<JsonUnsupportedObjectError>()),
     );
   });

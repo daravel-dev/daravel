@@ -71,10 +71,11 @@ final class DatabaseTestHarness {
     // Known before anything can fail: tearDownAll, which runs also when this
     // fails, closes it. A boot that fails closes it on its own.
     final app = _app = _create();
+    await app.boot();
+    // Behind the callbacks of the application: what those set up stays.
     app.container
       ..resolving<StorageManager>((disks, _) => _putBack.add(disks.hold()))
       ..resolving<HttpClientFactory>((http, _) => _putBack.add(http.hold()));
-    await app.boot();
     await app.run(() async {
       await App.make<Migrator>().run();
       if (seed) {

@@ -53,6 +53,38 @@ final class _Plain implements QueueDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// [_Plain], with a wake-up connection that cannot be opened.
+final class _Deaf extends _Plain implements WakeableQueueDriver {
+  int looks = 0;
+  @override
+  Future<QueuedJob?> pop(String queue) async {
+    looks++;
+    return null;
+  }
+
+  @override
+  Future<void> waitForWork(List<String> queues, Duration maxWait) async =>
+      throw StateError('no connection');
+  @override
+  Future<void> stopWaiting() async {}
+}
+
+/// A timer that runs out when it is told to.
+final class _Held implements Timer {
+  _Held(this._callback);
+  final void Function() _callback;
+  @override
+  bool isActive = true;
+  @override
+  int get tick => 0;
+  @override
+  void cancel() => isActive = false;
+  void end() {
+    isActive = false;
+    _callback();
+  }
+}
+
 void main() {
   late Application app;
   setUp(() async {
@@ -311,25 +343,52 @@ void main() {
     });
   }
 
-  test('a new assignment does not end the pause of an outage', () {
-    return app.run(() async {
-      await push(1);
-      await Queue.push(const Needy(9), queue: 'other');
-      down = unreachable();
-      final worker = QueueWorker(Queue.manager);
-      final running = worker.run(
-        const WorkerOptions(sleep: Duration(milliseconds: 600)),
-      );
-      await until(() async => await failed() == 1);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      worker.reassign(['other']);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(begun, 1);
-      await until(() => begun == 2); // After it, and from the new queue.
-      worker.stop();
-      await running;
+  for (final (name, connection) in [
+    ('of an outage', 'memory'),
+    ('after a wake-up connection that failed', 'deaf'),
+  ]) {
+    test('a new assignment does not end the pause $name', () {
+      return app.run(() async {
+        final deaf = _Deaf();
+        Queue.manager.extend('deaf', () => deaf);
+        await push(1);
+        await Queue.push(const Needy(9), queue: 'other');
+        down = unreachable();
+        // The pause, known by its length, ends as the test says.
+        const sleep = Duration(seconds: 61);
+        final pauses = <_Held>[];
+        await runZoned(
+          () async {
+            final worker = QueueWorker(Queue.manager);
+            final running = worker.run(
+              WorkerOptions(connection: connection, sleep: sleep),
+            );
+            int looks() => connection == 'deaf' ? deaf.looks : begun;
+            await until(() => pauses.isNotEmpty);
+            expect(looks(), 1);
+            worker.reassign(['other']);
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            expect(pauses.single.isActive, isTrue);
+            expect(looks(), 1);
+            pauses.single.end();
+            await until(() => looks() == 2); // And from the new queue.
+            worker.stop();
+            await running;
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (duration != sleep) {
+                return parent.createTimer(zone, duration, callback);
+              }
+              final pause = _Held(callback);
+              pauses.add(pause);
+              return pause;
+            },
+          ),
+        );
+      });
     });
-  });
+  }
 
   test('with --stop-when-empty it ends, as the worker of Laravel does, and '
       'leaves the others to the next one', () {

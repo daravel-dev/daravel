@@ -63,14 +63,12 @@ void main() {
   byChance(
     'no job is lost or run again without a reason, workers go on within '
     'their pause, and nothing is left behind a stop',
-    30,
+    200,
     (random) async {
       _world = _World(app, random, seen);
       await _world.run();
     },
-  );
-  test('all of that has happened in the test above', () {
-    expect(seen, {
+    afterAll: () => expect(seen, {
       'refused',
       'done unheard',
       'stalled',
@@ -79,8 +77,8 @@ void main() {
       'failed',
       'held by maintenance',
       'stopped in an outage',
-    });
-  });
+    }, reason: 'what has happened'),
+  );
 }
 
 /// A timer of the test's time.
@@ -122,11 +120,13 @@ final class _Service {
 
   void goes() {
     isAway = true;
+    _world._changes();
     _back = Completer();
   }
 
   void comes() {
     isAway = false;
+    _world._changes();
     _back.complete();
   }
 
@@ -221,19 +221,23 @@ final class _World {
   final MemoryStore _locks = MemoryStore();
   bool _isDown = false;
 
-  /// Since when all is back, null while something may be away.
+  /// Since when all is back, null while something is away.
   Duration? _back;
 
   int _numbers = 0;
+  int _ids = 0;
 
   /// The jobs whose push was answered.
   final Set<int> _accepted = {};
-  final Map<int, int> _done = {};
+  final Set<int> _done = {};
   final Set<int> _failed = {};
-  final Set<int> _running = {};
+
+  /// The run of each job that has its reservation.
+  final Map<int, Object> _running = {};
 
   /// Those that may run again after they ended, or beside themselves: an
-  /// answer about the reservation or the removal was lost.
+  /// answer about the reservation or the removal was lost. Until the next
+  /// reservation that is whole: what ran before does not count from then on.
   final Set<int> _excused = {};
 
   /// The ids whose lock a worker could not give back after their job: it tries
@@ -244,6 +248,10 @@ final class _World {
   static const Duration _retryAfter = Duration(seconds: 90);
 
   void _sees(String what) => _seen.add(what);
+
+  /// Something went or came back.
+  void _changes() => _back =
+      _isDown || _services.any((service) => service.isAway) ? null : now;
   void _tell(String what) => _told.add('${now.inMilliseconds} $what');
   String _why(String what) =>
       '$what; '
@@ -332,15 +340,12 @@ final class _World {
   // What the workers find.
 
   Future<void> handles(int number) async {
+    _must(!_running.containsKey(number), 'job $number runs beside itself');
     _must(
-      _running.add(number) || _excused.contains(number),
-      'job $number runs beside itself',
+      !_done.contains(number) && !_failed.contains(number),
+      'job $number runs again',
     );
-    final before = _done[number] ?? 0;
-    if (before > 0 || _failed.contains(number)) {
-      _must(_excused.contains(number), 'job $number runs again');
-      _sees('done again');
-    }
+    final run = _running[number] = Object();
     final worker = Zone.current[#worker] as _Worker..isBusy = true;
     _tell('job $number begins');
     try {
@@ -354,11 +359,15 @@ final class _World {
           const SocketException('Connection refused'),
         );
       }
-      _done[number] = before + 1;
+      if (_running[number] == run) {
+        _done.add(number);
+      }
       _sees('done');
       _tell('job $number is done');
     } finally {
-      _running.remove(number);
+      if (_running[number] == run) {
+        _running.remove(number);
+      }
       worker
         ..isBusy = false
         ..free = now;
@@ -418,6 +427,11 @@ final class _World {
         ..availableAt = now + _retryAfter;
       if (_queue.isAway) {
         _excused.add(entry.number); // Reserved, and nobody knows.
+      } else if (_excused.remove(entry.number)) {
+        _running.remove(entry.number);
+        if (_done.remove(entry.number) | _failed.remove(entry.number)) {
+          _sees('done again');
+        }
       }
       return QueuedJob(
         id: entry.id,
@@ -446,11 +460,8 @@ final class _World {
       );
 
   Future<Object> push(JobPayload payload, Duration? delay) => _queue.call(() {
-    final entry = _Entry(
-      _entries.length + 1000 * (_numbers + 1),
-      payload,
-      payload.data['number']! as int,
-    )..availableAt = now + (delay ?? Duration.zero);
+    final entry = _Entry(++_ids, payload, payload.data['number']! as int)
+      ..availableAt = now + (delay ?? Duration.zero);
     _entries.add(entry);
     return entry.id;
   });
@@ -460,7 +471,7 @@ final class _World {
   // The course.
 
   void _works() {
-    final worker = _Worker(QueueWorker(_manager));
+    final worker = _Worker(QueueWorker(_manager))..free = now;
     _workers.add(worker);
     worker.ended = _inside(
       () => worker.worker.run(const WorkerOptions(sleep: _sleep)),
@@ -492,11 +503,11 @@ final class _World {
     }
     await Future<void>(() {});
     expect(
-      // A lock is given back beside the worker, and waited for so long.
+      // A lock is given back beside the worker, and waited for five seconds.
       _timers
           .map((timer) => timer.length)
           .nonNulls
-          .where((length) => length > const Duration(seconds: 5)),
+          .where((length) => length != const Duration(seconds: 5)),
       isEmpty,
       reason: _why('what a worker left'),
     );
@@ -543,7 +554,6 @@ final class _World {
       _works();
     }
     for (var episode = 0; episode < 4; episode++) {
-      _back = null;
       // One of them, or several, which go and come one after the other.
       final gone = [
         for (final service in _services)
@@ -586,6 +596,7 @@ final class _World {
           _after(wait, () {
             _tell('the application is ${down ? 'down' : 'up'}');
             _isDown = down;
+            _changes();
           });
         }
       }
@@ -610,9 +621,9 @@ final class _World {
   /// then as often as ever.
   Future<void> _goOn() async {
     _tell('all is back');
-    final back = _back = now;
+    final back = _back!;
     await _until(
-      back + const Duration(minutes: 10),
+      now + const Duration(minutes: 10),
       isSo: () => _workers.every((worker) => worker.asked > back),
     );
     for (final worker in _workers) {
@@ -634,7 +645,7 @@ final class _World {
     bool isSettled() =>
         _entries.isEmpty &&
         _accepted.every(
-          (number) => _done.containsKey(number) || _failed.contains(number),
+          (number) => _done.contains(number) || _failed.contains(number),
         );
     await _until(now + const Duration(hours: 1), isSo: isSettled);
     expect(isSettled(), isTrue, reason: _why('a job is lost'));

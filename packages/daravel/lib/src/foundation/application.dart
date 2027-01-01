@@ -3532,23 +3532,26 @@ final class Application {
       final health = probe.healthPath;
       await probe.shutdown();
       // The server before this one may have it still, and so may one that goes
-      // on: the supervisor sees to that.
-      var isHeld = false;
-      Future<SwapReport?> open(Duration wait, {bool throws = false}) =>
-          SwapReport.open(
-            probe.basePath,
-            port: options.port,
-            // The new processes get ready, then the old ones drain.
-            limit:
-                options.readyTimeout +
-                options.shutdownTimeout +
-                const Duration(seconds: 2),
-            logger: logger,
-            wait: wait,
-            onHeld: () => isHeld = true,
-            throws: throws,
-          );
-      final report = await open(const Duration(seconds: 2));
+      // on, and a disk may be away: the supervisor sees to that.
+      Future<SwapReport?> open(Duration wait) => SwapReport.open(
+        probe.basePath,
+        port: options.port,
+        // The new processes get ready, then the old ones drain.
+        limit:
+            options.readyTimeout +
+            options.shutdownTimeout +
+            const Duration(seconds: 2),
+        logger: logger,
+        wait: wait,
+        onHeld: () {},
+        throws: true,
+      );
+      SwapReport? report;
+      try {
+        report = await open(const Duration(seconds: 2));
+      } on FileSystemException {
+        // Warned of when the next look fails too.
+      }
       if (starting.asked) {
         await report?.close();
         return 0;
@@ -3581,9 +3584,9 @@ final class Application {
       supervisor
         ..holder = (() => runningServer(probe.basePath, options.port))
         ..servers = () => runningServers(probe.basePath);
-      if (isHeld) {
+      if (report == null) {
         // Not waited for: it is asked for again.
-        supervisor.takeReport = () => open(Duration.zero, throws: true);
+        supervisor.takeReport = () => open(Duration.zero);
       }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
