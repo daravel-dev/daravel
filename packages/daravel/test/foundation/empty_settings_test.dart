@@ -76,6 +76,28 @@ void main() {
     });
   });
 
+  test('an empty option of the connection is not set', () {
+    for (final blank in _blank) {
+      final connections = DatabaseConfig.fromEnv(
+        Env.fromMap({
+          'DB_CHARSET': blank,
+          'DB_COLLATION': blank,
+          'DB_ISOLATION_LEVEL': blank,
+          'DB_SEARCH_PATH': blank,
+          'DB_SCHEMA': 'tenant',
+        }),
+        basePath: '/app',
+      ).connections;
+      final mysql = connections['mysql']!.options;
+      expect(
+        (mysql['charset'], mysql['collation'], mysql['isolation_level']),
+        ('utf8mb4', 'utf8mb4_unicode_ci', null),
+        reason: '"$blank"',
+      );
+      expect(connections['pgsql']!.options['search_path'], 'tenant');
+    }
+  });
+
   group('an empty name is the default one:', () {
     _defaults({
       'AUTH_GUARD': ('token', (env) => AuthConfig.fromEnv(env).defaultGuard),

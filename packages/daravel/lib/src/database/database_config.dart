@@ -821,7 +821,7 @@ final class DatabaseConfig implements ConfigSection {
           'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           // Laravel's 'search_path' (8 calls it 'schema').
           'search_path':
-              env.maybeString('DB_SEARCH_PATH') ?? env.maybeString('DB_SCHEMA'),
+              env.filled('DB_SEARCH_PATH') ?? env.filled('DB_SCHEMA'),
         },
       ),
       // MySQL and MariaDB (Laravel 11+ names both); the driver comes from
@@ -853,13 +853,13 @@ final class DatabaseConfig implements ConfigSection {
             'idle_transaction_timeout': env.maybeString(
               'DB_IDLE_TRANSACTION_TIMEOUT',
             ),
-            'charset': env.string('DB_CHARSET', 'utf8mb4'),
-            'collation': env.string('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'charset': env.filled('DB_CHARSET') ?? 'utf8mb4',
+            'collation': env.filled('DB_COLLATION') ?? 'utf8mb4_unicode_ci',
             'timezone': env.maybeString('DB_TIMEZONE'),
             // Laravel's 'strict', 'modes' and 'isolation_level'.
             'strict': env.maybeString('DB_STRICT'),
             'modes': env.maybeString('DB_SQL_MODES'),
-            'isolation_level': env.maybeString('DB_ISOLATION_LEVEL'),
+            'isolation_level': env.filled('DB_ISOLATION_LEVEL'),
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
