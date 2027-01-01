@@ -4184,7 +4184,7 @@ final class _BufferedReply implements _Reply {
       case _rows:
         if (isEof) {
           _addRows();
-          _endResult(_eof(buffer, start, end).statusFlags);
+          _endResult(_statusOf(buffer, start, end));
         } else if (head == 0xff) {
           // It can end a result after some rows: an error raised while a row
           // is computed.
@@ -4216,7 +4216,7 @@ final class _BufferedReply implements _Reply {
         }
       case _columnsEnd:
         if (isEof) {
-          _eof(buffer, start, end);
+          _statusOf(buffer, start, end);
           _step = _rows;
         } else if (head == 0xff) {
           _refuse(buffer, start, end);
@@ -4249,8 +4249,13 @@ final class _BufferedReply implements _Reply {
     }
   }
 
-  static MySQLPacketEOF _eof(Uint8List buffer, int start, int end) =>
-      MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end));
+  /// The status flags of an EOF packet, which begins with 0xfe and has fewer
+  /// than 9 bytes: behind them and the number of the warnings.
+  static int _statusOf(Uint8List buffer, int start, int end) => end - start < 5
+      // It says what is wrong with it.
+      ? MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end))
+          .statusFlags
+      : buffer[start + 3] | buffer[start + 4] << 8;
 
   void _refuse(Uint8List buffer, int start, int end) {
     final packet =
