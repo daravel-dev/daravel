@@ -526,6 +526,26 @@ void main() {
       expect(profiles.signing.active().$1, 's1');
     });
 
+    test('the keys that were checked are in use, whatever becomes of the map '
+        'that keysFromEnv gave', () async {
+      final given = {'v1': _php.key};
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final app = Application.configure(basePath: base.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          })
+          .withTeobiefyProfiles(keysFromEnv: (_) => given)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      given.clear();
+      final profiles = app.container.make<TeobiefyProfiles>();
+      expect(profiles.encryption.active().$1, 'v1');
+    });
+
     test('keys of .env, by id, beside those given in code', () async {
       final calls = <String>[];
       ApplicationBuilder setup(ApplicationBuilder builder) =>

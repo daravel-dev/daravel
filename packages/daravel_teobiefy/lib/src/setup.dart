@@ -325,15 +325,19 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
   }
 }
 
-/// [keys], as they are by then, with what [fromEnv] gives, which is asked once
-/// for each application: those that the config check has seen are in use.
+/// [keys], as they are by then, with what [fromEnv] gave when it was asked,
+/// once for each application: those that the config check has seen are in use.
 Map<String, String> Function(Env env) _oncePerEnv(
   Map<String, String> keys,
   Map<String, String> Function(Env env)? fromEnv,
 ) {
   final made = Expando<Map<String, String>>();
-  return (env) =>
-      fromEnv == null ? keys : {...keys, ...made[env] ??= fromEnv(env)};
+  return (env) => fromEnv == null
+      ? keys
+      : {
+          ...keys,
+          ...made[env] ??= {...fromEnv(env)},
+        };
 }
 
 /// What keeps [keys], given to `withTeobiefyProfiles` as [argument], from
