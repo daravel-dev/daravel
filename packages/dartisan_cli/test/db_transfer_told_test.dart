@@ -289,6 +289,24 @@ void main() {
     });
   }, skip: noPostgres);
 
+  test('a day that does not exist stays one, which PostgreSQL refuses', () {
+    Object? sent(String value) => adaptValue(
+      value,
+      'timestamp(0) without time zone',
+      SqlDialect.postgres,
+    );
+    for (final none in const [
+      '2024-02-31T12:00:00+02:00',
+      '2023-02-29 12:00:00+00',
+      '2024-13-01 12:00:00-05:00',
+      '2024-01-02 25:00:00+02:00',
+      '2024-01-02 24:30:00+02:00',
+    ]) {
+      expect(sent(none), none);
+    }
+    expect(sent('2024-02-29 24:00:00+02:00'), DateTime.utc(2024, 2, 29, 22));
+  });
+
   test('a year before the first one is written as ISO 8601 has it', () {
     final ides = DateTime.utc(-43, 3, 15);
     expect(adaptValue(ides, 'date', SqlDialect.sqlite), '-0043-03-15');

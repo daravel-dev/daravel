@@ -1598,17 +1598,41 @@ bool _isOfTexts(String type) {
 
 /// The moment that [value] tells with its offset (`+07:00`), for a column of
 /// [type] without a zone, where PostgreSQL leaves the offset out; null without
-/// one.
+/// one, and for a day or a time that does not exist, which it refuses.
 DateTime? _momentOf(String value, String type) =>
     type.startsWith('timestamp') &&
         type.endsWith('without time zone') &&
         // Most have none, which is seen sooner than an expression finds it.
         (value.contains('+') || value.lastIndexOf('-') > 9) &&
-        _offset.hasMatch(value)
+        _offset.hasMatch(value) &&
+        _exists(value)
     ? DateTime.tryParse(value)?.toUtc()
     : null;
 
 final RegExp _offset = RegExp(r':\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$');
+
+/// Whether the clock shows the moment [value]: `DateTime.parse` makes March 2
+/// of February 30. As for PostgreSQL, a day may end at 24:00:00 and a minute
+/// with a second 60.
+bool _exists(String value) {
+  final parts = _dateAndTime.firstMatch(value);
+  if (parts == null) {
+    return false;
+  }
+  final [year, month, day, hour, minute, second] = [
+    for (var i = 1; i <= 6; i++) int.parse(parts[i] ?? '0'),
+  ];
+  final date = DateTime.utc(year, month, day);
+  return date.month == month &&
+      date.day == day &&
+      (hour < 24 || (hour == 24 && minute == 0 && second == 0)) &&
+      minute < 60 &&
+      second <= 60;
+}
+
+final RegExp _dateAndTime = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)[ T](\d\d):?(\d\d)(?::?(\d\d))?',
+);
 
 /// [value] with no more digits behind a second than a column of [type] keeps:
 /// the server would round more of them, up to the next year.
