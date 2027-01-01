@@ -76,7 +76,7 @@ pun.
 <!-- sha256:e8a6e967fe0f -->
 
 ### 1.38: yang bisa menghentikan start
-<!-- sha256:7a94d94449d3 -->
+<!-- sha256:9f6ca7a84611 -->
 
 - **Hentikan server lama sebelum menjalankan yang baru, atau pakai `serve:swap`**, dengan
   `APP_PROCESSES` di atas 1 atau `SERVER_SWAP=true`. Start di samping server lain dari aplikasi
@@ -98,7 +98,7 @@ pun.
   `dart analyze` menyebutnya.
 
 ### 1.38: yang gagal saat berjalan
-<!-- sha256:5ca9857d9f12 -->
+<!-- sha256:640c11df5260 -->
 
 - **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
   dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini

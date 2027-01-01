@@ -706,8 +706,11 @@ batas yang diketahui:
 - **`validated()`** menjaga posisi elemen di list: dengan rule untuk `items.1`
   saja hasilnya `[null, …]`, sedangkan Laravel memberi map dengan key `1`. Anak
   yang ditinggalkan oleh `exclude_if` atau sejenisnya tidak membuka sisa
-  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Error di bawah
-  wildcard datang menurut urutan elemennya.
+  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Begitu pula rule
+  di bawah `*` kedua yang tidak menemukan apa-apa: dengan `items.*` sebagai
+  `array` dan `items.*.tags.*`, item yang dikirim tanpa `tags` kehilangan key
+  lainnya di sini, sedangkan Laravel meneruskannya. Error di bawah wildcard
+  datang menurut urutan elemennya.
 - **Key seperti `a*b`** adalah key itu sendiri. Hanya bagian `*` yang utuh
   adalah wildcard.
 

@@ -334,7 +334,7 @@ store di memori) dapat membuat isolate sibuk dengan microtask, sehingga timer
 di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:871fdca10c71 -->
+<!-- sha256:8e64cfe54460 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
