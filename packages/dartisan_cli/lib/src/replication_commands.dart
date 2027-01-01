@@ -87,6 +87,17 @@ final class DbReplicateCommand extends DaravelCommand {
     if (retain < 1) {
       usageException('--retain must be 1 or more, got "$retain".');
     }
+    // 0 would be a new snapshot with each sync, which deletes the older
+    // generations that `db:restore --at` reads.
+    final snapshotHours = amount('snapshot-hours', unit: 'hours') ?? 24;
+    for (final (option, value) in [
+      ('interval', interval.inMilliseconds),
+      ('snapshot-hours', snapshotHours),
+    ]) {
+      if (value <= 0) {
+        usageException('--$option must be more than 0, got "${r[option]}".');
+      }
+    }
     final (disk, path) = _replica(this, database);
     final replicator = SqliteReplicator(
       database,
@@ -94,7 +105,7 @@ final class DbReplicateCommand extends DaravelCommand {
       prefix: path,
       checkpointPages: wholeNumber('checkpoint-pages') ?? 1000,
       snapshotInterval: Duration(
-        minutes: ((amount('snapshot-hours', unit: 'hours') ?? 24) * 60).round(),
+        milliseconds: (snapshotHours * Duration.millisecondsPerHour).ceil(),
       ),
       retain: retain,
     );

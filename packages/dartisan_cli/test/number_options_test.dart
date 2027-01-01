@@ -141,6 +141,21 @@ void main() {
     });
   }
 
+  // A new snapshot with each sync deletes the generations that `--at` reads,
+  // and no pause between two syncs is a busy loop.
+  for (final option in ['snapshot-hours', 'interval']) {
+    test('db:replicate --$option=0 is a usage error', () async {
+      final (code, out) = await run([
+        'db:replicate',
+        '--once',
+        '--disk=local',
+        '--$option=0',
+      ]);
+      expect(code, 64, reason: out);
+      expect(out, contains('--$option must be more than 0'));
+    });
+  }
+
   for (final option in [
     'interval',
     'checkpoint-pages',
