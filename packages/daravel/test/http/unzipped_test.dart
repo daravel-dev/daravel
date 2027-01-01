@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/src/http/unzipped.dart';
 import 'package:test/test.dart';
@@ -158,6 +159,31 @@ void main() {
       }
     });
   }
+
+  test('one piece makes one, whatever its data looks like', () async {
+    // Stored as it is: each three bytes look like the begin of a part.
+    final data = [for (var i = 0; i < 20000; i++) ...header(0).take(3)];
+    final body = GZipCodec(level: 0).encode(data);
+    final given = <List<int>>[];
+    await Stream<List<int>>.eventTransformed(
+      Stream.value(body),
+      Unzipped.new,
+    ).forEach(given.add);
+    expect(given.expand((piece) => piece), data);
+    expect(given, hasLength(1));
+  });
+
+  test('what a small piece becomes is not held until all of it is '
+      'there', () async {
+    final body = gzip.encode(Uint8List(20 << 20));
+    final given = <int>[];
+    await Stream<List<int>>.eventTransformed(
+      Stream.value(body),
+      Unzipped.new,
+    ).forEach((piece) => given.add(piece.length));
+    expect(given.reduce((a, b) => a + b), 20 << 20);
+    expect(given.reduce(max), lessThanOrEqualTo(1 << 18));
+  });
 
   test('nothing at all is no body', () async {
     expect(await unzip(const []), '');

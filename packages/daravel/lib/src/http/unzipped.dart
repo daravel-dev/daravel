@@ -16,6 +16,15 @@ final class Unzipped implements EventSink<List<int>> {
   int _length = 0;
   int _given = 0;
 
+  /// What came of the piece that is read and is not handed on yet. A part may
+  /// seem to begin at every third byte, and give as many at a time: each would
+  /// be a write to a file, a turn of the event loop.
+  final BytesBuilder _ready = BytesBuilder(copy: false);
+
+  /// With as many it is handed on before the piece is at its end: a small one
+  /// may become a thousand times as much.
+  static const int _mostReady = 1 << 16;
+
   /// What had been given at each place where a part may begin. The filter
   /// drops what is behind a part without a word when that part ends in a
   /// piece that gives nothing: a body of parts alone ends in the length of
@@ -59,6 +68,16 @@ final class Unzipped implements EventSink<List<int>> {
       _last = _last >> 8 | byte << 24;
     }
     final piece = event is Uint8List ? event : Uint8List.fromList(event);
+    try {
+      _read(piece);
+    } finally {
+      // Also what came before the place where it is found to be broken.
+      _handOn();
+    }
+    _length += piece.length;
+  }
+
+  void _read(Uint8List piece) {
     // The first part begins with the body, another may with any other piece.
     if (_nextPart(piece, _length == 0 ? 1 : 0) case final more
         when more < piece.length) {
@@ -75,7 +94,10 @@ final class Unzipped implements EventSink<List<int>> {
     } else {
       _unzip(piece, 0, piece.length);
     }
-    _length += piece.length;
+  }
+
+  void _handOn() {
+    if (_ready.isNotEmpty) _out.add(_ready.takeBytes());
   }
 
   void _unzip(Uint8List piece, int from, int to) {
@@ -83,7 +105,8 @@ final class Unzipped implements EventSink<List<int>> {
     List<int>? bytes;
     while ((bytes = _filter.processed()) != null) {
       _given += bytes!.length;
-      _out.add(bytes);
+      _ready.add(bytes);
+      if (_ready.length >= _mostReady) _handOn();
     }
   }
 
