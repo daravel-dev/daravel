@@ -1123,8 +1123,9 @@ return 1''');
   /// How many calls of [waitForWork] wait for a token, by slot.
   final Map<int?, int> _waiters = {};
 
-  /// The ends of those calls, which [stopWaiting] brings about: a timer that is
-  /// left would keep the process alive.
+  /// The ends of those calls and of the pauses after an error, which
+  /// [stopWaiting] brings about: a timer that is left would keep the process
+  /// alive.
   final Set<Completer<void>> _untilOver = {};
 
   /// Counts [stopWaiting]: a connection that was being opened is not used.
@@ -1153,13 +1154,14 @@ return 1''');
     var wait = maxWait;
     final now = _now;
     for (final queue in queues) {
-      final next = await client.command([
-        'ZRANGE',
-        _delayed(queue),
-        0,
-        0,
-        'WITHSCORES',
+      // A server that is slow to answer holds no worker that stops.
+      final next = await Future.any<Object?>([
+        client.command(['ZRANGE', _delayed(queue), 0, 0, 'WITHSCORES']),
+        over.future,
       ]);
+      if (over.isCompleted) {
+        return;
+      }
       if (next case [_, final String score]) {
         final due = Duration(
           milliseconds: max(0, (double.tryParse(score) ?? 0).toInt() - now),
@@ -1167,7 +1169,7 @@ return 1''');
         wait = due < wait ? due : wait;
       }
     }
-    if (wait <= Duration.zero || over.isCompleted) {
+    if (wait <= Duration.zero) {
       return;
     }
     final groups = <int?, List<String>>{};
@@ -1242,12 +1244,26 @@ return 1''');
       } on Object {
         // Closing a broken connection: nothing more to do.
       }
-      await Future<void>.delayed(
-        wait < const Duration(seconds: 1) ? wait : const Duration(seconds: 1),
-      );
+      if (stops == _stops) {
+        await _pause(
+          wait < const Duration(seconds: 1) ? wait : const Duration(seconds: 1),
+        );
+      }
     } finally {
       unawaited(_waiting.remove(slot)); // this very wait, done
     }
+  }
+
+  /// Waits for [duration], or until [stopWaiting].
+  Future<void> _pause(Duration duration) async {
+    final over = Completer<void>();
+    _untilOver.add(over);
+    final timer = Timer(duration, () {
+      if (!over.isCompleted) over.complete();
+    });
+    await over.future;
+    timer.cancel();
+    _untilOver.remove(over);
   }
 
   @override

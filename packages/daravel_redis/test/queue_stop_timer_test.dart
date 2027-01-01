@@ -55,7 +55,11 @@ void main() {
         };
       };
       final waiting = runZoned(
-        () => queue.waitForWork(['default'], const Duration(minutes: 1)),
+        () => queue.waitForWork([
+          'default',
+          'mail',
+          'reports',
+        ], const Duration(minutes: 1)),
         zoneSpecification: ZoneSpecification(
           createTimer: (self, parent, zone, duration, callback) {
             final timer = parent.createTimer(zone, duration, callback);
@@ -68,16 +72,46 @@ void main() {
       );
       await held.future;
       await queue.stopWaiting();
+      await waiting.timeout(const Duration(seconds: 2));
       if (command == 'ZRANGE') {
         redis.say(holder!, ['*0']);
       } else if (command == 'AUTH') {
         redis.say(holder!, ['+OK']);
       }
-      await waiting.timeout(const Duration(seconds: 5));
       // What was under way has its time to come to its wait.
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(timers.where((timer) => timer.isActive), isEmpty);
       expect(asked.contains('BLPOP'), command == 'BLPOP');
+      expect(
+        asked.where((name) => name == 'ZRANGE'),
+        hasLength(command == 'ZRANGE' ? 1 : 3),
+      );
     });
   }
+
+  test('told to stop in the pause after an error it leaves no timer', () async {
+    redis.answer = (args, _) => switch (args.first) {
+      'ZRANGE' => '*0',
+      'BLPOP' => '-MOVED 1 127.0.0.1:1',
+      'AUTH' => '+OK',
+      _ => null,
+    };
+    final pausing = Completer<Timer>();
+    final waiting = runZoned(
+      () => queue.waitForWork(['default'], const Duration(minutes: 1)),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          final timer = parent.createTimer(zone, duration, callback);
+          if (duration == const Duration(seconds: 1)) pausing.complete(timer);
+          return timer;
+        },
+      ),
+    );
+    final pause = await pausing.future;
+    expect(pause.isActive, isTrue);
+    await queue.stopWaiting();
+    await waiting;
+    await pumpEventQueue();
+    expect(pause.isActive, isFalse);
+  });
 }
