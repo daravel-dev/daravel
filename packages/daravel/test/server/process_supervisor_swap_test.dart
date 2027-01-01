@@ -2081,7 +2081,12 @@ void swaps(Cases cases) {
       );
       ready[port + 2] = 503;
       hangup.add(ProcessSignal.sighup);
-      await pumpUntil(() => children.length == 4);
+      await pumpUntil(() => children.length == 4 || outcomes.isNotEmpty);
+      expect(
+        outcomes,
+        isEmpty,
+        reason: log.records.map((record) => record.message).join('\n'),
+      );
       hangup.add(ProcessSignal.sighup);
       await pumpUntil(() => log.hasLogged(LogLevel.warning, 'already'));
       ready[port + 2] = 200;
