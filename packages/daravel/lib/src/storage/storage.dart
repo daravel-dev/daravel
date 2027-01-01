@@ -151,6 +151,9 @@ final class LocalDisk implements Utf8Disk {
   /// Public URL prefix (`APP_URL/storage` for the public disk).
   final String? baseUrl;
 
+  /// A name in a path that Windows shortens.
+  static final RegExp _endsInDotOrSpace = RegExp(r'[. ](?:/|$)');
+
   /// Absolute filesystem path for [path] (guarded against traversal).
   String path(String path) {
     final relative = normalizeDiskPath(path);
@@ -525,8 +528,16 @@ final class LocalDisk implements Utf8Disk {
   @override
   Future<bool> deleteDirectory(String path) async {
     final dir = Directory(this.path(path));
-    if (normalizeDiskPath(path).isEmpty) {
+    final relative = normalizeDiskPath(path);
+    if (relative.isEmpty) {
       throw const StorageException('Refusing to delete the disk root.');
+    }
+    if (Platform.isWindows && _endsInDotOrSpace.hasMatch(relative)) {
+      // `...` is the disk root there, and `reports.` is `reports`.
+      throw StorageException(
+        'Refusing to delete [$path]: Windows drops a dot or a space at the '
+        'end of a name, so this is another directory.',
+      );
     }
     if (!await dir.exists()) {
       return false;

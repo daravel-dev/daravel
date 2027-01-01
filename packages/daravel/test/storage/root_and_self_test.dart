@@ -34,6 +34,35 @@ void main() {
     expect(await disk.allFiles(), ['kept.txt']);
   });
 
+  test(
+    'deleteDirectory() refuses a name that Windows reads as another one',
+    () async {
+      await disk.put('top.txt', 'x');
+      await disk.put('keep/a.txt', 'x');
+      for (final path in [
+        ' ',
+        '. ',
+        '...',
+        ' /',
+        '.. ',
+        'keep.',
+        'keep ',
+        'keep/...',
+        r'keep\. ',
+      ]) {
+        await expectLater(
+          disk.deleteDirectory(path),
+          throwsA(isA<StorageException>()),
+          reason: '"$path"',
+        );
+      }
+      expect(await disk.allFiles(), ['keep/a.txt', 'top.txt']);
+      await disk.makeDirectory('with. a dot .d');
+      expect(await disk.deleteDirectory('with. a dot .d'), isTrue);
+    },
+    onPlatform: const {'!windows': Skip('ordinary names there')},
+  );
+
   test('a put that cannot rename leaves no .tmp', () async {
     await disk.makeDirectory('taken');
     // A directory is where the file would go: the rename fails.
