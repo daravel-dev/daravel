@@ -2628,7 +2628,7 @@ final class QueueManager {
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
-        if (store.store case DatabaseStore(:final db, :final connection)) {
+        if (_lockRows case DatabaseStore(:final db, :final connection)?) {
           // Its row may be in another transaction than the push waits for.
           db.afterRollbackAtOnceOn(connection, () {
             locks.isLost = true;
@@ -2671,11 +2671,17 @@ final class QueueManager {
     _giveBackAgain(left);
   }
 
+  /// The store of the unique locks when they are rows of a database.
+  DatabaseStore? get _lockRows {
+    final store = lockStore?.lockStore ?? lockStore?.store;
+    return store is DatabaseStore ? store : null;
+  }
+
   /// Gives back the lock of [left] once more when the transaction around this
   /// rolls back, which brings it back in a database store. When that was an
   /// inner one, this happens in the one around it, which may roll back too.
   void _giveBackAgain(_DispatchLocks left) {
-    if (lockStore?.store case DatabaseStore(:final db, :final connection)) {
+    if (_lockRows case DatabaseStore(:final db, :final connection)?) {
       db.afterRollbackAtOnceOn(connection, () {
         left._released = false;
         return _giveBack(left);

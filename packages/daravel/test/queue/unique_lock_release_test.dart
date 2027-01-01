@@ -107,6 +107,16 @@ final class _Locks implements CacheStore {
   );
 }
 
+/// A cache store whose locks alone are in the database.
+final class _Split extends ServiceProvider {
+  @override
+  void boot(Container container) => container.make<CacheManager>().extend(
+    'split',
+    MemoryStore.new,
+    lockStore: DatabaseStore(container.make<DatabaseManager>()),
+  );
+}
+
 /// A queue whose worker dies as it removes a job.
 final class _Dying implements QueueDriver {
   final MemoryQueue _inner = MemoryQueue();
@@ -183,6 +193,7 @@ void main() {
           JobDefinition('report', (json) => Report(json['number']! as int)),
         ])
         .withCacheStore('flaky', (_) => locks)
+        .withProviders([_Split()])
         .create();
     await app.boot();
     app.container.make<Logger>().addHandler(log);
@@ -580,8 +591,8 @@ void main() {
   );
 
   /// A push that fails and leaves its lock in the database: its owner.
-  Future<Object?> leavesALock() async {
-    await boot('dying', store: 'database');
+  Future<Object?> leavesALock(String store) async {
+    await boot('dying', store: store);
     await app.run(
       () => DB.statement(
         'CREATE TRIGGER keeps BEFORE DELETE ON cache_locks '
@@ -596,67 +607,76 @@ void main() {
     return left;
   }
 
-  test('a push that failed left its lock in the database: a rollback of the '
-      'next dispatch brings it back, and it is given back', () async {
-    final left = await leavesALock();
-    List<Object?>? during;
-    await app.run(
-      () => expectLater(
-        DB.transaction(() async {
-          await Queue.push(const Report(2));
-          during = [
-            for (final row in await DB.table('cache_locks').get()) row['owner'],
-          ];
-          throw const FormatException('no');
-        }),
-        throwsFormatException,
-      ),
-    );
-    expect(during, hasLength(1));
-    expect(during, isNot([left]));
-    await pumpEventQueue();
-    expect(await owners(), isEmpty);
-    expect(await push(3), isNotNull);
-  });
-
-  for (final (commits, again) in [
-    (true, false),
-    (false, false),
-    (true, true),
-    (false, true),
-  ]) {
-    test('so it is when that was in an inner transaction, and the outer one '
-        '${commits ? 'commits' : 'rolls back too'}'
-        '${again ? ', with another dispatch of the id' : ''}', () async {
-      final left = await leavesALock();
-      const no = FormatException('no');
-      final outer = app.run(
-        () => DB.transaction(() async {
-          await expectLater(
+  for (final store in ['database', 'split']) {
+    test(
+      'a push that failed left its lock in the database ($store): a rollback '
+      'of the next dispatch brings it back, and it is given back',
+      () async {
+        final left = await leavesALock(store);
+        List<Object?>? during;
+        await app.run(
+          () => expectLater(
             DB.transaction(() async {
               await Queue.push(const Report(2));
-              throw no;
+              during = [
+                for (final row in await DB.table('cache_locks').get())
+                  row['owner'],
+              ];
+              throw const FormatException('no');
             }),
             throwsFormatException,
+          ),
+        );
+        expect(during, hasLength(1));
+        expect(during, isNot([left]));
+        await pumpEventQueue();
+        expect(await owners(), isEmpty);
+        expect(await push(3), isNotNull);
+      },
+    );
+
+    for (final (commits, again) in [
+      (true, false),
+      (false, false),
+      (true, true),
+      (false, true),
+    ]) {
+      test(
+        'so it is when that was in an inner transaction ($store), and the outer one '
+        '${commits ? 'commits' : 'rolls back too'}'
+        '${again ? ', with another dispatch of the id' : ''}',
+        () async {
+          final left = await leavesALock(store);
+          const no = FormatException('no');
+          final outer = app.run(
+            () => DB.transaction(() async {
+              await expectLater(
+                DB.transaction(() async {
+                  await Queue.push(const Report(2));
+                  throw no;
+                }),
+                throwsFormatException,
+              );
+              if (again) {
+                await Queue.push(const Report(3));
+              }
+              if (!commits) {
+                throw no;
+              }
+            }),
           );
-          if (again) {
-            await Queue.push(const Report(3));
-          }
-          if (!commits) {
-            throw no;
-          }
-        }),
+          await (commits ? outer : expectLater(outer, throwsFormatException));
+          await pumpEventQueue();
+          final queued = [if (commits && again) 3];
+          final now = await owners();
+          expect(now, hasLength(queued.length));
+          expect(now, isNot(contains(left)));
+          await workOne();
+          expect(ran, queued);
+          expect(await push(4), isNotNull);
+        },
       );
-      await (commits ? outer : expectLater(outer, throwsFormatException));
-      await pumpEventQueue();
-      final queued = [if (commits && again) 3];
-      final now = await owners();
-      expect(now, hasLength(queued.length));
-      expect(now, isNot(contains(left)));
-      await workOne();
-      expect(ran, queued);
-      expect(await push(4), isNotNull);
-    });
+    }
   }
 
   test('queue and locks in one database: one transaction', () async {
