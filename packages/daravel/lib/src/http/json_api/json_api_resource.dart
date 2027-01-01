@@ -152,8 +152,14 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   bool _includesLoaded = false;
 
   /// How many relationships lead to it from the resource that was returned, the
-  /// shortest way; null for that one.
-  int? _level;
+  /// shortest way, in the answer to [_levelFor].
+  int _level = 0;
+  WeakReference<JsonApiQuery>? _levelFor;
+
+  /// [_level] in the answer to [query]: 0 for the one that is returned. One
+  /// that is kept over requests begins anew.
+  int _levelIn(JsonApiQuery query) =>
+      identical(_levelFor?.target, query) ? _level : 0;
 
   List<_Include>? _includes;
 
@@ -193,7 +199,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         query.declared.remove(this) ?? toRelationships(query.request);
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
-    final level = (_level ?? 0) + 1;
+    final level = _levelIn(query) + 1;
     for (final MapEntry(key: name, value: relationship) in declared.entries) {
       // What is loaded has an end. A resolver may make its models anew, each
       // with the next: it is followed as deep as a request can ask.
@@ -214,9 +220,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         JsonApiResource<Object?> included, {
         required bool unique,
       }) {
+        final known = included._levelIn(query);
         included
           .._requested = nested
-          .._level = min(included._level ?? level, level);
+          .._level = known == 0 ? level : min(known, level)
+          .._levelFor = query.weak;
         if (!nested.isEmpty) {
           included
             .._includesLoaded = true

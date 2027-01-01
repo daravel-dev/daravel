@@ -933,6 +933,33 @@ void main() {
         );
       }
     });
+
+    test('from the way of this answer to a resource that is kept', () {
+      JsonApiResource.maxRelationshipDepth(2);
+      ChainedResource.made = 0;
+      final kept = ChainedResource(
+        Author()
+          ..setAttr('id', 2)
+          ..setRelation('next', null),
+      );
+      List<Object?> ids(JsonApiResource<Author> of, String include) => [
+        for (final object
+            in (of.toPayload(
+                      Request.fake(query: {'include': include}),
+                    )['included']!
+                    as List)
+                .cast<Map<String, Object?>>())
+          object['id'],
+      ];
+      _TwoWays root() =>
+          _TwoWays(Author()..setAttr('id', 1), kept, longFirst: false);
+      expect(ids(root(), 'next'), ['2', '3']);
+      expect(ids(root(), 'way.next'), unorderedEquals(['9', '2']));
+      expect(ids(root(), 'next'), ['2', '3']);
+      expect(ids(root(), 'way.next'), unorderedEquals(['9', '2']));
+      // Nothing leads to it where it is the one that is returned.
+      expect(ids(kept, 'next'), ['3', '4']);
+    });
   });
 
   test('a path that leads nowhere asks for what comes before that', () async {
