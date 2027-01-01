@@ -244,6 +244,53 @@ final class MadeNoteResource extends JsonApiResource<Note> {
   };
 }
 
+/// Every author has a next one, which the resolver makes, and with an article
+/// between the two when [viaArticle].
+final class ChainedResource extends JsonApiResource<Author> {
+  ChainedResource(super.resource, {this.viaArticle = false});
+
+  final bool viaArticle;
+
+  static int made = 0;
+
+  @override
+  String toType(Request? request) => 'authors';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'next': JsonApiRelationship<Author>(
+      ChainedResource.new,
+      resolver: (author) {
+        if (++made > 50) throw StateError('It does not end.');
+        final next = Author()
+          ..setAttr('id', (author.key! as int) + 1)
+          ..setRelation('next', null);
+        return viaArticle
+            ? ChainedArticleResource(
+                Article()
+                  ..setAttr('id', author.key)
+                  ..setRelation('author', next),
+              )
+            : next;
+      },
+    ),
+  };
+}
+
+final class ChainedArticleResource extends JsonApiResource<Article> {
+  ChainedArticleResource(super.resource);
+
+  @override
+  String toType(Request? request) => 'articles';
+
+  @override
+  Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
+    'author': JsonApiRelationship<Author>(
+      (author) => ChainedResource(author, viaArticle: true),
+    ),
+  };
+}
+
 /// Its declaration holds the author that is loaded when it is made.
 final class HoldingResource extends JsonApiResource<Article> {
   HoldingResource(super.resource);
@@ -741,6 +788,40 @@ void main() {
         i['type'],
     };
     expect(types, {'notes'});
+  });
+
+  group('a resolver whose resources lead on is followed as deep as a request '
+      'can ask', () {
+    List<String> included({bool viaArticle = false}) {
+      ChainedResource.made = 0;
+      final payload = ChainedResource(
+        Author()..setAttr('id', 1),
+        viaArticle: viaArticle,
+      ).toPayload(Request.fake(query: {'include': 'next'}));
+      return [
+        for (final object
+            in (payload['included']! as List).cast<Map<String, Object?>>())
+          '${object['type']} ${object['id']}',
+      ];
+    }
+
+    test('from one to the next', () {
+      expect(included(), [for (var id = 2; id <= 6; id++) 'authors $id']);
+      JsonApiResource.maxRelationshipDepth(2);
+      expect(included(), ['authors 2', 'authors 3']);
+    });
+
+    test('and with a loaded relation between them', () {
+      expect(included(viaArticle: true), [
+        'articles 1',
+        'authors 2',
+        'articles 2',
+        'authors 3',
+        'articles 3',
+        // Loaded, so it is there whatever the depth.
+        'authors 4',
+      ]);
+    });
   });
 
   test('a path that leads nowhere asks for what comes before that', () async {
