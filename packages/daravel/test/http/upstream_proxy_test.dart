@@ -287,6 +287,13 @@ void main() {
       return response;
     }
 
+    test('a form, the log says why also while Laravel is down', () async {
+      await legacy.close(force: true);
+      final response = await sendLate((request) => request.all());
+      expect(response.statusCode, 500);
+      expect(logged.single, contains('request.bytes()'));
+    });
+
     test('a stream while another sends it on, it is not sent empty', () async {
       final proxy = UpstreamProxy(Uri.parse('http://127.0.0.1:${legacy.port}'));
       addTearDown(proxy.close);

@@ -185,6 +185,7 @@ void main() {
       ..instance<DatabaseManager>(_recorded(_Recorder(.sqlite)));
     for (final (table, column) in [
       ('users; drop', 'id'),
+      ('users as people', 'id'),
       ('', 'id'),
       ('app..users', 'id'),
       ('app.', 'id'),

@@ -138,6 +138,14 @@ void main() {
     expect(asked, hasLength(3));
   });
 
+  test('a column that is not selected is asked for at once, also beside one '
+      'that is', () async {
+    final posts = db.table('posts').select(['id']).orderBy('id');
+    expect(await posts.pluck('title', 'id'), {4: 'a', 5: 'b', 6: 'a'});
+    expect(await posts.pluck('id', 'title'), {'a': 6, 'b': 5});
+    expect(asked, hasLength(2));
+  });
+
   group('the select of a relation is no word of the user:', () {
     late User user;
     ModelQuery<Role> roles() => User.roles.queryFor(user, db);

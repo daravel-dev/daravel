@@ -176,6 +176,16 @@ void main() {
       post({'a': 1, 'b': 'x'}).validate(changed),
       throwsA(isA<ValidationException>()),
     );
+    // Nor is one with a rule that is no text, in the place of that text.
+    final mixed = <String, Object>{'a': 'required', 'b': 'string'};
+    await known(mixed);
+    expect(RulePlan.of(mixed), isNotNull);
+    mixed['b'] = Rules.integer();
+    expect(RulePlan.of(mixed), isNull);
+    await expectLater(
+      post({'a': 1, 'b': 'x'}).validate(mixed),
+      throwsA(isA<ValidationException>()),
+    );
   });
 
   test('any map of an application is read by what its entries say', () async {

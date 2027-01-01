@@ -258,7 +258,10 @@ void main() {
   test('two columns of one name are no rows by position', () async {
     const sql = 'SELECT id, title AS id FROM notes ORDER BY notes.id LIMIT 1';
     expect((await same(sql)).toSet(), {'id: String note 1'});
-    expect(await driver.selectColumns(sql, const []), isNot(isA<ColumnRows>()));
+    final rows = await driver.selectColumns(sql, const []);
+    expect(await Response.json(rows).bodyText(), '[{"id":"note 1"}]');
+    expect(rows, isNot(isA<ColumnRows>()));
+    expect(rows, isNot(isA<ResultBuffer>()));
   });
 
   test('a row belongs to whoever asked for it', () async {

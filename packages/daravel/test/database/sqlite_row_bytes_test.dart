@@ -235,7 +235,14 @@ void main() {
   });
 
   test('a text that is no UTF-8 is refused as before', () async {
-    for (final bytes in ['ff', '61ff', 'c3', 'eda080', '6161616161616180']) {
+    for (final bytes in [
+      'ff',
+      '61ff',
+      'c3',
+      'eda080',
+      '6161616161616180',
+      '8061616161616161616161616161616161',
+    ]) {
       final sql = "SELECT CAST(X'$bytes' AS TEXT) AS v";
       Future<String> refused(Future<Object?> Function() run) async {
         try {
