@@ -402,11 +402,6 @@ final class JobProcessor {
   static bool _isUnreachable(Object error) =>
       error is DatabaseUnreachableException;
 
-  /// How many attempts ended with such an error. The worker waits when it
-  /// grows: the next job would fail for the same reason.
-  @internal
-  int outages = 0;
-
   /// How long a release has while the handler still runs.
   static const Duration _releasePatience = Duration(seconds: 10);
 
@@ -800,9 +795,7 @@ final class JobProcessor {
       );
       return .processed;
     }
-    if (!timedOut && isAway(error)) {
-      outages++;
-    }
+    reservation.wasAway = !timedOut && isAway(error);
     // `CallQueuedHandler::handleModelNotFound`: another attempt cannot bring
     // the row back.
     final missingModel = !timedOut && error is ModelNotFoundException;
@@ -1645,6 +1638,10 @@ final class _Reservation {
   Duration _patience;
   final Stopwatch _held = Stopwatch()..start();
   bool _begun = false;
+
+  /// Whether the job failed for want of something that is away for now
+  /// ([JobProcessor.isAway]).
+  bool wasAway = false;
 
   Timer? _timer;
   bool _inFlight = false;
@@ -3082,6 +3079,10 @@ final class QueueWorker {
     _wakeIdle();
   }
 
+  /// Whether the last job failed for want of something that is away for now:
+  /// the next one would fail for the same reason.
+  bool _wasAway = false;
+
   /// Completed by [stop] or [reassign] while the worker waits for work.
   Completer<void>? _idle;
 
@@ -3183,12 +3184,14 @@ final class QueueWorker {
     var (markKnown, restartMark) = await _restartSignal();
     _running = true;
     final forgetContext = Context.keep();
-    final processor = manager.processor;
+    final maxTime = options.maxTime;
+    bool isOver() =>
+        maxTime != null &&
+        DateTime.now().toUtc().difference(started) >= maxTime;
     // Jobs in a row that could not reach what they need.
     var away = 0;
     try {
       while (!_stop) {
-        final outages = processor.outages;
         final ran = await runNextJob(driver, options);
         if (ran) {
           // What listeners of the job's events added. Not after a look that
@@ -3197,12 +3200,37 @@ final class QueueWorker {
           processed++;
         }
         final maxJobs = options.maxJobs;
-        if (maxJobs != null && processed >= maxJobs) {
+        if (maxJobs != null && processed >= maxJobs || isOver()) {
           break;
         }
-        final maxTime = options.maxTime;
-        if (maxTime != null &&
-            DateTime.now().toUtc().difference(started) >= maxTime) {
+        // Waits first, as the worker of Laravel does, and looks then whether it
+        // is to end: a job pushed after `queue:restart` may be one that only
+        // the next release knows.
+        var isLast = false;
+        var hasWaited = false;
+        if (!ran) {
+          if (_looksOn) {
+            await Future<void>.delayed(Duration.zero); // [stop] comes in.
+          } else if (options.stopWhenEmpty) {
+            isLast = true;
+          } else {
+            await _waitForWork(driver, options);
+            hasWaited = true;
+          }
+        } else if (!_wasAway) {
+          away = 0;
+        } else if (options.stopWhenEmpty) {
+          isLast = true; // As Laravel's, whenever a job lost its connection.
+        } else if (!_stop) {
+          final wait = _jittered(options.sleep, ++away);
+          _logger?.notice(
+            'A job could not reach what it needs; the worker takes the next '
+            'one in ${wait.inMilliseconds} ms.',
+          );
+          await _idleFor(wait);
+          hasWaited = true;
+        }
+        if (hasWaited && (_stop || isOver())) {
           break;
         }
         final memory = options.memory;
@@ -3221,26 +3249,8 @@ final class QueueWorker {
           _logger?.info('Restart requested; worker stopping.');
           return 1;
         }
-        if (!ran) {
-          if (_looksOn) {
-            await Future<void>.delayed(Duration.zero); // [stop] comes in.
-            continue;
-          }
-          if (options.stopWhenEmpty) {
-            break;
-          }
-          await _waitForWork(driver, options);
-        } else if (processor.outages == outages) {
-          away = 0;
-        } else if (options.stopWhenEmpty) {
-          break; // Laravel's worker ends whenever a job lost its connection.
-        } else if (!_stop) {
-          final wait = _jittered(options.sleep, ++away);
-          _logger?.notice(
-            'A job could not reach what it needs; the worker takes the next '
-            'one in ${wait.inMilliseconds} ms.',
-          );
-          await _idleFor(wait);
+        if (isLast) {
+          break;
         }
       }
     } finally {
@@ -3411,6 +3421,7 @@ final class QueueWorker {
       _readThrough.clear();
     }
     _looksOn = false;
+    _wasAway = false;
     _pausedQueues.clear();
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
@@ -3509,6 +3520,7 @@ final class QueueWorker {
               backoff: options.backoff,
               timeout: options.timeout,
             );
+            _wasAway = reservation.wasAway;
           }
         } finally {
           final finished = options.onFinished;

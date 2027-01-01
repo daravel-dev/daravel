@@ -419,7 +419,7 @@ void main() {
   });
 
   test('a worker told to stop while it reads the pause flag takes no '
-      'further job (#1038)', () async {
+      'further job, nor waits for one (#1038)', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
       await Queue.push(const Plain('left'));
@@ -429,7 +429,8 @@ void main() {
           worker.stop();
         }
       };
-      expect(await worker.run(const WorkerOptions()), 0);
+      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
       expect(worker.processed, 0);
       expect(await Queue.size(), 1);
       // A single job is not a run: it is taken after a stop too.
@@ -439,8 +440,8 @@ void main() {
     });
   });
 
-  test('a worker told to stop while it reads the restart signal does not '
-      'wait for work first (#1038)', () async {
+  test('a worker told to stop while it reads the restart signal takes no '
+      'further job (#1038)', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
       final worker = QueueWorker(Queue.manager);
@@ -448,11 +449,17 @@ void main() {
       flaky.onGet = (key) async {
         // The first is the one at the start of the run.
         if (key.contains('restart') && ++reads == 2) {
+          await Queue.push(const Plain('left'));
           worker.stop();
         }
       };
-      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      final run = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 20)),
+      );
       expect(await run.timeout(const Duration(seconds: 5)), 0);
+      expect(worker.processed, 0);
+      expect(reads, 2);
+      expect(await Queue.size(), 1);
     });
   });
 

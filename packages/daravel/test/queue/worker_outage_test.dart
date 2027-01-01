@@ -19,6 +19,9 @@ final class Needy extends Job {
 
   final int number;
 
+  /// What a job waits for, before it needs its store.
+  static Future<void>? first;
+
   @override
   String get jobName => 'needy';
 
@@ -28,6 +31,9 @@ final class Needy extends Job {
   @override
   Future<void> handle(JobContext ctx) async {
     begun++;
+    if (Needy.first case final first? when number == 0) {
+      await first;
+    }
     if (down case final error?) {
       throw error;
     }
@@ -37,8 +43,8 @@ final class Needy extends Job {
 
 void main() {
   late Application app;
-
   setUp(() async {
+    Needy.first = null;
     down = null;
     done.clear();
     begun = 0;
@@ -81,6 +87,16 @@ void main() {
   Future<int> failed() async =>
       (await Queue.manager.processor.failedJobs.all()).length;
 
+  Future<void> until(FutureOr<bool> Function() isSo) async {
+    final waited = Stopwatch()..start();
+    while (!await isSo()) {
+      if (waited.elapsed > const Duration(seconds: 20)) {
+        fail('It did not come to that.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
   for (final (name, error) in [
     ('the database', unreachable),
     ('what the application calls unavailable', () => const SearchDown()),
@@ -88,27 +104,122 @@ void main() {
     test('a worker whose job could not reach $name waits before it takes the '
         'next one, so that an outage does not fail every job that waits', () {
       return app.run(() async {
-        await push(40);
+        await push(3);
         down = error();
         final worker = QueueWorker(Queue.manager);
         final running = worker.run(
-          const WorkerOptions(sleep: Duration(milliseconds: 20)),
+          const WorkerOptions(sleep: Duration(minutes: 1)),
         );
-        // Tries after 0, 20, 60, 140 and 300 ms, at the most.
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        final tried = begun;
-        down = null;
-        while (await Queue.size() > 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-        worker.stop();
-        await running;
-        expect(tried, inInclusiveRange(1, 8));
-        expect(await failed(), lessThanOrEqualTo(8));
-        expect(done, hasLength(40 - await failed()));
+        await until(() async => await failed() == 1);
+        // Far longer than a job takes.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(begun, 1);
+        expect(await Queue.size(), 2);
+        worker.stop(); // Does not wait to the end.
+        await running.timeout(const Duration(seconds: 10));
       });
     });
   }
+
+  test('it waits longer for each further one in a row, and no longer after one '
+      'that came through', () {
+    return app.run(() async {
+      await push(5);
+      down = unreachable();
+      final log = MemoryHandler();
+      final worker = QueueWorker(
+        Queue.manager,
+        logger: Logger(minimumLevel: LogLevel.notice, handlers: [log]),
+      );
+      final running = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 50)),
+      );
+      List<int> waits() => [
+        for (final record in log.records)
+          if (RegExp(r'next one in (\d+) ms').firstMatch(record.message)
+              case final found?)
+            int.parse(found[1]!),
+      ];
+      await until(() => waits().length == 3);
+      down = null;
+      await until(() => done.length == 2);
+      await push(1);
+      down = unreachable();
+      await until(() => waits().length == 4);
+      worker.stop();
+      await running;
+      // Up to a fifth less.
+      expect(waits(), [
+        inInclusiveRange(40, 50),
+        inInclusiveRange(80, 100),
+        inInclusiveRange(160, 200),
+        inInclusiveRange(40, 50),
+      ]);
+    });
+  });
+
+  test('an outage is that of the worker whose job it was: another one beside '
+      'it goes on', () {
+    return app.run(() async {
+      await push(2);
+      await Queue.push(const Needy(9), queue: 'other');
+      final gate = Completer<void>();
+      Needy.first = gate.future;
+      final good = QueueWorker(Queue.manager)
+          .run(const WorkerOptions(stopWhenEmpty: true));
+      await until(() => begun == 1);
+      down = unreachable();
+      await QueueWorker(Queue.manager)
+          .run(const WorkerOptions(queues: ['other'], stopWhenEmpty: true));
+      expect(await failed(), 1);
+      down = null;
+      gate.complete();
+      await good;
+      expect(done, [0, 1]);
+    });
+  });
+
+  test('past its --max-time it takes no further job after a wait', () {
+    return app.run(() async {
+      await push(2);
+      down = unreachable();
+      final code = await QueueWorker(Queue.manager).run(
+        const WorkerOptions(
+          sleep: Duration(milliseconds: 400),
+          maxTime: Duration(milliseconds: 300),
+        ),
+      );
+      expect((code, begun, await Queue.size()), (0, 1, 1));
+    });
+  });
+
+  test('nor after a wait for work', () {
+    return app.run(() async {
+      final running = QueueWorker(Queue.manager).run(
+        const WorkerOptions(
+          sleep: Duration(milliseconds: 400),
+          maxTime: Duration(milliseconds: 300),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await push(1);
+      expect(await running, 0);
+      expect(begun, 0);
+    });
+  });
+
+  test('a worker that is told to restart while it waits takes no further job, '
+      'which may be one of the next release', () {
+    return app.run(() async {
+      final running = QueueWorker(Queue.manager)
+          .run(const WorkerOptions(sleep: Duration(milliseconds: 400)));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Queue.manager.restart();
+      await push(1);
+      expect(await running.timeout(const Duration(seconds: 10)), 1);
+      expect(begun, 0);
+    });
+  });
 
   test('with --stop-when-empty it ends, as the worker of Laravel does, and '
       'leaves the others to the next one', () {
