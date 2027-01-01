@@ -412,6 +412,7 @@ final class DatabaseTransfer {
             sourceColumns[table]!,
             columns[table]!,
             dialect,
+            report.notes,
           );
           _tell?.call('$table: ${report.rows[table]} row(s)');
         }
@@ -625,6 +626,7 @@ final class DatabaseTransfer {
     List<ColumnInfo> from,
     List<ColumnInfo> to,
     SqlDialect dialect,
+    List<String> notes,
   ) async {
     // The target computes its generated columns and refuses a value for
     // them; a generated source column is read like any other.
@@ -673,6 +675,38 @@ final class DatabaseTransfer {
     // The column itself: what is selected under its name has no index.
     String ofTable(String column) => '$table.$column';
     final batch = (30000 ~/ names.length).clamp(1, chunk);
+    final rounded = <String, int>{}, noNumbers = <String, int>{};
+    void look(String column, Object? value) {
+      final type = types[column]!;
+      if (dialect == SqlDialect.sqlite) {
+        if (value is double && value.isNaN) {
+          noNumbers[column] = (noNumbers[column] ?? 0) + 1;
+        } else if (value is String && _isRounded(value, type)) {
+          rounded[column] = (rounded[column] ?? 0) + 1;
+        }
+      } else if (dialect.isMySqlFamily && _isOtherNumber(value, type)) {
+        throw StateError(
+          '$table: "$column" has the value $value in the source, and MySQL '
+          'would write another number into its column of $type. Nothing was '
+          'copied.',
+        );
+      }
+    }
+
+    Future<int> done(int copied) async {
+      for (final MapEntry(:key, :value) in rounded.entries) {
+        notes.add(
+          '$table: $value number(s) in $key have more digits than SQLite keeps '
+          'in a column of ${types[key]}; the nearest ones were written',
+        );
+      }
+      for (final MapEntry(:key, :value) in noNumbers.entries) {
+        notes.add('$table: $value NaN in $key, which SQLite holds as NULL');
+      }
+      await _tellZeroDates(table, shared, notes);
+      return copied;
+    }
+
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
@@ -703,7 +737,7 @@ final class DatabaseTransfer {
       }
       final rows = await query.limit(chunk).get();
       if (rows.isEmpty) {
-        return copied;
+        return done(copied);
       }
       final converted = [
         for (final row in rows)
@@ -717,6 +751,9 @@ final class DatabaseTransfer {
               ),
           },
       ];
+      for (final row in converted) {
+        row.forEach(look);
+      }
       for (var i = 0; i < converted.length; i += batch) {
         final end = i + batch > converted.length ? converted.length : i + batch;
         await target.table(table).insert(converted.sublist(i, end));
@@ -725,7 +762,37 @@ final class DatabaseTransfer {
       offset += rows.length;
       last = [for (final column in key) rows.last[column]];
       if (rows.length < chunk) {
-        return copied;
+        return done(copied);
+      }
+    }
+  }
+
+  /// Notes the dates of MySQL in [columns] of [table] that are none, such as
+  /// `0000-00-00`: they are read as NULL, here and by the application.
+  Future<void> _tellZeroDates(
+    String table,
+    List<ColumnInfo> columns,
+    List<String> notes,
+  ) async {
+    final dates = [
+      for (final c in columns)
+        if (RegExp('^(date|timestamp)').hasMatch(c.type)) c.name,
+    ];
+    if (!_reader.dialectOf().isMySqlFamily || dates.isEmpty) {
+      return;
+    }
+    final wrap = _reader.grammarFor(null).wrap;
+    final counts = (await _reader.select(
+      'SELECT ${[for (final (i, name) in dates.indexed) 'SUM(MONTH(${wrap(name)}) = 0 OR DAYOFMONTH(${wrap(name)}) = 0) AS n$i'].join(', ')} '
+      'FROM ${wrap(table)}',
+    )).single;
+    for (final (i, name) in dates.indexed) {
+      final count = num.parse('${counts['n$i'] ?? 0}').toInt();
+      if (count > 0) {
+        notes.add(
+          '$table: $count date(s) in $name without a month or a day '
+          '(0000-00-00) were copied as NULL',
+        );
       }
     }
   }
@@ -1247,6 +1314,61 @@ Object? adaptValue(
   return value is String && dialect.isMySqlFamily
       ? _cutSecond(value, t, dialect)
       : value;
+}
+
+/// Whether MySQL writes another number than [value] into a column of [type],
+/// also in strict mode: it rounds `1.5` for a whole number, and makes 0 of an
+/// infinity.
+bool _isOtherNumber(Object? value, String type) {
+  final number = switch (value) {
+    double() => value,
+    String() => double.tryParse(value),
+    _ => null,
+  };
+  return number != null &&
+      (number.isFinite
+          ? number != number.truncateToDouble() && _wholeType.hasMatch(type)
+          : _numberType.hasMatch(type));
+}
+
+final RegExp _wholeType = RegExp('^((tiny|small|medium|big)?int|bit|year)');
+
+/// Whether SQLite writes another number than the text [value] into a column of
+/// [type]: one that is not of text or bytes makes a double of it, which keeps
+/// about 15 digits.
+bool _isRounded(String value, String type) {
+  final t = type.toLowerCase();
+  if (!t.contains('int') &&
+      (t.isEmpty || RegExp('char|clob|text|blob').hasMatch(t))) {
+    return false;
+  }
+  final number = int.tryParse(value) == null ? double.tryParse(value) : null;
+  return number != null &&
+      !number.isNaN &&
+      _digitsOf(value) != _digitsOf('$number');
+}
+
+/// The digits of the decimal [number] without zeros around them, and the power
+/// of ten that they count; null where it has none.
+(String, int)? _digitsOf(String number) {
+  final parts = RegExp(
+    r'^\s*[+-]?(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$',
+    caseSensitive: false,
+  ).firstMatch(number);
+  if (parts == null) {
+    return null;
+  }
+  final all = '${parts[1]}${parts[2]}'.replaceFirst(RegExp('^0+'), '');
+  final digits = all.replaceFirst(RegExp(r'0+$'), '');
+  return digits.isEmpty
+      ? ('', 0)
+      : (
+          digits,
+          int.parse(parts[3] ?? '0') -
+              parts[2]!.length +
+              all.length -
+              digits.length,
+        );
 }
 
 /// The moment that [value] tells with its offset (`+07:00`), for a column of

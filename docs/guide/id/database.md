@@ -987,6 +987,25 @@ database.
   kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
   `DATETIME` biasa. Digit selebihnya dipotong, tidak dibulatkan, juga di
   PostgreSQL (sejak 1.38.0).
+- **Yang tidak dapat disimpan target.** Nilai yang ditolak target menghentikan
+  penyalinan, dan target tetap seperti semula. Bila sebuah database akan
+  mengubah nilai tanpa berkata apa pun, perintah ini yang mengatakannya (sejak
+  1.38.0):
+
+  | Target | Nilai | Yang terjadi |
+  | :-- | :-- | :-- |
+  | SQLite | angka lebih dari sekitar 15 digit di kolom `decimal()` | angka terdekat ditulis, dan sebuah catatan menghitungnya |
+  | SQLite | `NaN` dari PostgreSQL | `NULL`, dan sebuah catatan menghitungnya |
+  | semua | tanggal MySQL tanpa bulan atau hari (`0000-00-00`) | `NULL`, seperti dibaca Daravel, dan sebuah catatan menghitungnya |
+  | MySQL | `1.5` untuk bilangan bulat, nilai tak hingga | ditolak |
+  | PostgreSQL | teks dengan U+0000 | ditolak |
+
+  Yang tidak disebutkan: digit di belakang koma yang tidak dimiliki
+  `decimal(8, 2)` dibulatkan oleh PostgreSQL dan MySQL, dan kolom presisi
+  tunggal menyimpan sekitar 7 digit; kolom `date` hanya mengambil harinya;
+  `-0.0` menjadi `0.0` di SQLite; `jsonb()` dan JSON milik MySQL mengubah urutan
+  key dan menyimpan yang terakhir dari dua key bernama sama, dan MySQL menyimpan
+  angka di dalam JSON sebagai double.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak

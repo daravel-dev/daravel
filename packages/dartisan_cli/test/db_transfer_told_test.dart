@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
@@ -15,6 +16,10 @@ void main() {
     );
     final manager = DatabaseManager(
       DatabaseConfig(defaultConnection: 'db', connections: {'db': connection}),
+      drivers: {
+        'mysql': MySqlDriver.fromConfig,
+        'mariadb': MySqlDriver.fromConfig,
+      },
     );
     addTearDown(manager.closeAll);
     return manager;
@@ -55,7 +60,128 @@ void main() {
           .toList();
 
   final postgres = Platform.environment['DARAVEL_TEST_PG'] ?? '';
+  final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
   final noPostgres = postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null;
+  final noMysql = mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null;
+
+  for (final (name, url, skip) in [
+    ('PostgreSQL', postgres, noPostgres),
+    ('MySQL', mysql, noMysql),
+  ]) {
+    test('a number of $name with more digits than SQLite keeps', () async {
+      const numbers = [
+        '12345678901234567.25',
+        '0.1',
+        '-5',
+        '1234567890123456789',
+        '-0.12345678901234567890',
+        'NULL',
+      ];
+      final target = open('sqlite::memory:');
+      final report = await send(
+        open(url),
+        'DECIMAL(40, 20)',
+        numbers,
+        target,
+        'NUMERIC',
+      );
+      expect(report.notes, [
+        'xfer_told: 3 number(s) in v have more digits than SQLite keeps in a '
+            'column of NUMERIC; the nearest ones were written',
+      ]);
+      // With digits behind the point a whole number is a double on its way.
+      expect(
+        await held(target, 'v = 0.1 OR v = -5 OR v = 1234567890123456789'),
+        [0, 1, 1, 0, 0, null],
+      );
+      // A text keeps them all.
+      final texts = open('sqlite::memory:');
+      expect(
+        (await send(
+          open(url),
+          'DECIMAL(40, 20)',
+          numbers,
+          texts,
+          'TEXT',
+        )).notes,
+        isEmpty,
+      );
+      expect(
+        await held(texts),
+        contains('12345678901234567.25000000000000000000'),
+      );
+    }, skip: skip);
+  }
+
+  test('a NaN of PostgreSQL is NULL for SQLite', () async {
+    final report = await send(
+      open(postgres),
+      'DOUBLE PRECISION',
+      const ["'NaN'", '1', "'Infinity'", 'NULL'],
+      open('sqlite::memory:'),
+      'REAL',
+    );
+    expect(report.notes, ['xfer_told: 1 NaN in v, which SQLite holds as NULL']);
+  }, skip: noPostgres);
+
+  test('a date of MySQL without a month or a day is NULL', () async {
+    final source = open(mysql);
+    final target = open('sqlite::memory:');
+    await source.transaction(() async {
+      await source.statement("SET SESSION sql_mode = ''");
+      final report = await send(
+        source,
+        'DATETIME',
+        const ["'0000-00-00 00:00:00'", "'2024-05-06 07:08:09'", 'NULL'],
+        target,
+        'DATETIME',
+      );
+      expect(report.notes, [
+        'xfer_told: 1 date(s) in v without a month or a day (0000-00-00) were '
+            'copied as NULL',
+      ]);
+    });
+    expect(await held(target), [null, '2024-05-06 07:08:09', null]);
+  }, skip: noMysql);
+
+  test(
+    'MySQL makes no other number of one that its column cannot hold',
+    () async {
+      final target = open(mysql);
+      for (final (into, value) in const [
+        ('INT', '1.5'),
+        ('BIGINT', "'2.5'"),
+        ('DECIMAL(8, 2)', '9e999'),
+        ('DECIMAL(8, 2)', '-9e999'),
+      ]) {
+        await expectLater(
+          send(open('sqlite::memory:'), '', ['1', value], target, into),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(
+                contains('xfer_told'),
+                contains('"v"'),
+                contains(into.split('(').first.toLowerCase()),
+              ),
+            ),
+          ),
+          reason: '$value in $into',
+        );
+        expect(await target.table('xfer_told').count(), 0);
+      }
+      await send(
+        open('sqlite::memory:'),
+        '',
+        const ['1.0', "'7'", '1e3'],
+        target,
+        'INT',
+      );
+      expect(await held(target), [1, 7, 1000]);
+    },
+    skip: noMysql,
+  );
 
   group('SQLite to PostgreSQL:', () {
     test('a text in a column of bytes is its bytes, not an escape', () async {

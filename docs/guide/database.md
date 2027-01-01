@@ -922,6 +922,23 @@ databases.
   and MySQL, with the fraction of the second that the column keeps (since
   1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`. The other
   digits are cut, not rounded, on PostgreSQL too (since 1.38.0).
+- **What the target cannot hold.** A value that the target refuses ends the
+  copy, and the target stays as it was. Where a database would change one and
+  say nothing, the command does (since 1.38.0):
+
+  | Target | Value | What happens |
+  | :-- | :-- | :-- |
+  | SQLite | a number of more than about 15 digits in a `decimal()` column | the nearest one is written, and a note counts them |
+  | SQLite | `NaN` of PostgreSQL | `NULL`, and a note counts them |
+  | any | a date of MySQL without a month or a day (`0000-00-00`) | `NULL`, as Daravel reads it, and a note counts them |
+  | MySQL | `1.5` for a whole number, an infinity | refused |
+  | PostgreSQL | a text with U+0000 | refused |
+
+  These are not told: digits behind the point that a `decimal(8, 2)` does not
+  have are rounded by PostgreSQL and MySQL, and a column of single precision
+  keeps about 7 digits; a `date` column takes the day alone; `-0.0` is `0.0` on
+  SQLite; `jsonb()` and the JSON of MySQL put keys in another order and keep the
+  last of two with one name, and MySQL holds a number in JSON as a double.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
