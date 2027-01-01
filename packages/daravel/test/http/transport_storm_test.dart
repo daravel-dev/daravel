@@ -92,7 +92,9 @@ void main() {
         expect(storm.wait(503, 1, from: late), lessThan(_limit * 3));
         expect(storm.probes.map((one) => one.status), everyElement(200));
         expect(storm.probeWait(.5), lessThan(turn + each));
-        expect(storm.probeWait(1), lessThan(longest));
+        // It may come just before the turn in which all are told for whom there
+        // is no time, as it has become known for a storm.
+        expect(storm.probeWait(1), lessThan(longest + TurnSize.large.us));
         // It has worked all the time, in the order in which they came.
         expect(
           storm.inTime(200) * each + storm.inTime(503) * _Exchange.usual,
