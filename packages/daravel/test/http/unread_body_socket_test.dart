@@ -16,9 +16,11 @@ import '../http/support/engine.dart';
 void main() {
   late Application app;
   late Completer<void> gate;
+  late MemoryHandler log;
 
   setUp(() async {
     gate = Completer<void>();
+    log = MemoryHandler();
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -32,6 +34,14 @@ void main() {
               (request) => Response.stream(
                 Stream.value(utf8.encode('streamed')),
                 contentType: 'text/plain',
+              ),
+            );
+            router.post(
+              '/sized',
+              (request) => Response.stream(
+                Stream.value(utf8.encode('streamed')),
+                contentType: 'text/plain',
+                contentLength: 8,
               ),
             );
             router.get('/block', (request) async {
@@ -60,7 +70,7 @@ void main() {
         maxInFlight: maxInFlight,
       ),
       kernel: app.kernel,
-      logger: Logger(minimumLevel: LogLevel.critical),
+      logger: Logger(minimumLevel: LogLevel.warning, handlers: [log]),
     );
     await engine.start();
     addTearDown(engine.stop);
@@ -231,8 +241,9 @@ void main() {
     await (await held).drain<void>();
   });
 
-  test('a client still sending a large body reads the response', () async {
-    final engine = await serve();
+  /// Sends a `POST` of 8 MB to [path] as fast as the connection takes it, and
+  /// gives what came back until the connection ended.
+  Future<String> largePost(ServerEngine engine, String path) async {
     final socket = await Socket.connect('127.0.0.1', engine.port!);
     addTearDown(socket.destroy);
     final received = <int>[];
@@ -253,12 +264,12 @@ void main() {
     );
     const size = 8 << 20;
     socket.write(
-      'POST /missing HTTP/1.1\r\nHost: localhost\r\n'
+      'POST $path HTTP/1.1\r\nHost: localhost\r\n'
       'Accept: application/json\r\nContent-Length: $size\r\n\r\n',
     );
-    // The whole body, as fast as the connection takes it: the 404 is
-    // written while it still arrives, and the server must not reset the
-    // connection before the client has read the 404.
+    // The whole body, as fast as the connection takes it: the answer
+    // is written while it still arrives, and the server must not reset the
+    // connection before the client has read it.
     for (var sent = 0; sent < size; sent += 1 << 20) {
       socket.add(List<int>.filled(1 << 20, 0x61));
     }
@@ -268,10 +279,27 @@ void main() {
       // The server closed its side after the response.
     }
     await closed.future.timeout(const Duration(seconds: 10));
-    expect(
-      utf8.decode(received, allowMalformed: true),
-      startsWith('HTTP/1.1 404'),
-    );
+    return utf8.decode(received, allowMalformed: true);
+  }
+
+  test('a client still sending a large body reads the response', () async {
+    final engine = await serve();
+    expect(await largePost(engine, '/missing'), startsWith('HTTP/1.1 404'));
     await waitFor(() => engine.inFlight == 0, 'the slot is released');
   });
+
+  for (final (path, end) in const [
+    ('/stream', '\r\n8\r\nstreamed\r\n0\r\n\r\n'),
+    ('/sized', '\r\n\r\nstreamed'),
+  ]) {
+    test('and all of a streamed one: $path', () async {
+      final engine = await serve();
+      final reply = await largePost(engine, path);
+      expect(reply, startsWith('HTTP/1.1 200'));
+      expect(reply, endsWith(end));
+      await waitFor(() => engine.inFlight == 0, 'the slot is released');
+      expect(engine.writeFailures, 0);
+      expect(log.records, isEmpty);
+    });
+  }
 }

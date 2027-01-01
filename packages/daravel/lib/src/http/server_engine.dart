@@ -1968,7 +1968,7 @@ final class ServerEngine {
   /// keeps reading (and throwing away) what arrives after the response,
   /// so the client reads the response before the connection goes. And how
   /// long a stop waits for a client that takes nothing of that response.
-  static const Duration _linger = Duration(seconds: 1);
+  static const Duration _linger = RequestFramingSocket.lingering;
 
   /// How much of such a response is written at a time, to see that the client
   /// goes on taking it. `dart:io` hands Windows no more at once either.
@@ -2038,7 +2038,8 @@ final class ServerEngine {
   /// client reads it. As Go's `net/http` and nginx do, the connection is
   /// half-closed after the response instead and keeps reading what arrives
   /// for up to [_linger]. Only for a response held in memory; a streamed
-  /// one goes out through [Response.writeTo].
+  /// one goes out through [Response.writeTo], and its connection ends the
+  /// same way as `dart:io` destroys it ([RequestFramingSocket.destroy]).
   ///
   /// The response itself may take as long as its client goes on reading, as
   /// any other may. One that takes nothing of it is let go after
