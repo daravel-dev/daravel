@@ -5,8 +5,9 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/swap_report.dart';
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -21,7 +22,11 @@ final ProcessSignal _stopSignal = Platform.isWindows
     ? ProcessSignal.sigkill
     : ProcessSignal.sigterm;
 
-void main() {
+void main() => sideBySide('a swap of the processes', atOnce: 8, swaps);
+
+void swaps(Cases cases) {
+  // Alone are those whose ready timeout is less than a second.
+  final Cases(:test, :alone, :group, :setUp, :tearDown) = cases;
   late int port;
   late List<_FakeChild> children;
   late List<HttpServer> servers;
@@ -471,7 +476,7 @@ void main() {
 
     test('that lets go of it in time is waited for', () async {
       final other = await foreign(port + 1);
-      final manager = supervisor(readyTimeout: const Duration(seconds: 5));
+      final manager = supervisor(readyTimeout: const Duration(seconds: 10));
       addTearDown(manager.stop);
       final starting = manager.start();
       await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -491,7 +496,8 @@ void main() {
     test('that is a server of this application with another APP_PORT is waited '
         'for, for its swap may end', () async {
       final server = await foreign(port + 1);
-      final manager = supervisor()..servers = () async => [other()];
+      final manager = supervisor(readyTimeout: const Duration(seconds: 10))
+        ..servers = () async => [other()];
       addTearDown(manager.stop);
       final starting = manager.start();
       await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -1254,7 +1260,7 @@ void main() {
     );
   }, skip: Platform.isWindows ? 'the old ones are killed at once' : false);
 
-  test('a child whose readiness answer never ends is not ready, within the '
+  alone('a child whose readiness answer never ends is not ready, within the '
       'ready timeout', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -1272,7 +1278,7 @@ void main() {
     expect(manager.generation, 0);
   });
 
-  test('a generation that is not ready in time is stopped and the old one '
+  alone('a generation that is not ready in time is stopped and the old one '
       'serves on', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -1298,7 +1304,7 @@ void main() {
     expect(manager.generation, 1);
   });
 
-  test('a rollback tells what the readiness answered, not that the last try '
+  alone('a rollback tells what the readiness answered, not that the last try '
       'was cut short', () async {
     // Fewer rounds on Windows, each with more time (see [pumpUntil]).
     final manager = await started(
@@ -1323,7 +1329,7 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a rollback lets a new process that listens finish its requests, '
+  alone('a rollback lets a new process that listens finish its requests, '
       'and ends once it has', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -1775,7 +1781,7 @@ void main() {
     });
   });
 
-  test('the processes a swap replaces are not crashes', () async {
+  alone('the processes a swap replaces are not crashes', () async {
     final manager = await started(maxCrashesPerMinute: 1);
     // Each ends two processes, where one crash would stop the server.
     expect(await manager.swap(), isA<Swapped>());

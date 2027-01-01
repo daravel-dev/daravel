@@ -5,18 +5,26 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/in_time.dart';
+import '../support/side_by_side.dart';
 import 'support/raw_ws_client.dart';
 import 'support/websocket_counts.dart';
 
 /// A WebSocket whose handler does not read yet (it does async work first)
 /// or never reads: the server reads the client on, holds what it sends in
 /// order, and sees its close or its going away.
+///
+/// They wait: for the 5 s a server gives a handler that does not read, for the
+/// pauses of the handlers.
 void main() {
-  // First, so it runs last: after every tear-down of the tests.
   tearDown(expectWebSocketCountsReleased);
+  sideBySide('a handler that reads late, or never', atOnce: 16, handlers);
+}
+
+void handlers(Cases cases) {
+  final Cases(:test, :group, :setUp, :tearDown) = cases;
 
   late Application app;
   late ServerEngine engine;
@@ -302,23 +310,16 @@ void main() {
 
   /// A test whose [body] holds a time ([holdTo]): on a machine that is too
   /// busy for it, it is run again, on a server of its own.
-  void timed(String name, Future<void> Function() body) {
-    var ran = false;
-    test(
-      name,
-      () => expectInTime(() async {
-        if (ran) {
-          await stop();
-          await start();
-        }
-        ran = true;
-        miss = null;
-        await body();
-        return miss;
-      }),
-      timeout: const Timeout(Duration(minutes: 3)),
-    );
-  }
+  void timed(String name, Future<void> Function() body, {bool alone = false}) =>
+      cases.timed(
+        name,
+        () async {
+          await body();
+          return miss;
+        },
+        alone: alone,
+        timeout: const Timeout(Duration(minutes: 3)),
+      );
 
   /// A connection whose session has started (the server counts it a
   /// moment after its 101). Only for routes whose session waits for the
@@ -333,6 +334,18 @@ void main() {
     }
     expect(engine.openWebSockets, 1);
     return client;
+  }
+
+  /// Waits until the handler of [id] has the first message, and with it pauses
+  /// its reading: what is sent from then on arrives while it does not read.
+  /// Sent with the first, it could all arrive in one read before.
+  Future<void> hasFirst(String id) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while ((seen[id] ?? const []).isEmpty &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(seen[id], ['m1']);
   }
 
   void expectNoErrors() => expect(
@@ -445,7 +458,9 @@ void main() {
     test('(c) a listener paused for 8 s after the first message: nothing is '
         'lost', () async {
       final client = await open('/pause-first?id=pause');
-      for (final text in five) {
+      client.send(0x1, utf8.encode(five.first));
+      await hasFirst('pause');
+      for (final text in five.skip(1)) {
         client.send(0x1, utf8.encode(text));
       }
       client.send(0x8, const [0x03, 0xE8]);
@@ -461,7 +476,9 @@ void main() {
       final client = await open('/reenter?id=reenter');
       // Spread out, so they wait while the first message pauses the
       // listener (300 ms), and are handed on one by one afterwards.
-      for (final text in five) {
+      client.send(0x1, utf8.encode(five.first));
+      await hasFirst('reenter');
+      for (final text in five.skip(1)) {
         client.send(0x1, utf8.encode(text));
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
@@ -490,18 +507,23 @@ void main() {
     },
   );
 
-  timed('a client that sends nothing and goes away from a handler that '
-      'never listens: the session ends at once', () async {
-    final client = await open('/never?id=n');
-    await client.next(); // hello
-    await client.socket.close();
-    final ms = await sessionEndsWithin(const Duration(seconds: 3));
-    expect(engine.openWebSockets, 0);
-    holdTo(ms, 1000, 'the end of the session');
-    expect(seen['n'], ['done:1006']);
-  });
+  // At once: nothing beside it that could make it late.
+  timed(
+    'a client that sends nothing and goes away from a handler that '
+    'never listens: the session ends at once',
+    alone: true,
+    () async {
+      final client = await open('/never?id=n');
+      await client.next(); // hello
+      await client.socket.close();
+      final ms = await sessionEndsWithin(const Duration(seconds: 3));
+      expect(engine.openWebSockets, 0);
+      holdTo(ms, 1000, 'the end of the session');
+      expect(seen['n'], ['done:1006']);
+    },
+  );
 
-  test(
+  cases.alone(
     'random messages, a handler that starts listening at a random '
     'moment and pauses at random: each message arrives once, in order',
     () async {
@@ -677,7 +699,8 @@ void main() {
   });
 
   group('slow clients end their session with the 1 s grace', () {
-    timed('the application\'s queue overflows', () async {
+    // They send as much as the machine can.
+    timed('the application\'s queue overflows', alone: true, () async {
       // Not [open]: the handler writes until the queue overflows, which a
       // client reading in this isolate cannot always keep up with, so the
       // session can end before its count is seen. The overflow is waited
@@ -699,7 +722,7 @@ void main() {
       client.socket.destroy();
     });
 
-    timed('the guard\'s queue (its PONGs) overflows', () async {
+    timed('the guard\'s queue (its PONGs) overflows', alone: true, () async {
       final client = await open('/pings');
       client.pauseReading();
       final ping = RawWsClient.frame(0x9, Uint8List(125));
@@ -762,10 +785,14 @@ void main() {
       final frames = <WsFrame>[];
       final deadline = DateTime.now().add(const Duration(seconds: 15));
       while (DateTime.now().isBefore(deadline)) {
-        try {
+        // A frame, or the end of the connection.
+        while (!client.hasFrame &&
+            !client.ended &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        if (client.hasFrame) {
           frames.add(await client.next());
-        } on TimeoutException {
-          break;
         }
         if (client.ended) {
           // What arrived before the end, then stop.

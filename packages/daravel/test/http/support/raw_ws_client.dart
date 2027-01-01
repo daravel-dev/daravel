@@ -320,6 +320,9 @@ final class RawWsClient {
     }
   }
 
+  /// Whether [next] has one already.
+  bool get hasFrame => _frames.isNotEmpty;
+
   Future<WsFrame> next() {
     if (_frames.isNotEmpty) {
       return Future.value(_frames.removeAt(0));
