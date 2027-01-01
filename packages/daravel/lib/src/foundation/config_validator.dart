@@ -111,12 +111,13 @@ final class ConfigValidator {
     ConfigRepository config,
   ) {
     const name = 'COORDINATOR_LAG_SHED_MS';
-    final shed = int.tryParse(env.maybeString(name)?.trim() ?? '');
+    final given = env.maybeString(name) ?? '';
     return [
-      if (shed != null && shed < 1)
+      if (given.isNotEmpty && (int.tryParse(given.trim()) ?? 0) < 1)
         ConfigIssue(
           ConfigIssueLevel.error,
-          '$name must be 1 or more, got $shed.',
+          '$name must be a whole number of milliseconds, 1 or more, got '
+          '$given.',
         ),
     ];
   }
