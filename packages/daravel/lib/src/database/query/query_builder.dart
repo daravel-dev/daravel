@@ -1582,8 +1582,16 @@ final class QueryBuilder implements Subquery {
     for (final column in columns) {
       final bool isListed;
       if (column.contains('->') || _as.hasMatch(column)) {
-        isListed = _ast.columns.contains(column);
-        if (!isListed) {
+        // Of two entries with one name the rows have the later.
+        final at = _ast.columns.lastIndexOf(column);
+        isListed = at >= 0;
+        if (!isListed ||
+            (at + 1 < _ast.columns.length &&
+                Projection(
+                  _ast.columns.sublist(at + 1),
+                  _ast.tableName,
+                  dialect: dialect,
+                ).mayName(_nameInRow(column)))) {
           return false;
         }
       } else if (column.contains('.')) {

@@ -67,6 +67,22 @@ final class Mistaken extends Model with AuthenticatableModel {
   ModelDefinition<Mistaken> get modelDefinition => Mistaken.definition;
 }
 
+/// As [Mistaken], in a way of writing it that only the database reads.
+final class Unseen extends Model with AuthenticatableModel {
+  static final ModelDefinition<Unseen> definition = ModelDefinition<Unseen>(
+    table: 'members',
+    factory: Unseen.new,
+    timestamps: false,
+    globalScopes: [
+      (query) =>
+          query.select(['members.*']).selectRaw("members.nick 'company_id'"),
+    ],
+  );
+
+  @override
+  ModelDefinition<Unseen> get modelDefinition => Unseen.definition;
+}
+
 /// A database finds a user by more texts than the one that is stored. A
 /// limiter counts by the text that came, in its plain spelling: a user is
 /// found by the spellings that count as one, and by no others.
@@ -221,6 +237,15 @@ void main() {
         );
         expect(
           await mistaken.retrieveByCredentials({'company_id': '7.0'}),
+          isNull,
+        );
+        final unseen = ModelUserProvider<Unseen>(Unseen.definition);
+        expect(
+          await unseen.retrieveByCredentials({'company_id': 7}),
+          isNotNull,
+        );
+        expect(
+          await unseen.retrieveByCredentials({'company_id': '7.0'}),
           isNull,
         );
       });
