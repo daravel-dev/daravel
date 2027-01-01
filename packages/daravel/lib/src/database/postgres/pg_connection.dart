@@ -1204,11 +1204,18 @@ final class PgWireConnection implements PgConnection {
     call
       ..affected += affected
       ..tag = tag;
-    if (call.isOfBody) {
+    // Nearly all: with a number at its end, none of the tags below.
+    final isOfRows =
+        unit > 1 &&
+        stop - start > 6 &&
+        isOnlyRows(_data.getUint32(start), call.statement.hints);
+    if (call.isOfBody && !isOfRows) {
       _noteTag(call, tag);
     }
     _scriptAt++;
-    if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
+    if (isOfRows) {
+      // It has changed no table, and made none.
+    } else if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
       _hasPlanAsUsual = false;
@@ -1236,7 +1243,9 @@ final class PgWireConnection implements PgConnection {
         when !transaction.mayRename && call.statement.mayRename) {
       transaction.mayRename = true;
     }
-    _session.commandComplete(tag, call.statement.hints);
+    isOfRows
+        ? _session.rowsComplete()
+        : _session.commandComplete(tag, call.statement.hints);
   }
 
   /// Notes what the [tag] of a statement of the body says of its transaction:
