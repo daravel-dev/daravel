@@ -426,21 +426,9 @@ final class Run {
     },
     'log-full': () async {
       final ballast = File('${logs.path}/ballast');
-      final out = ballast.openSync(mode: FileMode.write);
-      var block = 1 << 20;
-      while (block >= 64) {
-        try {
-          out.writeFromSync(List.filled(block, 0));
-        } on FileSystemException {
-          block ~/= 2;
-        }
-      }
+      // Not here: the clients share this isolate.
+      await Process.run('bash', ['-c', r'cat /dev/zero > "$0"', ballast.path]);
       await Future<void>.delayed(seconds(2, 6));
-      try {
-        out.closeSync();
-      } on FileSystemException {
-        // Nothing more goes in.
-      }
       ballast.deleteSync();
       return '';
     },

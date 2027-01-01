@@ -51,7 +51,7 @@ final class Service {
       final code = await process.exitCode;
       _process = null;
       File(log).writeAsStringSync(
-        '[chaos] $name ended with $code\n',
+        '[chaos] $name ended with $code at ${DateTime.now()}\n',
         mode: FileMode.append,
       );
       await signalGroup(process.pid, 'TERM');
