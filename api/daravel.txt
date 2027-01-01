@@ -5012,6 +5012,7 @@ member Application.env field late final Env
 member Application.exceptions field final ExceptionHandler
 member Application.handle method -> Future<Response>
 member Application.handle(0) required Request
+member Application.handle(answered:) optional FutureOr<void> Function(Response)?
 member Application.handle(prepare:) optional FutureOr<void> Function()?
 member Application.healthChecker getter -> HealthChecker
 member Application.healthPath getter -> String?
