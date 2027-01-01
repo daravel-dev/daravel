@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'column_rows.dart';
 import 'result_buffer.dart';
 
@@ -28,6 +30,7 @@ final class RowBuffer {
   Uint8List bytes;
 
   /// [bytes], for numbers: where the driver writes them itself.
+  @internal
   late ByteData data = ByteData.sublistView(bytes);
 
   /// See [ResultBuffer.cells].

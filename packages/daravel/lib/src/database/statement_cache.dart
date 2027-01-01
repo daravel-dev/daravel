@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 /// What a driver has worked out for the statements it ran last, by their SQL:
 /// the `ColumnTable` of a result, how its columns are read.
 ///
@@ -56,6 +58,7 @@ final class StatementCache<T extends Object> {
   }
 
   /// Lets go of what is kept for [sql].
+  @internal
   void remove(String sql) {
     final value = _recent.remove(sql) ?? _older.remove(sql);
     if (value != null) {
@@ -64,6 +67,7 @@ final class StatementCache<T extends Object> {
   }
 
   /// Lets go of everything.
+  @internal
   void clear() {
     final all = values.toList();
     _recent = {};
@@ -74,5 +78,6 @@ final class StatementCache<T extends Object> {
   }
 
   /// What is kept.
+  @internal
   Iterable<T> get values => _recent.values.followedBy(_older.values);
 }
