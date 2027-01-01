@@ -1,4 +1,6 @@
 @TestOn('!windows')
+// The program is compiled once, half a minute on a busy machine.
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
@@ -6,11 +8,35 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
+
+import '../../daravel/test/support/compiled_program.dart';
+import '../../daravel/test/support/side_by_side.dart';
+import '../../daravel/test/support/temp_directory.dart';
+
+/// `fixtures/shutdown_scope_in.dart`, compiled once: from source each process
+/// compiles Daravel anew.
+late String _program;
 
 /// A command of a project's CLI with `trapStopSignals`, in a process of
 /// its own: what a stop signal does to it.
 void main() {
+  late Directory compiledTo;
+  setUpAll(() async {
+    compiledTo = Directory.systemTemp.createTempSync('daravel_scope_');
+    _program = await compileProgram(
+      p.join('test', 'fixtures', 'shutdown_scope_in.dart'),
+      compiledTo,
+    );
+  });
+  tearDownAll(() => deleteTempDirectory(compiledTo));
+
+  sideBySide('a command and a stop signal', atOnce: 6, processes);
+}
+
+void processes(Cases cases) {
+  final Cases(:test) = cases;
+
   /// Starts `work` with [arguments] and waits until its periodic task
   /// has run.
   Future<(Process, List<String>)> start({
@@ -21,11 +47,7 @@ void main() {
   }) async {
     final process = await Process.start(
       Platform.resolvedExecutable,
-      [
-        p.absolute('test', 'fixtures', 'shutdown_scope_in.dart'),
-        command,
-        ...arguments,
-      ],
+      [_program, command, ...arguments],
       environment: {'SHUTDOWN_TIMEOUT': timeout},
     );
     int? exited;
