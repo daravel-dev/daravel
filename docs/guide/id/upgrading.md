@@ -178,6 +178,14 @@ pun.
 ### 1.38: yang memberi hasil lain, tanpa error
 <!-- sha256:d7536a263a17 -->
 
+- **Cari pengaturan tanpa nilai** (`grep -nE "=(null)?\s*$" .env`). `APP_ENV=` kini berarti `production`: dengan
+  `APP_DEBUG=true` start berhenti, dan `migrate:fresh` menolak berjalan. Direktori, tabel, host, disk, guard, atau
+  queue yang kosong berarti nilai bawaannya. Pindahkan yang ditinggalkan `FILESYSTEM_LOCAL_ROOT`,
+  `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES`, atau `LOG_PATH` yang kosong di direktori aplikasi, atau tulis `.` agar
+  tetap di sana. Dengan `DB_DATABASE` kosong, PostgreSQL memakai database yang bernama sama dengan user-nya: tulis
+  nama database-nya.
+- **Periksa nilai bertanda kutip di environment proses**, misalnya dari `docker run --env-file`. Tanda kutipnya tidak
+  lagi menjadi bagian dari nilai, seperti di Laravel. Dulu `APP_ENV="production"` di sana bukan `production`.
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
   mailable dengan `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini

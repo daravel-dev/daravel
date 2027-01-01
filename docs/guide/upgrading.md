@@ -154,6 +154,13 @@ Look at these first. No compiler and no start reports them:
 
 ### 1.38: what gives another result, without an error
 
+- **Look for settings without a value** (`grep -nE "=(null)?\s*$" .env`). `APP_ENV=` is `production` now: with
+  `APP_DEBUG=true` the start stops, and `migrate:fresh` refuses to run. An empty directory, table, host, disk, guard or
+  queue is its default. Move what an empty `FILESYSTEM_LOCAL_ROOT`, `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES` or
+  `LOG_PATH` left in the application's directory, or write `.` to keep it there. With an empty `DB_DATABASE`
+  PostgreSQL took the database named as the user: write its name.
+- **Look at values in quotes in the process environment**, such as those of `docker run --env-file`. The quotes are no
+  part of the value any more, as in Laravel. `APP_ENV="production"` was not `production` there.
 - **See that a worker takes the queue that a mailable names**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` for one with
   `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
