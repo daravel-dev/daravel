@@ -56,6 +56,32 @@ void main() {
       });
     });
 
+    test(
+      'an answer that fails at once leaves no file and its own error',
+      () async {
+        await app.run(() async {
+          Http.fake({
+            '*': (ClientRequest request) =>
+                Http.response(Stream<List<int>>.error(StateError('cut'))),
+          });
+          // Some fail before their file is open: three at a time, often enough.
+          await Future.wait([
+            for (var lane = 0; lane < 3; lane++)
+              () async {
+                for (var i = 0; i < 300; i++) {
+                  await expectLater(
+                    Http.sinkToFile(File('${temp.path}/$lane-$i.bin'))
+                        .get('https://h.test/a'),
+                    throwsA(isNot(isA<FileSystemException>())),
+                  );
+                }
+              }(),
+          ]);
+          expect(leftIn(temp), isEmpty);
+        });
+      },
+    );
+
     test('a stream stub is written as it comes', () async {
       await app.run(() async {
         Http.fake({
