@@ -575,12 +575,6 @@ abstract base class Model extends _ModelHooks {
     return _LentAttributes(_attributes, _original);
   }
 
-  /// The value of [column] in the [attributes] of [model], for a relation that
-  /// matches many by their keys: without the view, whose copies of what can be
-  /// changed it has no use for. Nobody may change the value.
-  @internal
-  static Object? held(Model model, String column) => model._attributes[column];
-
   /// Attributes as last synced with the database, read-only. The map does
   /// not change after it is returned.
   Map<String, Object?> get original => _LentAttributes(_original, _original);

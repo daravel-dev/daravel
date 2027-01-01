@@ -76,6 +76,45 @@ void main() {
     expect(string, bytes);
   });
 
+  test('is written from its bytes, and no value made of it', () {
+    final tally = JsonModelTally.instance..clear();
+    written('2026-01-02 03:04:05'.codeUnits, 3);
+    written('2024-02-29T23:59:59'.codeUnits);
+    expect(tally.values, 0);
+  });
+
+  test('two results by turns: each is looked at once', () {
+    List<Dated> rows(int kind, List<int> cell) => Dated.definition.hydrateAll(
+      ResultBuffer(
+        ColumnTable(['day'], Uint8List.fromList([kind])),
+        20,
+        Uint8List.fromList([for (var i = 0; i < 20; i++) ...cell]),
+        Int32List.fromList([
+          for (var i = 0; i < 20; i++) ...[
+            i * cell.length,
+            (i + 1) * cell.length,
+          ],
+        ]),
+      ),
+    );
+    final texts = rows(CellKind.text, '2026-01-02 03:04:05'.codeUnits);
+    final days = rows(CellKind.pgDate, [0, 0, 0, 1]);
+    final tally = JsonModelTally.instance..clear();
+    final answer = Response.json([
+      for (var i = 0; i < 20; i++) ...[texts[i], days[i]],
+    ]);
+    expect(tally.plans, 2);
+    expect(
+      utf8.decode((answer.body as BytesBody).bytes),
+      jsonEncode([
+        for (var i = 0; i < 20; i++) ...[
+          {'day': '2026-01-02T00:00:00.000000Z'},
+          {'day': '2000-01-02T00:00:00.000000Z'},
+        ],
+      ]),
+    );
+  });
+
   test('every ASCII byte at every place of a date', () {
     var dates = 0;
     for (final date in [
@@ -284,37 +323,40 @@ void main() {
       }
     });
 
-    test('MySQL: every day, and random times of every precision', () {
-      for (final year in [0, 1, 1900, 2000, 2023, 2024, 9999]) {
-        for (var month = 1; month <= 12; month++) {
-          for (var day = 1; day <= 31; day++) {
-            final cell = mysql(year, month, day, [23, 59, 58]);
-            final (written, value) = sent(CellKind.mysqlDateTime, [cell]);
-            expect(written, value, reason: '$cell');
+    test(
+      'MySQL: every day of seven years, and random times of every precision',
+      () {
+        for (final year in [0, 1, 1900, 2000, 2023, 2024, 9999]) {
+          for (var month = 1; month <= 12; month++) {
+            for (var day = 1; day <= 31; day++) {
+              final cell = mysql(year, month, day, [23, 59, 58]);
+              final (written, value) = sent(CellKind.mysqlDateTime, [cell]);
+              expect(written, value, reason: '$cell');
+            }
           }
         }
-      }
-      final random = Random(38);
-      for (var i = 0; i < 12000; i++) {
-        final cell = mysql(
-          1 + random.nextInt(9999),
-          1 + random.nextInt(12),
-          1 + random.nextInt(28),
-          [
-            if (random.nextInt(8) > 0) ...[
-              random.nextInt(24),
-              random.nextInt(60),
-              random.nextInt(60),
+        final random = Random(38);
+        for (var i = 0; i < 12000; i++) {
+          final cell = mysql(
+            1 + random.nextInt(9999),
+            1 + random.nextInt(12),
+            1 + random.nextInt(31),
+            [
+              if (random.nextInt(8) > 0) ...[
+                random.nextInt(24),
+                random.nextInt(60),
+                random.nextInt(60),
+              ],
             ],
-          ],
-        );
-        if (cell.length == 7 && random.nextBool()) {
-          cell.addAll(mysql(0, 0, 0, [], random.nextInt(1000000)).skip(4));
+          );
+          if (cell.length == 7 && random.nextBool()) {
+            cell.addAll(mysql(0, 0, 0, [], random.nextInt(1000000)).skip(4));
+          }
+          final kind = CellKind.mysqlDate + random.nextInt(8);
+          final (written, value) = sent(kind, [cell]);
+          expect(written, value, reason: '$kind $cell');
         }
-        final kind = CellKind.mysqlDate + random.nextInt(8);
-        final (written, value) = sent(kind, [cell]);
-        expect(written, value, reason: '$kind $cell');
-      }
-    });
+      },
+    );
   });
 }

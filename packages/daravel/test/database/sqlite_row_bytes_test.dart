@@ -335,6 +335,26 @@ void main() {
     }
   });
 
+  test('big values of a column of two types come as lists too', () async {
+    for (final (big, isBig) in [
+      ('zeroblob(70000)', true),
+      ("printf('%.*c', 70000, 'x')", true),
+      ('zeroblob(7000)', false),
+    ]) {
+      final sql = 'SELECT 1 AS v UNION ALL SELECT $big UNION ALL SELECT 2.5';
+      // From the second run on the column is known to have two types.
+      for (var i = 0; i < 3; i++) {
+        final rows = await kept(sql);
+        expect(
+          rows,
+          isBig ? isA<ColumnRows>() : isA<ResultBuffer>(),
+          reason: '$big, run $i',
+        );
+        expect(cells(rows), cells(await fresh(sql)));
+      }
+    }
+  });
+
   test('a database of UTF-16 gives the same', () async {
     await driver.close();
     driver = SqliteDriver(path: ':memory:');

@@ -5,8 +5,9 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
+import 'package:daravel/src/database/sqlite_select.dart';
 import 'package:daravel/src/database/transaction_level.dart' show GivenUpLevel;
-import 'package:sqlite3/sqlite3.dart' show SqliteException;
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 /// A `SELECT` that comes again runs on the statement prepared for it before.
@@ -299,6 +300,28 @@ void main() {
     expect(await driver.select(sql, [0]), hasLength(5));
   });
 
+  test('an error before the first row is told, and the query not run '
+      'again', () async {
+    // Fails with 0; would pass half of the times, were it run again.
+    const sql =
+        "SELECT json_extract(CASE WHEN ? OR (random() & 1) THEN '{}' "
+        "ELSE '{' END, '\$') AS v";
+    var failed = 0;
+    for (var i = 0; i < 1000; i++) {
+      await driver.select(sql, [1]);
+      await driver.select(sql, [1]);
+      try {
+        await driver.select(sql, [0]);
+      } on SqliteException catch (error) {
+        expect(error.message, contains('malformed JSON'));
+        expect(error.operation, 'selecting from statement');
+        failed++;
+      }
+    }
+    // Of 1000 some 500, or 250 when each is tried twice.
+    expect(failed, greaterThan(375));
+  });
+
   test('a kept statement holds no lock and no snapshot', () async {
     final directory = Directory.systemTemp.createTempSync('daravel_kept_');
     addTearDown(() => directory.deleteSync(recursive: true));
@@ -339,6 +362,16 @@ void main() {
     expect((await driver.select(sql)).single['one'], 1);
   });
 
+  test('what is never kept takes no place of a kept one', () async {
+    const sql = 'SELECT 1 AS v';
+    await driver.select(sql);
+    await driver.select(sql);
+    for (var i = 0; i < 300; i++) {
+      await driver.select('PRAGMA foreign_keys /* $i */');
+    }
+    expect(driver.keptStatements, 1);
+  });
+
   test('many statements by turns: a bounded number is kept', () async {
     for (var round = 0; round < 3; round++) {
       for (var i = 0; i < 400; i++) {
@@ -362,6 +395,24 @@ void main() {
     expect((await driver.select(sql, ['x' * 100000])).single['v'], 100000);
     expect((await driver.select(sql, [null])).single['v'], null);
     expect((await driver.select(sql, ['abc'])).single['v'], 3);
+  });
+
+  test('a long value is let go of when another is of a rare type', () {
+    final db = sqlite3.openInMemory();
+    addTearDown(db.close);
+    final select = SqliteSelect(
+      db.prepare('SELECT length(?) AS a, length(?) AS b'),
+    );
+    addTearDown(select.close);
+    expect(
+      select.read(['x' * 100000, Uint8List(1)], byPosition: false),
+      isNull,
+    );
+    expect(select.holdsLongText, isFalse);
+    expect(select.read(['x' * 100000, 'b'], byPosition: false), [
+      {'a': 100000, 'b': 1},
+    ]);
+    expect(select.holdsLongText, isFalse);
   });
 
   group('a kept SELECT, though SQLite answers at once,', () {

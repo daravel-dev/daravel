@@ -513,7 +513,9 @@ final class SqliteDriver
     }
     final result = _oneStatement(sql, () => _database.select(sql, values));
     _noteRan(sql);
-    _known[sql] ??= _Known();
+    if (_isSelect(sql)) {
+      _known[sql] ??= _Known();
+    }
     // sqlite3 wraps each row in an unmodifiable copy when iterated as a
     // map. Read the cells by position instead. As with Row[name], the last
     // column with a given name wins, in the first column's place.
@@ -596,8 +598,8 @@ final class SqliteDriver
       _known.remove(sql);
       if (error.resultCode == 1 && select.rowsRead == 0) {
         // A table or a column that is gone, mostly: a statement prepared now
-        // says so in its own words.
-        return null;
+        // says so in its own words. It is not run: the query has been.
+        _oneStatement(sql, () => db.prepare(sql, checkNoTail: true)).close();
       }
       _noteFailed(sql, error);
       throw _asOfSelect(error);

@@ -31,6 +31,9 @@ final class SqliteSelect {
   static const int _longText = 4 * 1024;
   bool _holdsLongText = false;
 
+  /// Whether a long text is bound still.
+  bool get holdsLongText => _holdsLongText;
+
   /// How many rows the last run had read when it ended, by an error too.
   int rowsRead = 0;
 
@@ -58,6 +61,10 @@ final class SqliteSelect {
   }) {
     rowsRead = 0;
     if (!_bind(values)) {
+      // Those before the rare one are bound already.
+      if (_holdsLongText) {
+        _letGoOfTexts();
+      }
       return null;
     }
     final raw = _statement.raw;
@@ -204,6 +211,8 @@ final class SqliteSelect {
     // Where the next cell goes, and up to where one may go without a look at
     // [rows]: most rows come into the room that those of the last run took.
     var size = 0;
+    // The bytes of the texts and blobs in [RowBuffer.boxed].
+    var boxed = 0;
     var room = min(rows.bytes.length, ResultBuffer.mostBytes);
     for (; hasRow; hasRow = raw.step()) {
       final cells = rows.roomFor(0, count);
@@ -219,8 +228,18 @@ final class SqliteSelect {
           kind = _meet(i, kind, rows);
         }
         if (kind == CellKind.boxed) {
+          final value = _valueOf(i);
+          if (type == SqlType.SQLITE_TEXT || type == SqlType.SQLITE_BLOB) {
+            boxed += _columnBytes(statement, i);
+            if (size + boxed > ResultBuffer.mostBytes) {
+              return ColumnRows.of(
+                _tableOf(),
+                rows.lists(_tableOf())..addAll(_lists(true)),
+              );
+            }
+          }
           cells[at] = rows.boxed.length;
-          rows.boxed.add(_valueOf(i));
+          rows.boxed.add(value);
           continue;
         }
         // The text first: only then its length is that of UTF-8.

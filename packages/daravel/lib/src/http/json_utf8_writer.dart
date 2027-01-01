@@ -116,11 +116,16 @@ final class JsonModelTally {
   int left = 0;
   int failed = 0;
 
+  /// The cells of a result whose value was made, for want of a way to write
+  /// them from their bytes; and how often the ways of a result were worked out.
+  int values = 0;
+  int plans = 0;
+
   /// The most names one definition kept of a sort.
   int names = 0;
 
   /// Begins again.
-  void clear() => direct = left = failed = names = 0;
+  void clear() => direct = left = failed = names = values = plans = 0;
 }
 
 /// The name of a JSON member as its bytes with what stands around it,
