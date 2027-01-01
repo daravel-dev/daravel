@@ -326,6 +326,10 @@ final class Projection {
         (named == null || named.every((source) => source == column));
   }
 
+  /// Whether [name] is listed, and only as the name of an expression.
+  bool isExpression(String name) =>
+      _named[name.toLowerCase()]?.every((source) => source == null) ?? false;
+
   /// Whether one of these entries may have the name [alias] in the rows.
   bool mayName(String alias) =>
       hasUnknown ||

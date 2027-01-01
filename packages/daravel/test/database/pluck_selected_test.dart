@@ -83,6 +83,27 @@ void main() {
     expect(await odd.pluck('a.pluck_key', 'b.pluck_key'), {2: 6});
   });
 
+  test('an expression by one of two columns of one name that are selected '
+      'beside it', () async {
+    final posts = db
+        .table('users')
+        .leftJoin('posts', 'users.id', '=', 'posts.user_id')
+        .select(['posts.id', 'users.id', const RawExpression('count(*) as n')])
+        .groupBy(['users.id', 'posts.title'])
+        .orderBy('users.id')
+        .orderBy('posts.title');
+    asked.clear();
+    expect(await posts.pluck('n', 'posts.id'), {4: 1, 5: 1, 6: 1});
+    expect(await posts.pluck('n', 'users.id'), {1: 1, 2: 1});
+    expect(asked, hasLength(2));
+    // What was asked for stays as it was given, and so does a column.
+    expect((await posts.first())!.keys, unorderedEquals(['id', 'n']));
+    posts.select(['posts.id', 'users.id', 'posts.title']);
+    asked.clear();
+    expect(await posts.pluck('title', 'posts.id'), {4: 'a', 5: 'b', 6: 'a'});
+    expect(asked.single, startsWith('SELECT "title", "posts"."id" FROM '));
+  });
+
   test('a name that two tables have is not guessed at', () async {
     final posts = db
         .table('posts')

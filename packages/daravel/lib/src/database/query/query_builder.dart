@@ -1553,11 +1553,19 @@ final class QueryBuilder implements Subquery {
       final other = columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key';
       by = '${by.split(_as).first.trim()} as $other';
     }
-    final keyName = by == null ? null : _nameInRow(by);
-    List<Map<String, Object?>>? rows;
     // As it is now, for the second query too.
     final query = clone();
-    if (_readsSelected([value, ?by])) {
+    var isSelected = _readsSelected([value, ?by]);
+    if (!isSelected && by != null && _selectsExpression(value, beside: by)) {
+      // The rows have another column under the name of the key, and [value] is
+      // nowhere but in this select: the key is asked for beside it once more.
+      by = '$by as ${columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key'}';
+      query.addSelect([by]);
+      isSelected = true;
+    }
+    final keyName = by == null ? null : _nameInRow(by);
+    List<Map<String, Object?>>? rows;
+    if (isSelected) {
       rows = await query._get();
       if (rows.isNotEmpty &&
           !(rows.first.containsKey(columnName) &&
@@ -1570,6 +1578,16 @@ final class QueryBuilder implements Subquery {
       return [for (final row in rows) row[columnName]];
     }
     return {for (final row in rows) row[keyName]: row[columnName]};
+  }
+
+  /// Whether [select] has an expression called [name], and the column [beside],
+  /// which is written with its table.
+  bool _selectsExpression(String name, {required String beside}) {
+    if (_ast.unions.isNotEmpty || !_readsSelected([name])) {
+      return false;
+    }
+    final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
+    return selected.isExpression(name) && selected.sources.containsKey(beside);
   }
 
   /// Whether [select] names one of [columns], and gives the others with it:
