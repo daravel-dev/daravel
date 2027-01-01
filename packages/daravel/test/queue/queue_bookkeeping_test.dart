@@ -603,6 +603,106 @@ void main() {
     });
   });
 
+  group('a signal store that', () {
+    /// Runs [worker] where the time that a look may take is a few
+    /// milliseconds.
+    Future<int> quickly(QueueWorker worker, WorkerOptions options) => runZoned(
+      () => worker.run(options),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) =>
+            parent.createTimer(
+              zone,
+              duration >= const Duration(seconds: 1)
+                  ? const Duration(milliseconds: 20)
+                  : duration,
+              callback,
+            ),
+      ),
+    );
+    Future<void> until(bool Function() isSo) async {
+      for (var i = 0; !isSo(); i++) {
+        expect(i, lessThan(1000), reason: 'the worker is held');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    const often = WorkerOptions(
+      queues: ['held', 'default'],
+      sleep: Duration(milliseconds: 5),
+    );
+
+    for (final (fails, failing) in <(String, Future<void> Function())>[
+      ('throws', () => throw const FileSystemException('the disk is gone')),
+      ('never answers', () => Completer<void>().future),
+    ]) {
+      test('$fails leaves a worker what it knew, and its end', () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          await Queue.manager.pause('held');
+          final worker = QueueWorker(Queue.manager);
+          final run = quickly(worker, often);
+          await Queue.push(const Plain('a'));
+          await until(() => worker.processed == 1);
+
+          var reads = 0;
+          flaky.onGet = (_) {
+            reads++;
+            return failing();
+          };
+          await until(() => reads > 2);
+          await Queue.push(const Plain('paused'), queue: 'held');
+          await Queue.push(const Plain('b'));
+          await until(() => worker.processed == 2);
+          final now = reads;
+          await until(() => reads > now + 6);
+          expect(log, ['plain:a', 'plain:b'], reason: 'it stays paused');
+
+          worker.stop();
+          expect(await run.timeout(const Duration(seconds: 5)), 0);
+        });
+      });
+
+      test('$fails as the worker begins holds none of its jobs, and it hears '
+          'of a restart afterwards', () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          flaky.onGet = (_) => failing();
+          final worker = QueueWorker(Queue.manager);
+          final run = quickly(worker, often);
+          await Queue.push(const Plain('a'), queue: 'held');
+          await until(() => worker.processed == 1);
+          flaky.onGet = null;
+          await Queue.manager.restart();
+          expect(await run.timeout(const Duration(seconds: 5)), 1);
+        });
+      });
+    }
+
+    test(
+      'never answers is asked for one queue of a look, not for each',
+      () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          final asked = <String>[];
+          flaky.onGet = (key) {
+            asked.add(key);
+            return Completer<void>().future;
+          };
+          await runZoned(
+            () =>
+                QueueWorker(Queue.manager)
+                    .runNextJob(Queue.connection(), often),
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) =>
+                  parent.createTimer(zone, Duration.zero, callback),
+            ),
+          );
+          expect(asked, [contains('held')]);
+        });
+      },
+    );
+  });
+
   test('a worker started during an outage waits and recovers', () async {
     await boot();
     await app!.run(() async {

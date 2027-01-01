@@ -582,9 +582,10 @@ does not stop:
   signal store on a full disk), the worker logs the first error with its
   stack trace and then at most one a minute, waits longer between polls
   (`--sleep`, doubled after each further error, up to a minute, with
-  jitter), and carries on once they are back. A `queue:pause` flag that
-  cannot be read counts as not paused. On PostgreSQL a `LISTEN` that cannot
-  be opened, or that drops, is opened again 30 seconds later
+  jitter), and carries on once they are back. While a `queue:pause`
+  flag cannot be read, what the worker read last holds; one that it never
+  read counts as not paused. On PostgreSQL a `LISTEN` that cannot be opened,
+  or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
 - When a job fails because what it needs is away for now (the database, Redis,
   and what you name with `exceptions.unavailable<T>()`), the worker waits

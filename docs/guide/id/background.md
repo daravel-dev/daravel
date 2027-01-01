@@ -648,7 +648,8 @@ berhenti:
   trace-nya lalu paling banyak satu per menit, menunggu lebih lama di antara
   polling (`--sleep`, dua kali lipat setelah setiap error berikutnya, paling
   lama satu menit, dengan jitter), dan melanjutkan begitu keduanya pulih.
-  Flag `queue:pause` yang tidak bisa dibaca dianggap tidak di-pause. Di
+  Selama flag `queue:pause` tidak bisa dibaca, yang terakhir dibaca worker
+  tetap berlaku; yang belum pernah terbaca dianggap tidak di-pause. Di
   PostgreSQL, `LISTEN` yang tidak bisa dibuka, atau yang terputus, dibuka
   lagi 30 detik kemudian (`DatabaseQueue(listenRetry:)`); sementara itu
   worker melakukan polling.

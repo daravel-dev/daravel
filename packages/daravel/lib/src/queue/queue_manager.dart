@@ -3066,6 +3066,13 @@ final class QueueWorker {
   /// The queues that the last look for a job left out, as they are paused.
   final Set<String> _pausedQueues = {};
 
+  /// The queues whose flag said so when it was last read.
+  final Set<String> _knownPaused = {};
+
+  /// Whether a flag had no answer in the look under way: the store is not
+  /// waited for again for each of the other queues.
+  bool _isUnanswered = false;
+
   /// While [run] runs: outside it a [stop] ends nothing.
   bool _running = false;
 
@@ -3313,7 +3320,7 @@ final class QueueWorker {
   /// signal store that fails is reported and read again on the next loop.
   Future<(bool, int?)> _restartSignal() async {
     try {
-      return (true, await manager.restartRequestedAt());
+      return (true, await manager.restartRequestedAt().timeout(_patience));
     } on Object catch (error, stackTrace) {
       _failed('Could not read the queue:restart signal', error, stackTrace);
       return (false, null);
@@ -3419,25 +3426,37 @@ final class QueueWorker {
     _errors = 0;
   }
 
-  /// Whether [queue] is paused ([QueueManager.pause]). A flag that cannot
-  /// be read (the signal store fails) is reported and taken as not paused:
-  /// the jobs keep running rather than wait for the store.
+  /// Whether [queue] is paused ([QueueManager.pause]). While the flag cannot be
+  /// read (the signal store fails, or gives no answer), which is reported, what
+  /// was read last holds, and a queue of which none was read is not paused: its
+  /// jobs keep running rather than wait for the store.
   Future<bool> _isPaused(String queue, WorkerOptions options) async {
+    if (_isUnanswered) {
+      return _knownPaused.contains(queue);
+    }
     try {
-      return await manager.isPaused(queue, connection: options.connection);
+      final isPaused = await manager
+          .isPaused(queue, connection: options.connection)
+          .timeout(_patience);
+      isPaused ? _knownPaused.add(queue) : _knownPaused.remove(queue);
+      return isPaused;
     } on Object catch (error, stackTrace) {
+      _isUnanswered = error is TimeoutException;
+      final wasPaused = _knownPaused.contains(queue);
       _reportError(
-        'Could not read the queue:pause flag of [$queue]; working it',
+        'Could not read the queue:pause flag of [$queue]; '
+        '${wasPaused ? 'it stays paused' : 'working it'}',
         error,
         stackTrace,
       );
-      return false;
+      return wasPaused;
     }
   }
 
-  /// How long a look at the maintenance mode may take: longer than that of the
-  /// application itself, which has an answer of its own after five seconds.
-  static const Duration _downPatience = Duration(seconds: 10);
+  /// How long a look at the maintenance mode, the restart signal or the flag of a
+  /// paused queue may take: longer than that of the application itself at the
+  /// first, which has an answer of its own after five seconds.
+  static const Duration _patience = Duration(seconds: 10);
 
   /// Whether maintenance mode holds this worker, said once each way. While that
   /// cannot be read, what was read last holds, and a worker that never read it
@@ -3447,7 +3466,7 @@ final class QueueWorker {
     var down = false;
     if (!options.force && isDown != null) {
       try {
-        down = await isDown().timeout(_downPatience);
+        down = await isDown().timeout(_patience);
         _knowsDown = true;
       } on Object catch (error, stackTrace) {
         down = _down = _down || !_knowsDown;
@@ -3482,6 +3501,7 @@ final class QueueWorker {
     _looksOn = false;
     _wasAway = false;
     _pausedQueues.clear();
+    _isUnanswered = false;
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
     if (_paused || await _isDown(options)) {
