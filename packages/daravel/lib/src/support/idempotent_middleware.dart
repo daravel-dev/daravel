@@ -292,7 +292,7 @@ final class IdempotentMiddleware implements Middleware {
         container.tryMake<HttpKernel>()?.defaultTimeout ??
         Duration.zero;
     final longest = timeout > lockFor * 30 ? timeout : lockFor * 30;
-    final heartbeat = _keepAlive(lock, longest, (why) {
+    final heartbeat = _keepAlive(lock, held, longest, (why) {
       if (running) {
         logger?.warning(
           'Idempotency: the lock of a running request expired$why; a repeat '
@@ -400,6 +400,11 @@ final class IdempotentMiddleware implements Middleware {
         settled = true;
         Future<void> keep(String value) async {
           running = false;
+          // How long it is tried is another matter ([_storeLater]): until then
+          // the lock is extended, however long the handler took.
+          held
+            ..stop()
+            ..reset();
           Future<void> write() =>
               _write(cache, record, value, replaces: isForOthers);
           if (await _store(write, longest, logger)) {
@@ -593,18 +598,18 @@ final class IdempotentMiddleware implements Middleware {
   /// How often a held lock is extended: three times per [lockFor].
   Duration get _beat => lockFor ~/ 3;
 
-  /// Extends [lock] at each [_beat] until it is cancelled, for [longest] at
-  /// most: a handler that never ends must not keep its key for ever. An
+  /// Extends [lock] at each [_beat] until it is cancelled, or [held] is at
+  /// [longest]: a handler that never ends must not keep its key for ever. An
   /// error is tried again at the next one; a lock that is gone (the isolate
   /// stood still for longer than [lockFor]) cannot be taken back, and
-  /// [onLost] is told why. Not cancelled with the request: its handler runs
-  /// on.
+  /// [onLost] is told why. Not cancelled
+  /// with the request: its handler runs on.
   Timer _keepAlive(
     Lock lock,
+    Stopwatch held,
     Duration longest,
     void Function(String why) onLost,
   ) {
-    final held = Stopwatch()..start();
     return LockExtensions.periodic(_beat, (timer) async {
       if (held.elapsed >= longest) {
         timer.cancel();
