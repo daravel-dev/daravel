@@ -2434,21 +2434,41 @@ final class _FileSink implements _Sink {
     final temp = io.File(
       '${file.path}.${_random.nextInt(1 << 32).toRadixString(36)}.part',
     );
-    final out = temp.openWrite();
+    // Not openWrite(), as in `LocalDisk`: its sink says it is closed when the
+    // body fails before the file is open, and the file is there after that.
+    final out = await temp.open(mode: io.FileMode.write);
+    final chunks = StreamIterator(body);
     try {
-      await out.addStream(body);
+      while (await chunks.moveNext()) {
+        await out.writeFrom(chunks.current);
+      }
       await out.close();
       await temp.rename(file.path);
     } on Object {
+      chunks.cancel().ignore();
       try {
         await out.close();
       } on Object {
-        // Already closed by the failure.
+        // Closed already, or it cannot be.
       }
-      if (await temp.exists()) {
-        await temp.delete();
-      }
+      await _discard(temp);
       rethrow;
+    }
+  }
+
+  /// Deletes [temp]; the failure before it is what the caller hears of.
+  /// Windows refuses while a virus scanner has the file open.
+  static Future<void> _discard(io.File temp) async {
+    for (var pause = 50; pause <= 400; pause *= 2) {
+      try {
+        await temp.delete();
+        return;
+      } on Object {
+        if (!await temp.exists()) {
+          return;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: pause));
     }
   }
 }

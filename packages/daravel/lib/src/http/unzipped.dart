@@ -16,6 +16,15 @@ final class Unzipped implements EventSink<List<int>> {
   int _length = 0;
   int _given = 0;
 
+  /// What had been given at each place where a part may begin. The filter
+  /// drops what is behind a part without a word when that part ends in a
+  /// piece that gives nothing: a body of parts alone ends in the length of
+  /// what its last one became.
+  final List<int> _starts = [0];
+
+  /// With as many, such as those of files in an archive, it is not asked.
+  static const int _mostStarts = 4096;
+
   /// The flags of its first header, and its last four bytes as a number: at
   /// the end of a part, the length of what that part became. Whether another
   /// part may have begun.
@@ -57,6 +66,9 @@ final class Unzipped implements EventSink<List<int>> {
       if (more > 0) _unzip(piece, 0, more);
       for (var at = more; at < piece.length;) {
         final next = _nextPart(piece, at + 1);
+        if (_given != _starts.last && _starts.length < _mostStarts) {
+          _starts.add(_given);
+        }
         _unzip(piece, at, next);
         at = next;
       }
@@ -113,9 +125,18 @@ final class Unzipped implements EventSink<List<int>> {
         const HttpException('The compressed body was cut short'),
         StackTrace.current,
       );
+    } else if (_length > 0 && !_endsInItsLength) {
+      _out.addError(
+        const FormatException('Something is behind the compressed body'),
+        StackTrace.current,
+      );
     }
     _out.close();
   }
+
+  bool get _endsInItsLength =>
+      _starts.length == _mostStarts ||
+      _starts.any((start) => _last == (_given - start) & 0xffffffff);
 
   bool _isWhole() {
     var isMarked = false;

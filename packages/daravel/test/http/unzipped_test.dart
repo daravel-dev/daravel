@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/src/http/unzipped.dart';
 import 'package:test/test.dart';
+
+import '../support/by_chance.dart';
 
 /// What comes of a gzip body, in whatever pieces it comes.
 void main() {
@@ -39,6 +42,53 @@ void main() {
 
   List<int> header(int flags) => [31, 139, 8, flags, 0, 0, 0, 0, 0, 3];
   final zipped = gzip.encode('a report'.codeUnits);
+
+  byChance(
+    'parts by chance: whole, cut short, and with something behind '
+    'them',
+    300,
+    (r) async {
+      List<int> data() => switch (r.nextInt(6)) {
+        0 => const [],
+        // What the reader itself puts behind a body.
+        1 => 'x'.codeUnits,
+        2 => List.filled(r.nextInt(3000), 65),
+        3 => [for (var i = r.nextInt(4); i >= 0; i--) ...header(0).take(3)],
+        _ => [for (var i = r.nextInt(300); i > 0; i--) r.nextInt(256)],
+      };
+      Iterable<List<int>> inPieces(List<int> body) sync* {
+        final most = oneOf(r, [1, 4, 40, body.length]);
+        for (var at = 0, to = 0; at < body.length; at = to) {
+          to = min(at + 1 + r.nextInt(most), body.length);
+          yield body.sublist(at, to);
+        }
+      }
+
+      final parts = [for (var i = r.nextInt(4); i >= 0; i--) data()];
+      final body = <int>[];
+      final ends = <int>{};
+      for (final part in parts) {
+        body.addAll(gzip.encode(part));
+        ends.add(body.length);
+      }
+      expect(
+        await unzip(inPieces(body)),
+        String.fromCharCodes(parts.expand((part) => part)),
+      );
+      final end = 1 + r.nextInt(body.length);
+      if (!ends.contains(end)) {
+        expect(await unzip(inPieces(body.sublist(0, end))), isNull);
+      }
+      // No byte of it can begin a part.
+      final behind = [for (var i = r.nextInt(30); i >= 0; i--) r.nextInt(31)];
+      final read = unzip(inPieces([...body, ...behind]));
+      expect(
+        await read.onError<FormatException>((_, _) => null),
+        isNull,
+        reason: 'with $behind behind it',
+      );
+    },
+  );
 
   for (final (what, body, text) in [
     ('one part', zipped, 'a report'),
@@ -91,6 +141,23 @@ void main() {
       );
     },
   );
+
+  for (final (what, body) in [
+    ('one part', zipped),
+    ('a part of nothing', gzip.encode(const [])),
+    ('two parts, one of nothing', [...zipped, ...gzip.encode(const [])]),
+  ]) {
+    test('what is no part behind $what is an error', () async {
+      final rest = 'Fatal error: out of memory'.codeUnits;
+      for (final (how, chunks) in pieces([...body, ...rest])) {
+        await expectLater(
+          unzip(chunks).then((text) => text ?? (throw const FormatException())),
+          throwsFormatException,
+          reason: how,
+        );
+      }
+    });
+  }
 
   test('nothing at all is no body', () async {
     expect(await unzip(const []), '');
