@@ -951,7 +951,7 @@ panjangnya: `character varying(100)` bukan `character varying(255)`, dan
 membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:8de004401bab -->
+<!-- sha256:dfd4342afb43 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
