@@ -102,6 +102,34 @@ Future<void> _cut((String, String) start) async {
   File(p.join(folder, 'new')).renameSync(p.join(folder, 'done'));
 }
 
+/// Waits for the file `go`, empties the orders, which gives them a table made
+/// anew, and says with the file `done` how that went. On PostgreSQL it gives up
+/// when that has to wait.
+Future<void> _empty((String, String) start) async {
+  final (url, folder) = start;
+  while (!File(p.join(folder, 'go')).existsSync()) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  final db = _manager(url);
+  var said = 'emptied';
+  try {
+    if (url.startsWith('postgres')) {
+      await db.transaction(() async {
+        await db.statement("SET LOCAL lock_timeout = '300ms'");
+        await db.statement('TRUNCATE TABLE snap_orders');
+      });
+    } else {
+      await db.statement('TRUNCATE TABLE snap_orders');
+    }
+  } on Object catch (error) {
+    said = '$error';
+  } finally {
+    await db.closeAll();
+  }
+  File(p.join(folder, 'new')).writeAsStringSync(said);
+  File(p.join(folder, 'new')).renameSync(p.join(folder, 'done'));
+}
+
 /// The application goes on writing to the source of a transfer: all tables
 /// are read as they were at one moment.
 void main() {
@@ -261,6 +289,54 @@ void main() {
     }, skip: pg.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
   });
 
+  final pg = Platform.environment['DARAVEL_TEST_PG'] ?? '';
+  test('PostgreSQL, whose TRUNCATE of a table that is still to be copied '
+      'waits', () async {
+    final (source, target) = await databases(pg);
+    await Isolate.spawn(_empty, (pg, dir.path));
+    String? said;
+    final report = await DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: _migrations,
+      log: (line) {
+        if (line.startsWith('snap_customers')) {
+          said = other();
+        }
+      },
+    ).run();
+    expect(report.rows, {'snap_customers': 1, 'snap_orders': 1});
+    expect(said, contains('lock timeout'));
+  }, skip: pg.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
+  final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
+  test('MySQL/MariaDB, where such a TRUNCATE ends the copy', () async {
+    final (source, target) = await databases(mysql);
+    await Isolate.spawn(_empty, (mysql, dir.path));
+    String? said;
+    await expectLater(
+      DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: _migrations,
+        log: (line) {
+          if (line.startsWith('snap_customers')) {
+            said = other();
+          }
+        },
+      ).run(),
+      throwsA(
+        isA<QueryException>().having(
+          (error) => error.message,
+          'message',
+          contains('1412'),
+        ),
+      ),
+    );
+    expect(said, 'emptied');
+    expect(await target.table('snap_customers').count(), 0);
+  }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
+
   test('a SQLite file without WAL, whose writers wait, is told', () async {
     final (source, target) = await databases(
       'sqlite:${p.join(dir.path, 'source.sqlite')}',
@@ -283,7 +359,6 @@ void main() {
     expect(await lines(), [contains('WAL'), anything, anything]);
   });
 
-  final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
   test(
     'the command, with a MySQL/MariaDB connection of another isolation',
     () => copiesOneMoment(

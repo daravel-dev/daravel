@@ -101,9 +101,11 @@ final class TransferReport {
 ///
 /// The source is read in one transaction, as it was at one moment, while the
 /// application goes on writing to it: an order never comes without its
-/// customer. On MySQL and MariaDB that takes tables of InnoDB and a connection
-/// at `REPEATABLE READ`, which is the servers' default (`isolation_level` of
-/// its options; `db:transfer` sees to it).
+/// customer. On PostgreSQL what would empty a table for that transaction (a
+/// `TRUNCATE`, a migration that writes it anew) waits until the copy has ended.
+/// On MySQL and MariaDB that takes tables of InnoDB and a connection at
+/// `REPEATABLE READ`, which is the servers' default (`isolation_level` of its
+/// options; `db:transfer` sees to it).
 final class DatabaseTransfer {
   /// Copies every table of [source] into [target], [chunk] rows at a time,
   /// running [migrations] on the target first when [migrate].
@@ -155,25 +157,61 @@ final class DatabaseTransfer {
     if (migrate && !dryRun) {
       report.migrated.addAll(await Migrator(target, migrations).run());
     }
-    return _atOneMoment(() => _transfer(report, dryRun: dryRun));
+    return _atOneMoment(
+      () => _transfer(report, dryRun: dryRun),
+      reads: dryRun ? null : _shared,
+    );
+  }
+
+  /// The tables to be copied, of those that both databases have.
+  Future<Set<String>> _shared() async {
+    final inTarget = (await SchemaBuilder(
+      await target.executor(),
+    ).getTables()).toSet();
+    final inSource = await SchemaBuilder(await source.executor()).getTables();
+    return {
+      for (final table in inSource)
+        if (table != ledger &&
+            inTarget.contains(table) &&
+            (tables?.contains(table) ?? true))
+          table,
+    };
   }
 
   /// Runs [body], for which all tables of the source stay as they are when it
   /// reads the first one. A caller's own transaction on the source is used as
   /// it is. Once [body] is done, nothing that befalls the source undoes it.
-  Future<T> _atOneMoment<T>(Future<T> Function() body) async {
+  ///
+  /// For PostgreSQL [reads] tells the tables whose rows it reads: one that a
+  /// `TRUNCATE` or some `ALTER TABLE` makes anew is empty for a transaction
+  /// that began to read before, so they are kept from it, as `pg_dump` does.
+  Future<T> _atOneMoment<T>(
+    Future<T> Function() body, {
+    Future<Set<String>> Function()? reads,
+  }) async {
     if (source.inTransaction) {
       return body();
     }
     final dialect = source.dialectOf();
     if (dialect != SqlDialect.sqlite) {
+      final tables = dialect == SqlDialect.postgres
+          ? await reads?.call() ?? const <String>{}
+          : const <String>{};
       (T,)? done;
       try {
         return await source.transaction(() async {
           if (dialect == SqlDialect.postgres) {
-            await (await source.executor()).execute(
+            final executor = await source.executor();
+            await executor.execute(
               'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
             );
+            if (tables.isNotEmpty) {
+              // Before the first query, with which it begins to read.
+              await executor.execute(
+                'LOCK TABLE ${tables.map(_pgQuote).join(', ')} '
+                'IN ACCESS SHARE MODE',
+              );
+            }
           }
           final result = await body();
           done = (result,);

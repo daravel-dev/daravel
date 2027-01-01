@@ -964,17 +964,19 @@ databases.
   that moment.
 
   A copy that takes long costs the source something until it ends. PostgreSQL
-  cannot clear away rows that were changed or deleted since, so busy tables grow;
-  MySQL keeps the old versions of the rows, and SQLite its `-wal` file, which
-  grows by what is written. (A SQLite file is in WAL mode from the first time that
-  Daravel opens it. Where it cannot be, as on some network drives, whoever writes
-  to it waits until the copy has ended, or fails with `database is locked`; the
-  command says so.) On PostgreSQL and MySQL a migration of a table that
-  was read waits for the end of the copy, and every query of that table waits
-  behind it: do not migrate the source meanwhile. A source connection that is
-  lost ends the copy, and the target stays as it was; an
-  `idle_in_transaction_session_timeout` of PostgreSQL has to be longer than one
-  chunk takes to write.
+  cannot clear away rows that were changed or deleted since, so busy tables
+  grow; MySQL keeps the old versions of the rows, and SQLite its `-wal` file,
+  which grows by what is written. (A SQLite file is in WAL mode from the first
+  time that Daravel opens it. Where it cannot be, as on some network drives,
+  whoever writes to it waits until the copy has ended, or fails with
+  `database is locked`; the command says so.) On PostgreSQL a migration or a
+  `TRUNCATE` of a table that is copied waits for the end of the copy, and
+  every query of that table waits behind it. So it is on MySQL once the table
+  was read; before that it goes through and ends the copy with an error. Do
+  not migrate the source meanwhile. A source connection that is lost ends the
+  copy, and the target stays as it was; an
+  `idle_in_transaction_session_timeout` of PostgreSQL has to be longer than
+  one chunk takes to write.
 
 ### PostgreSQL sequences at a cutover
 

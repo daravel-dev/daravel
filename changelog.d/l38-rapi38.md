@@ -5,7 +5,7 @@
 
 ### Changed
 
-- `dartisan db:transfer` reads all tables of the source in one transaction, as they were when the copy began, as `pg_dump` and `mysqldump --single-transaction` do. Each chunk was a query of its own: an order written meanwhile could come without its customer, and the copy then failed at a foreign key, or on MySQL brought the order alone. The application goes on writing; what it writes after the start is not copied. While a long copy runs, a migration of the source waits for it on PostgreSQL and MySQL, and so does whoever writes to a SQLite file that cannot be in WAL mode; the command says so.
+- `dartisan db:transfer` reads all tables of the source in one transaction, as they were when the copy began, as `pg_dump` and `mysqldump --single-transaction` do. Each chunk was a query of its own: an order written meanwhile could come without its customer, and the copy then failed at a foreign key, or on MySQL brought the order alone. The application goes on writing; what it writes after the start is not copied. While a long copy runs, a migration or a `TRUNCATE` of a table that is copied waits for it on PostgreSQL, and on MySQL once that table was read; whoever writes to a SQLite file that cannot be in WAL mode waits too, and the command says so.
 
 ### Upgrade notes
 

@@ -951,7 +951,7 @@ panjangnya: `character varying(100)` bukan `character varying(255)`, dan
 membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:4e58a71cadd6 -->
+<!-- sha256:455e811be6a1 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -1033,15 +1033,17 @@ database.
   Penyalinan yang lama membebani sumber sampai selesai. PostgreSQL tidak bisa
   membersihkan baris yang diubah atau dihapus sejak itu, sehingga tabel yang
   sibuk membesar; MySQL menyimpan versi lama baris-barisnya, dan SQLite berkas
-  `-wal`-nya, yang membesar sebanyak yang ditulis. (Berkas SQLite memakai mode WAL
-  sejak pertama kali dibuka Daravel. Bila tidak bisa, seperti di beberapa network
-  drive, siapa pun yang menulis ke sana menunggu sampai penyalinan selesai, atau
-  gagal dengan `database is locked`; perintahnya mengatakannya.) Di PostgreSQL dan MySQL,
-  migrasi tabel yang sudah dibaca menunggu sampai penyalinan selesai, dan semua
-  query ke tabel itu ikut menunggu di belakangnya: jangan memigrasi sumber selama
-  itu. Koneksi sumber yang putus mengakhiri penyalinan, dan target tetap seperti
-  semula; `idle_in_transaction_session_timeout` di PostgreSQL harus lebih lama
-  daripada waktu menulis satu potongan.
+  `-wal`-nya, yang membesar sebanyak yang ditulis. (Berkas SQLite memakai mode
+  WAL sejak pertama kali dibuka Daravel. Bila tidak bisa, seperti di beberapa
+  network drive, siapa pun yang menulis ke sana menunggu sampai penyalinan
+  selesai, atau gagal dengan `database is locked`; perintahnya mengatakannya.)
+  Di PostgreSQL, migrasi atau `TRUNCATE` pada tabel yang disalin menunggu
+  sampai penyalinan selesai, dan semua query ke tabel itu ikut menunggu di
+  belakangnya. Di MySQL begitu juga setelah tabelnya dibaca; sebelum itu ia
+  langsung berjalan dan penyalinan berhenti dengan error. Jangan memigrasi
+  sumber selama itu. Koneksi sumber yang putus mengakhiri penyalinan, dan
+  target tetap seperti semula; `idle_in_transaction_session_timeout` di
+  PostgreSQL harus lebih lama daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover
 <!-- sha256:5bf25fcbc8b8 -->
