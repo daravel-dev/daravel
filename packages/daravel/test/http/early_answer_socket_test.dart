@@ -300,10 +300,25 @@ void main() {
       await client.ended;
       expect(client.length, greaterThan(100000));
       expect(engine.writeFailures, 0);
-      // Or it had ended before the stop began.
-      expect(ends(), anyOf(isEmpty, {'answered': 1}));
+      expect(ends(), {'answered': 1});
     },
   );
+
+  test('a connection whose client is still sending behind the whole of a '
+      'streamed answer is one of those that are open', () async {
+    final client = await _Client.connect(await serve());
+    client.send(
+      'POST /streamed?size=100000 HTTP/1.1\r\nHost: x\r\n'
+      'Content-Length: 900000\r\n\r\nab',
+    );
+    await client.ended; // The server has closed its side, and reads on.
+    expect(engine.inFlight, 0);
+    expect(engine.openConnections, 1);
+    await engine.stop();
+    expect(engine.stopCensus!.open, 1);
+    expect(ends(), {'answered': 1});
+    await _until(() => engine.openConnections == 0);
+  });
 
   group('the last thing a server does is to write', () {
     const post =

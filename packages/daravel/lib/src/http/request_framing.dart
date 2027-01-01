@@ -2134,8 +2134,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// its answer is out and nothing of that arrives any more.
   static const Duration lingering = Duration(seconds: 1);
 
-  /// Whether only that is done yet: for `dart:io`, and for whoever counts, it
-  /// is closed.
+  /// Whether only that is done yet: for `dart:io` it is closed, and for a stop
+  /// it was answered. It is open all the same ([OpenConnections.lingering]).
   bool _isLingering = false;
   Timer? _lingers;
 
@@ -2167,6 +2167,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     if (reads.isPaused) {
       reads.resume(); // `dart:io` pauses it once at most.
     }
+    _connections?.lingering++;
     _lingerOn(reached?.bytes, 0);
   }
 
@@ -2186,8 +2187,11 @@ final class RequestFramingSocket extends Stream<Uint8List>
   }
 
   void _endLinger() {
-    _lingers?.cancel();
-    _lingers = null;
+    if (_lingers case final timer?) {
+      timer.cancel();
+      _lingers = null;
+      _connections?.lingering--;
+    }
   }
 
   @override
