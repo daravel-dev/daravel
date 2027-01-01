@@ -2540,9 +2540,10 @@ final class FileStore
   /// [acquireLock] takes them; refreshed only when both were [owner]'s and
   /// live. When the lock file is not (another process took it after it
   /// expired, or freed it by force), the first layer is released again,
-  /// so it does not keep the isolates of this process out for nobody. A
-  /// first layer that cannot refresh (a store of another package) is an
-  /// [UnsupportedError].
+  /// so it does not keep the isolates of this process out for nobody. When
+  /// the lock file could not be read or written, both stay as they are: it is
+  /// [owner]'s still, who can try again. A first layer that cannot refresh (a
+  /// store of another package) is an [UnsupportedError].
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
     final first = isolateLocks;
@@ -2557,13 +2558,7 @@ final class FileStore
         return false;
       }
     }
-    final bool refreshed;
-    try {
-      refreshed = await _refreshFileLock(name, owner, ttl);
-    } on Object {
-      await _releaseFirst(first, name, owner);
-      rethrow;
-    }
+    final refreshed = await _refreshFileLock(name, owner, ttl);
     if (!refreshed) {
       await _releaseFirst(first, name, owner);
     }
