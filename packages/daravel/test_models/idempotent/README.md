@@ -109,8 +109,9 @@ Three mistakes in the code, which are mutants now, and tests in
 - The time for which the lock is extended was counted from its beginning, and
   that for which the answer is tried again from the end of the handler. After a
   slow handler the lock ended while the answer still waited for the store.
-- A no to one turn of the extension ended it, also when a later turn had been told
-  yes meanwhile: the stores say no when a yes took as long as the lock lasts.
+- A no to one turn of the extension ended it, also when a later turn had asked
+  meanwhile and was told yes, before that no or after it: the stores say no when a
+  yes took as long as the lock lasts.
 - With the `file` store one failure to write the lock file gave back the half of
   the lock that the isolates of the process share. The next turn was a no.
 

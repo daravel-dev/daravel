@@ -232,8 +232,8 @@ RequestSteps(r) ==
 ----------------------------------------------------------------------------
 \* The heart, time, and what goes wrong.
 
-\* A turn of _keepAlive that failed, or whose no comes late, when a later turn
-\* has extended the lock already: the next turn asks again.
+\* A turn of _keepAlive that failed, or whose no comes late, when a later turn has
+\* asked already: a later turn is told what holds.
 Fatal == {}
 Beat(r) ==
     /\ s.heart[r] = "on" /\ Up(s, r) /\ Can(s, "beat")

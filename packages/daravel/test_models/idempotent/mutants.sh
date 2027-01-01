@@ -43,7 +43,7 @@ mutant 'nobody extends the lock' Fails Guarded \
   's/!.heart\[r\] = "on", !.at/!.heart[r] = "off", !.at/'
 mutant 'one turn of the extension that failed is its end' Fails Guarded \
   's/^Fatal == {}/Fatal == {"failed"}/'
-mutant 'and so is a no that comes after the yes of a later turn' Fails Guarded \
+mutant 'and so is a no that comes when a later turn has asked' Fails Guarded \
   's/^Fatal == {}/Fatal == {"late"}/'
 mutant 'the time of the handler counts for the extension while the answer waits' Fails Guarded \
   '/^GiveUp(r)/,/^$/s/\[Lose(.*\]$/[s EXCEPT !.heart[r] = "off"]/'

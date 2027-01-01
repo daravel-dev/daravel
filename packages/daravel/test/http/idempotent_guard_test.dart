@@ -85,6 +85,17 @@ void main() {
     ),
   );
 
+  /// The next refreshes of the lock, once there are [count]: each waits for
+  /// its answer, and the [Clock] does not move meanwhile.
+  Future<List<Completer<bool>>> refreshesUnderWay(int count) async {
+    final waiting = store.refreshes = [];
+    while (waiting.length < count) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    store.refreshes = null;
+    return waiting;
+  }
+
   Future<void> givesTheFirstAnswer() async {
     final again = await send();
     expect(await again.bodyText(), '{"order":1}');
@@ -112,14 +123,30 @@ void main() {
 
   test('a late no to one turn of the extension does not end it, when a later '
       'turn has extended the lock', () async {
-    final late = Completer<bool>();
-    store.nextRefresh = late.future;
     final first = send();
+    final [late, ...others] = await refreshesUnderWay(1);
+    for (final other in others) {
+      other.complete(true);
+    }
     await staysTaken(const Duration(milliseconds: 300));
-    expect(store.nextRefresh, isNull);
     // What the stores of the framework say of a yes that took as long as the
     // lock lasts.
     late.complete(false);
+    await staysTaken(const Duration(milliseconds: 300));
+    gate.complete();
+    expect((await first).status, 201);
+    await givesTheFirstAnswer();
+  });
+
+  test('a late no to one turn of the extension does not end it, when a later '
+      'turn is still without an answer', () async {
+    final first = send();
+    final [late, ...others] = await refreshesUnderWay(2);
+    late.complete(false);
+    await pumpEventQueue();
+    for (final other in others) {
+      other.complete(true);
+    }
     await staysTaken(const Duration(milliseconds: 300));
     gate.complete();
     expect((await first).status, 201);
@@ -160,12 +187,14 @@ void main() {
   );
 }
 
-/// A store that refuses to write a value, and answers one refresh of a lock
-/// when the test says.
+/// A store that refuses to write a value, and answers a refresh of a lock when
+/// the test says.
 final class _Store implements LockRefreshingCacheStore, StrictReadCacheStore {
   final MemoryStore _memory = MemoryStore();
   bool refusesWrites = false;
-  Future<bool>? nextRefresh;
+
+  /// The refreshes that wait, when they do: for a no, or to be carried out.
+  List<Completer<bool>>? refreshes;
 
   @override
   StateScope get scope => StateScope.cluster;
@@ -187,10 +216,15 @@ final class _Store implements LockRefreshingCacheStore, StrictReadCacheStore {
       _memory.acquireLock(name, owner, ttl);
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) {
-    final late = nextRefresh;
-    nextRefresh = null;
-    return late ?? _memory.refreshLock(name, owner, ttl);
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    if (refreshes case final waiting?) {
+      final answer = Completer<bool>();
+      waiting.add(answer);
+      if (!await answer.future) {
+        return false;
+      }
+    }
+    return _memory.refreshLock(name, owner, ttl);
   }
 
   @override
