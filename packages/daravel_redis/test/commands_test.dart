@@ -194,6 +194,16 @@ void main() {
       expect(await dartisan(['redis:ping']), 0);
       expect(await dartisan(['redis:stats']), 0);
       expect(await dartisan(['redis:keys-audit']), 0);
+      await expectLater(
+        dartisan(['redis:keys-audit', '--limit=abc']),
+        throwsA(
+          isA<Exception>().having(
+            (e) => '$e',
+            'text',
+            contains('--limit must be an integer, got "abc"'),
+          ),
+        ),
+      );
       expect(await dartisan(['redis:cli', 'GET', '${prefix}c_forever']), 0);
       // Nothing for a connection that others share: said, not thrown.
       expect(await dartisan(['redis:cli', '--write', 'SELECT', '1']), 1);

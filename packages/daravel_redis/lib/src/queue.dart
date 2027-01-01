@@ -695,22 +695,18 @@ return held and 'held' or 'ended'
       1;
 
   @override
-  Future<int> size(String queue) async {
-    if (_stream) {
-      // Entries stay in the stream until deleted: ready and running jobs.
-      final (entries, delayed) = await (
-        client.command(['XLEN', _list(queue)]),
-        client.command(['ZCARD', _delayed(queue)]),
-      ).wait;
-      return (entries! as int) + (delayed! as int);
-    }
-    final (ready, delayed, reserved) = await (
-      client.command(['LLEN', _list(queue)]),
-      client.command(['ZCARD', _delayed(queue)]),
-      client.command(['ZCARD', _reserved(queue)]),
-    ).wait;
-    return (ready! as int) + (delayed! as int) + (reserved! as int);
-  }
+  Future<int> size(String queue) => _sum([
+    // Entries stay in the stream until deleted: ready and running jobs.
+    client.command([if (_stream) 'XLEN' else 'LLEN', _list(queue)]),
+    client.command(['ZCARD', _delayed(queue)]),
+    if (!_stream) client.command(['ZCARD', _reserved(queue)]),
+  ]);
+
+  /// The sum of what [counts] answer. The error of one is thrown as it is: a
+  /// record of futures wraps it, and nobody would see that Redis is away.
+  static Future<int> _sum(List<Future<Object?>> counts) async =>
+      (await Future.wait(counts))
+          .fold<int>(0, (sum, count) => sum + (count! as int));
 
   /// The first entry the group has not read yet, and its job's
   /// `available_at`.
