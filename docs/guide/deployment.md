@@ -1696,7 +1696,10 @@ and probes of both engines found them:
   `dart:io` writes `Status 418`). It answers an HTTP/1.0 request with
   `HTTP/1.1`; one that asks for `Connection: keep-alive` keeps its connection,
   any other is answered with `Connection: close`, where `dart:io` answers
-  `HTTP/1.0` and closes. `Content-Type` goes out as the response has it, as on
+  `HTTP/1.0` and closes. A streamed answer to HTTP/1.0 has no end but that of
+  the connection: one that breaks half way ends in order here, and its client
+  takes the part for the whole. `dart:io` resets the connection then, except
+  on Windows. `Content-Type` goes out as the response has it, as on
   `dart:io`. A response field value with a control character is an error of
   the route, answered with a `500`, as on `dart:io`; DEL is one of them here,
   where `dart:io` sends it. A body longer or shorter than its
