@@ -590,6 +590,14 @@ does not stop:
   cannot be read counts as not paused. On PostgreSQL a `LISTEN` that cannot
   be opened, or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
+- When a job fails because what it needs is away for now (the database, Redis,
+  and what you name with `exceptions.unavailable<T>()`), the worker waits
+  before it takes the next one: `--sleep`, and longer for each further job in a
+  row that fails so, as above. The job itself has used up a try. Without the
+  wait an outage of some seconds would use up every try of every job that is
+  queued elsewhere, on Redis for one. With `--stop-when-empty` the worker ends
+  there and leaves the others to the next one. Laravel's worker ends in both
+  cases, and its process manager starts it again.
 - A push that fails releases the unique-job lock it took, so the next dispatch
   of the unique job is not skipped. When the connection to the database was lost
   during the push, the job may be on the queue all the same, and a further

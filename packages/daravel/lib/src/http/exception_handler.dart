@@ -561,6 +561,10 @@ final class ExceptionHandler {
     );
   }
 
+  /// Whether [error] is one of [unavailable], or is around one.
+
+  bool isUnavailable(Object error) => _unavailableCause(error) != null;
+
   /// The error that means [unavailable]: [error], or what a package's error
   /// or a 503 of the framework (a session, a denylist) is around.
   Object? _unavailableCause(Object error) {
