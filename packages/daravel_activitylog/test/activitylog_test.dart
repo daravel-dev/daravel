@@ -928,6 +928,7 @@ void activitylogTests({String? databaseUrl}) {
           () =>
               Application.configure(basePath: dir.path)
                   .withActivityLog()
+                  .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
                   .withEnv(env(set))
                   .create(),
           commands: activitylogCommands,
