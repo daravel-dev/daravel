@@ -513,7 +513,9 @@ final class SqliteDriver
     }
     final result = _oneStatement(sql, () => _database.select(sql, values));
     _noteRan(sql);
-    _known[sql] ??= _Known();
+    if (_isSelect(sql)) {
+      _known[sql] ??= _Known();
+    }
     // sqlite3 wraps each row in an unmodifiable copy when iterated as a
     // map. Read the cells by position instead. As with Row[name], the last
     // column with a given name wins, in the first column's place.

@@ -362,6 +362,16 @@ void main() {
     expect((await driver.select(sql)).single['one'], 1);
   });
 
+  test('what is never kept takes no place of a kept one', () async {
+    const sql = 'SELECT 1 AS v';
+    await driver.select(sql);
+    await driver.select(sql);
+    for (var i = 0; i < 300; i++) {
+      await driver.select('PRAGMA foreign_keys /* $i */');
+    }
+    expect(driver.keptStatements, 1);
+  });
+
   test('many statements by turns: a bounded number is kept', () async {
     for (var round = 0; round < 3; round++) {
       for (var i = 0; i < 400; i++) {
