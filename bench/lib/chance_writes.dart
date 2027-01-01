@@ -533,7 +533,7 @@ final class WritesByChance implements Chance {
 
   /// [gave] without what orm.md says is another way: Laravel's `increment()`
   /// leaves `updated_at` of the model as it was, and its `detached` keeps the
-  /// keys of the rows before.
+  /// keys of the rows before. No order is asked of those rows either.
   static Object? _given(Object? gave) => switch (gave) {
     {'model': final Map<Object?, Object?> model, 'gave': final int _} => {
       ...gave,
@@ -543,9 +543,12 @@ final class WritesByChance implements Chance {
           if (name != 'updated_at') name,
       ],
     },
-    {'detached': final Map<Object?, Object?> detached} => {
+    {'detached': final Object detached} => {
       ...gave,
-      'detached': [...detached.values],
+      'detached': [
+        ...(detached is Map ? detached.values : detached as List)
+            .cast<Object>(),
+      ]..sort((a, b) => '$a'.compareTo('$b')),
     },
     _ => gave,
   };

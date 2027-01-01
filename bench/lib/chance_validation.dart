@@ -337,6 +337,10 @@ final class ValidationByChance implements Chance {
     if (sized && value is bool || sized && value == null) {
       return false;
     }
+    // PHP reads `{}` as it reads `[]`, and here `list` takes only a list.
+    if (value is Map && value.isEmpty && names.contains('list')) {
+      return false;
+    }
     final isWhole = value is List || value is Map;
     // Without `array`, the message speaks of what was sent.
     if (sized &&
