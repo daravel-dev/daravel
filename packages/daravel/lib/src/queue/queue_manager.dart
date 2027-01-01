@@ -1305,7 +1305,7 @@ final class JobProcessor {
     try {
       // The job is still reserved: a store that does not answer must not
       // hold it until another worker takes it.
-      await _giveBack(payload).timeout(const Duration(seconds: 5));
+      await _giveBack(payload).timeout(_releaseLimit);
     } on Object catch (error) {
       final later = payload.uniqueOwner != null && _unreleased.length < 1000;
       if (later) {
@@ -1341,24 +1341,20 @@ final class JobProcessor {
       return;
     }
     _releasing = true;
-    try {
-      for (final MapEntry(key: payload, value: since)
-          in _unreleased.entries.toList()) {
-        if (Clock.now().difference(since) < const Duration(hours: 1)) {
-          // One without an answer must not end the tries for good.
-          await _giveBack(payload).timeout(const Duration(seconds: 5));
-        }
-        _unreleased.remove(payload);
+    _unreleased.removeWhere((_, since) => _isTriedEnough(since));
+    final areAll = await _tryEach(_unreleased, (payload) async {
+      try {
+        await _giveBack(payload).timeout(_releaseLimit);
+        return true;
+      } on Object {
+        return false;
       }
-      _releasesFailed = 0;
-    } on Object {
-      _releasesFailed++;
-    } finally {
-      _releasing = false;
-      _releaseWait
-        ..reset()
-        ..start();
-    }
+    });
+    _releasesFailed = areAll ? 0 : _releasesFailed + 1;
+    _releasing = false;
+    _releaseWait
+      ..reset()
+      ..start();
   }
 
   /// How often [_recordThenFinish] and [_finish] try their transaction.
@@ -2472,11 +2468,11 @@ final class QueueManager {
       _waiting.putIfAbsent(key, () => locks);
     }
     await DatabaseManager.afterwards(
-      () {
-        if (identical(_waiting[key], locks)) {
-          _waiting.remove(key);
+      () async {
+        await CancellationToken.uncancellable(() => _release(locks));
+        if (locks.isLeft) {
+          _giveBackAgain(locks);
         }
-        return CancellationToken.uncancellable(() => _release(locks));
       },
       queries: [
         for (final store in {lockStore?.store, lockStore?.lockStore})
@@ -2492,12 +2488,13 @@ final class QueueManager {
   Future<void> _release(_DispatchLocks locks) async {
     await locks.release();
     final key = locks.uniqueKey;
-    if (locks._released || key == null) {
-      return;
-    }
-    if (_unreleased.length < 1000 || _unreleased.containsKey(locks)) {
+    if (key != null &&
+        !locks._released &&
+        (_unreleased.length < 1000 || _unreleased.containsKey(locks))) {
       _waiting.putIfAbsent(key, () => locks);
       _unreleased.putIfAbsent(locks, Clock.now);
+    } else if (identical(_waiting[key], locks)) {
+      _waiting.remove(key);
     }
   }
 
@@ -2533,27 +2530,24 @@ final class QueueManager {
     unawaited(
       Zone.root.run(() async {
         try {
-          for (final MapEntry(key: locks, value: since)
-              in _unreleased.entries.toList()) {
-            if (!locks._released &&
-                Clock.now().difference(since) < const Duration(hours: 1)) {
-              await _giveBack(locks);
-              if (!locks._released) {
-                _releasesFailed++;
-                _releaseWait
-                  ..reset()
-                  ..start();
-                return;
-              }
-            } else if (identical(_waiting[locks.uniqueKey], locks)) {
+          _unreleased.removeWhere((locks, since) {
+            final isOver = _isTriedEnough(since);
+            if (isOver && identical(_waiting[locks.uniqueKey], locks)) {
               _waiting.remove(locks.uniqueKey);
             }
-            _unreleased.remove(locks);
-          }
-          _releasesFailed = 0;
+            return isOver;
+          });
+          final areAll = await _tryEach(_unreleased, (locks) async {
+            await _giveBack(locks);
+            return locks._released;
+          });
+          _releasesFailed = areAll ? 0 : _releasesFailed + 1;
           _releaseWait
             ..stop()
             ..reset();
+          if (!areAll) {
+            _releaseWait.start();
+          }
         } finally {
           _releasing = false;
         }
@@ -2615,7 +2609,7 @@ final class QueueManager {
         ? const Duration(days: 365)
         : job.uniqueFor;
     if (_waiting[uniqueKey] case final left?) {
-      await _giveBackFirst(store, uniqueKey, left);
+      await _giveBackFirst(uniqueKey, left);
     }
     final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
@@ -2651,20 +2645,24 @@ final class QueueManager {
   /// Gives back the lock of [left] before another push takes that of its id.
   /// Not taken over with its owner: the job of a push that failed may be on
   /// the queue all the same, and gives back the lock of that owner when it
-  /// ends. A store that fails now fails the push, and [left] waits on.
-  Future<void> _giveBackFirst(
-    CacheRepository store,
-    String uniqueKey,
-    _DispatchLocks left,
-  ) async {
-    await left.unique!.release();
+  /// ends. A store that fails now, or does not answer, fails the push, and
+  /// [left] waits on.
+  Future<void> _giveBackFirst(String uniqueKey, _DispatchLocks left) async {
+    await left.unique!.release().timeout(_releaseLimit);
     left._released = true; // What still waits to give it back lets it be.
     if (identical(_waiting[uniqueKey], left)) {
       _waiting.remove(uniqueKey);
     }
     _unreleased.remove(left);
-    if (store.store case DatabaseStore(:final db, :final connection)) {
-      // A rollback of the transaction around this brings it back.
+    left.isLeft = true;
+    _giveBackAgain(left);
+  }
+
+  /// Gives back the lock of [left] once more when the transaction around this
+  /// rolls back, which brings it back in a database store. When that was an
+  /// inner one, this happens in the one around it, which may roll back too.
+  void _giveBackAgain(_DispatchLocks left) {
+    if (lockStore?.store case DatabaseStore(:final db, :final connection)) {
       db.afterRollbackAtOnceOn(connection, () {
         left._released = false;
         return _giveBack(left);
@@ -3771,6 +3769,44 @@ final class _Debounce {
   }
 }
 
+/// How long a lock store may take to give back a lock: one that does not
+/// answer must not hold up a job, a dispatch or the tries of other locks.
+const Duration _releaseLimit = Duration(seconds: 5);
+
+/// Whether a lock that is left [since] then is not tried any more.
+bool _isTriedEnough(DateTime since) =>
+    Clock.now().difference(since) >= const Duration(hours: 1);
+
+/// One round of tries to give back the locks that are [left], by since when
+/// they are: [giveBack] tells whether one is gone, and this whether each is.
+///
+/// Four beside each other, so one without an answer does not keep the others
+/// waiting. One that failed goes behind them. The round is over after eight of
+/// these: of a store that is away they tell enough.
+Future<bool> _tryEach<T extends Object>(
+  Map<T, DateTime> left,
+  Future<bool> Function(T lock) giveBack,
+) async {
+  final all = left.keys.toList().iterator;
+  var failed = 0;
+  Future<void> tries() async {
+    while (failed < 8 && all.moveNext()) {
+      final lock = all.current;
+      final isGone = await giveBack(lock);
+      final since = left.remove(lock);
+      if (!isGone) {
+        failed++;
+        if (since != null) {
+          left[lock] = since;
+        }
+      }
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 4; i++) tries()]);
+  return failed == 0;
+}
+
 /// The unique lock one dispatch holds until its push, and its debounce owner
 /// (G1.5): given back when the push fails or its transaction rolls back.
 final class _DispatchLocks {
@@ -3791,6 +3827,10 @@ final class _DispatchLocks {
   /// a job that is still to be pushed.
   bool isLost = false;
 
+  /// Whether its push failed and left the unique lock to a later one, which may
+  /// have given it back in a transaction.
+  bool isLeft = false;
+
   /// Whether there is nothing to give back: false again after a store that
   /// failed, which may still have the unique lock.
   bool _released = false;
@@ -3802,9 +3842,9 @@ final class _DispatchLocks {
     }
     _released = true;
     try {
-      await unique?.release();
+      await unique?.release().timeout(_releaseLimit);
       if (undoDebounce case final undo?) {
-        await CancellationToken.uncancellable(undo);
+        await CancellationToken.uncancellable(undo).timeout(_releaseLimit);
       }
     } on Object catch (error, stackTrace) {
       _released = unique == null; // A job has a unique lock or a debounce.

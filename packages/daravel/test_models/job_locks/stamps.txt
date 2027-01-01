@@ -1,0 +1,26 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/queue/queue_manager.dart
+  000000000000 QueueManager._pushFor: Unique.Commits Unique.RollsBack
+  000000000000 QueueManager._takeLocks: Unique.Take Unique.RollsBack
+  000000000000 QueueManager._rollBack: Unique.RollsBack
+  000000000000 QueueManager._giveBack: Unique.Release
+  000000000000 QueueManager._release: Unique.Unreleased
+  000000000000 QueueManager._releaseAgain: Unique.LeftAgain
+  000000000000 QueueManager._acquireUnique: Unique.Take
+  000000000000 QueueManager._giveBackFirst: Unique.Take
+  000000000000 QueueManager._giveBackAgain: Unique.Take
+  000000000000 QueueManager._pushHeld: Unique.Push
+  000000000000 JobProcessor._release: Unique.Again
+  000000000000 JobProcessor._finish: Unique.Done Unique.Ask Unique.Free Unique.Remove
+  000000000000 JobProcessor._isLost: Unique.Ask
+  000000000000 JobProcessor._giveBackIfGone: Unique.Again Unique.Done
+  000000000000 JobProcessor._giveBack: Unique.Release
+  000000000000 JobProcessor._releaseUnique: Unique.Unreleased
+  000000000000 JobProcessor._releaseAgain: Unique.LeftAgain
+  000000000000 JobProcessor._recordThenFinish: Unique.Done Unique.Remove
+  000000000000 _tryEach: Unique.LeftAgain
+packages/daravel/lib/src/queue/job.dart
+  000000000000 WithoutOverlapping.handle: Overlap.Take Overlap.Ends Overlap.TimedOut
+  000000000000 WithoutOverlapping._release: Overlap.Ends

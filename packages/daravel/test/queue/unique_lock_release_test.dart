@@ -32,8 +32,14 @@ final class _Locks implements CacheStore {
   final MemoryStore _inner = MemoryStore();
   bool down = false;
 
-  /// The first lock that was asked for, with the prefix of the store.
-  String? first;
+  /// The locks whose part of the store takes none back: it fails, or, when it
+  /// is [silent], does not answer.
+  RegExp? broken;
+  bool silent = false;
+
+  /// The locks that were asked for, with the prefix of the store.
+  final List<String> asked = [];
+  String get first => asked.first;
 
   /// Whether it goes away once it has taken a lock, before it says so.
   bool losesAnswer = false;
@@ -48,7 +54,7 @@ final class _Locks implements CacheStore {
   StateScope get scope => _inner.scope;
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
-    first ??= name;
+    asked.add(name);
     final taken = _ask(() => _inner.acquireLock(name, owner, ttl));
     if (losesAnswer) {
       down = true;
@@ -60,8 +66,19 @@ final class _Locks implements CacheStore {
   @override
   Future<bool> releaseLock(String name, String owner) async {
     await stalls?.future;
+    if (broken?.hasMatch(name) ?? false) {
+      await (silent ? Completer<void>().future : null);
+      throw StateError('this part of the lock store is down');
+    }
     return _ask(() => _inner.releaseLock(name, owner));
   }
+
+  /// Whether another process gets the lock of [id].
+  Future<bool> takes(String id) => _inner.acquireLock(
+    asked.firstWhere((name) => name.endsWith(id)),
+    'other',
+    const Duration(hours: 1),
+  );
 
   @override
   Future<void> forceReleaseLock(String name) =>
@@ -194,9 +211,9 @@ void main() {
 
   group('a push fails and the store is down then:', () {
     /// Whether another process gets the lock.
-    Future<bool> isFree() async {
+    Future<bool> isFree([String? id]) async {
       await pumpEventQueue();
-      final key = locks.first!;
+      final key = locks.asked.firstWhere((name) => name.endsWith(id ?? ''));
       if (!await locks.acquireLock(key, 'other', const Duration(hours: 1))) {
         return false;
       }
@@ -315,20 +332,105 @@ void main() {
 
     test('a later owner keeps the lock', () async {
       await outage();
-      await locks.forceReleaseLock(locks.first!);
+      await locks.forceReleaseLock(locks.first);
       expect(
-        await locks.acquireLock(
-          locks.first!,
-          'other',
-          const Duration(hours: 1),
-        ),
+        await locks.acquireLock(locks.first, 'other', const Duration(hours: 1)),
         isTrue,
       );
       await push(10);
       await pumpEventQueue();
       expect(await push(2), isNull);
     });
+
+    test('the next dispatch of the id fails after five seconds without an '
+        'answer, and the one after it is queued', () async {
+      await outage();
+      final stalls = locks.stalls = Completer<void>();
+      await expectLater(
+        push(2).timeout(const Duration(seconds: 15), onTimeout: () => 'waits'),
+        throwsA(isA<TimeoutException>()),
+      );
+      locks.stalls = null;
+      stalls.complete();
+      expect(await push(3), isNotNull);
+      await workOne();
+      expect(ran, [3]);
+      expect(await isFree(), isTrue);
+    });
+
+    test('a try without an answer is not the last', () async {
+      await outage();
+      locks.stalls = Completer<void>();
+      await workOne();
+      locks.stalls = null;
+      await Future<void>.delayed(const Duration(milliseconds: 5100));
+      expect(await isFree(), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await workOne();
+      expect(await isFree(), isTrue);
+    });
+
+    test('a dispatch of the id that comes during a try waits for it', () async {
+      await outage();
+      final stalls = locks.stalls = Completer<void>();
+      await workOne();
+      final second = push(2);
+      await pumpEventQueue();
+      stalls.complete();
+      expect(await second, isNotNull);
+      expect(await push(3), isNull);
+    });
+
+    for (final silent in [false, true]) {
+      test(
+        'one lock that the store ${silent ? 'does not answer for' : 'does '
+                  'not take back'} leaves the others their try',
+        () async {
+          locks.broken = RegExp('');
+          dying.refuses = () {};
+          await expectLater(push(1), throwsStateError);
+          await expectLater(push(10), throwsStateError);
+          locks
+            ..broken = RegExp('daily')
+            ..silent = silent;
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+          await workOne();
+          expect(await isFree('report 10'), isTrue);
+          expect(await locks.takes('daily'), isFalse);
+        },
+      );
+    }
   });
+
+  for (final silent in [false, true]) {
+    test('the locks of two finished jobs are left, and the store '
+        '${silent ? 'does not answer for' : 'does not take back'} the one: '
+        'the other is given back', () async {
+      await boot('database');
+      await push(1);
+      await push(10);
+      during[1] = () async => locks.broken = RegExp('');
+      await workOne();
+      await workOne(); // Tries the first one again.
+      expect(ran, [1, 10]);
+      locks
+        ..broken = RegExp('daily')
+        ..silent = silent;
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
+      await workOne();
+      await pumpEventQueue();
+      expect(await push(10), isNotNull);
+      expect(await push(2), isNull);
+      if (silent) {
+        return;
+      }
+      locks.broken = null;
+      await Future<void>.delayed(const Duration(milliseconds: 4100));
+      await workOne();
+      await pumpEventQueue();
+      expect(await push(2), isNotNull);
+    });
+  }
 
   for (final fails in [false, true]) {
     test('the store is down as the job ${fails ? 'fails' : 'is done'}: it is '
@@ -400,14 +502,15 @@ void main() {
     expect(await push(2), isNotNull);
   });
 
-  test('a push that failed left its lock in the database: a rollback of the '
-      'next dispatch brings it back, and it is given back', () async {
+  Future<List<Object?>> owners() => app.run(
+    () async => [
+      for (final row in await DB.table('cache_locks').get()) row['owner'],
+    ],
+  );
+
+  /// A push that fails and leaves its lock in the database: its owner.
+  Future<Object?> leavesALock() async {
     await boot('dying', store: 'database');
-    Future<List<Object?>> owners() => app.run(
-      () async => [
-        for (final row in await DB.table('cache_locks').get()) row['owner'],
-      ],
-    );
     await app.run(
       () => DB.statement(
         'CREATE TRIGGER keeps BEFORE DELETE ON cache_locks '
@@ -419,7 +522,12 @@ void main() {
     dying.refuses = null;
     final left = (await owners()).single;
     await app.run(() => DB.statement('DROP TRIGGER keeps'));
+    return left;
+  }
 
+  test('a push that failed left its lock in the database: a rollback of the '
+      'next dispatch brings it back, and it is given back', () async {
+    final left = await leavesALock();
     List<Object?>? during;
     await app.run(
       () => expectLater(
@@ -439,6 +547,46 @@ void main() {
     expect(await owners(), isEmpty);
     expect(await push(3), isNotNull);
   });
+
+  for (final (commits, again) in [
+    (true, false),
+    (false, false),
+    (true, true),
+    (false, true),
+  ]) {
+    test('so it is when that was in an inner transaction, and the outer one '
+        '${commits ? 'commits' : 'rolls back too'}'
+        '${again ? ', with another dispatch of the id' : ''}', () async {
+      final left = await leavesALock();
+      const no = FormatException('no');
+      final outer = app.run(
+        () => DB.transaction(() async {
+          await expectLater(
+            DB.transaction(() async {
+              await Queue.push(const Report(2));
+              throw no;
+            }),
+            throwsFormatException,
+          );
+          if (again) {
+            await Queue.push(const Report(3));
+          }
+          if (!commits) {
+            throw no;
+          }
+        }),
+      );
+      await (commits ? outer : expectLater(outer, throwsFormatException));
+      await pumpEventQueue();
+      final queued = [if (commits && again) 3];
+      final now = await owners();
+      expect(now, hasLength(queued.length));
+      expect(now, isNot(contains(left)));
+      await workOne();
+      expect(ran, queued);
+      expect(await push(4), isNotNull);
+    });
+  }
 
   test('queue and locks in one database: one transaction', () async {
     await boot('database', store: 'database');
