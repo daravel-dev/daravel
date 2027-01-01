@@ -109,14 +109,15 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:6076a305372f -->
+<!-- sha256:e3ccb5293425 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
   mailable dengan `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini
   mengikuti `queue` dan `connection`-nya, dan `queue` juga `delay`-nya, seperti yang sudah berlaku
-  untuk `send`; sebelumnya mail langsung masuk ke queue default. Nama di panggilannya sendiri
-  didahulukan: `queue(mail, queue: 'default')` mempertahankan cara lama.
+  untuk `send`; sebelumnya mail langsung masuk ke queue default. Yang disebut di panggilannya
+  sendiri didahulukan, masing-masing untuk dirinya: dengan `queue: 'default'` saja, `connection` dan
+  `delay` milik mailable tetap berlaku.
 - **Periksa apa yang berjalan selama aplikasi down**
   (`git grep -nE "dartisan(\.dart)? +(down|up)\b|command\('(down|up)\b"`). Setelah `dartisan down`,
   queue worker menyelesaikan job-nya dan tidak mengambil yang baru, dan task terjadwal yang jatuh

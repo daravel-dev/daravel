@@ -951,7 +951,7 @@ panjangnya: `character varying(100)` bukan `character varying(255)`, dan
 membuka command ini (command ini membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:455e811be6a1 -->
+<!-- sha256:15a92609aa80 -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:
@@ -1042,7 +1042,7 @@ database.
   belakangnya. Di MySQL begitu juga setelah tabelnya dibaca; sebelum itu ia
   langsung berjalan dan penyalinan berhenti dengan error. Jangan memigrasi
   sumber selama itu. Koneksi sumber yang putus mengakhiri penyalinan, dan
-  target tetap seperti semula; `idle_in_transaction_session_timeout` di
+  baris target tetap seperti semula; `idle_in_transaction_session_timeout` di
   PostgreSQL harus lebih lama daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover

@@ -97,7 +97,8 @@ Look at these first. No compiler and no start reports them:
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` for one with
   `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
   `connection`, and `queue` by its `delay` too, as `send` did already; they used the default queue at
-  once. A name in the call itself goes before it: `queue(mail, queue: 'default')` keeps the old way.
+  once. What the call itself names goes before it, each for itself: with `queue: 'default'` alone the
+  mailable's `connection` and `delay` still hold.
 - **Look at what runs while the application is down**
   (`git grep -nE "dartisan(\.dart)? +(down|up)\b|command\('(down|up)\b"`). After `dartisan down` a queue
   worker finishes its job and takes no new one, and a scheduled task that is due is skipped and not

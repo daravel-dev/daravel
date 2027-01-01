@@ -974,7 +974,7 @@ databases.
   every query of that table waits behind it. So it is on MySQL once the table
   was read; before that it goes through and ends the copy with an error. Do
   not migrate the source meanwhile. A source connection that is lost ends the
-  copy, and the target stays as it was; an
+  copy, and the rows of the target stay as they were; an
   `idle_in_transaction_session_timeout` of PostgreSQL has to be longer than
   one chunk takes to write.
 
