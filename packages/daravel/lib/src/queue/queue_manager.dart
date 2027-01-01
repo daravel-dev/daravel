@@ -1345,7 +1345,8 @@ final class JobProcessor {
       for (final MapEntry(key: payload, value: since)
           in _unreleased.entries.toList()) {
         if (Clock.now().difference(since) < const Duration(hours: 1)) {
-          await _giveBack(payload);
+          // One without an answer must not end the tries for good.
+          await _giveBack(payload).timeout(const Duration(seconds: 5));
         }
         _unreleased.remove(payload);
       }

@@ -517,6 +517,22 @@ void main() {
     expect(await push(2), isNotNull);
   });
 
+  test('nor does it answer the next try: the one after that gives the lock '
+      'back', () async {
+    await boot('database');
+    await push(1);
+    during[1] = () async => locks.stalls = Completer<void>();
+    await workOne();
+    await workOne(); // Tries again, and hears nothing.
+    locks.stalls = null;
+    await Future<void>.delayed(const Duration(milliseconds: 5100));
+    expect(await push(2), isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 2100));
+    await workOne();
+    await pumpEventQueue();
+    expect(await push(3), isNotNull);
+  });
+
   test('a skipped dispatch is told at notice level once an hour', () async {
     await boot('memory');
     Clock.fake(DateTime.utc(2026, 12, 23, 8));
