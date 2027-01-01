@@ -3376,8 +3376,8 @@ final class QueueWorker {
           }
           sinceAsked.reset();
         }
-        if (_running && _stop) {
-          // Stopped meanwhile: a long job would be cut off with the process.
+        if (_paused || _running && _stop) {
+          // Meanwhile. A long job would be cut off with the process that stops.
           return false;
         }
         final job = await driver.pop(queue);

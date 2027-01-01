@@ -217,6 +217,29 @@ void main() {
     expect(await manager.connection('memory').size('default'), 1);
   });
 
+  test('a worker paused while it asks takes no job', () async {
+    final app = await boot(cacheDriver);
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final late = shared.late = Completer<void>();
+    final worker = QueueWorker(manager);
+    final found = worker.runNextJob(
+      manager.connection(),
+      const WorkerOptions(),
+    );
+    await until(() => shared.looks == 1, 'the look');
+    worker.pause();
+    late.complete();
+    expect(await found, isFalse);
+    expect(_Ping.handled, 0);
+
+    worker.resume();
+    expect(
+      await worker.runNextJob(manager.connection(), const WorkerOptions()),
+      isTrue,
+    );
+  });
+
   test('a worker told to stop while a queue answers asks nothing '
       'more', () async {
     final app = await boot(cacheDriver);
