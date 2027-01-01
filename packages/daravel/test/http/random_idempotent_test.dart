@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -139,6 +140,7 @@ final class _Course {
   Future<void> _run() async {
     final answers = <int, Response>{};
     final open = <int>{};
+    final ordered = <int, String>{};
     var next = 0;
     // Nothing in a course waits for the machine: what comes is there at once.
     Future<void> settle() async {
@@ -153,6 +155,7 @@ final class _Course {
     void come(String body) {
       final who = next++;
       open.add(who);
+      ordered[who] = body;
       _tell('$who comes');
       unawaited(
         app
@@ -231,7 +234,8 @@ final class _Course {
           response.status == 201) {
         seen.add('replayed');
         bodies.add(text);
-        expect(text, isNot(contains('coffee')), reason: _why('of another'));
+        final of = (jsonDecode(text) as Map<String, Object?>)['order'];
+        expect(ordered[of], ordered[who], reason: _why('$who has that of $of'));
       } else {
         seen.add(switch (response.status) {
           201 => 'answered',
