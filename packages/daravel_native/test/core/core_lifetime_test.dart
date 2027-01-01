@@ -89,10 +89,14 @@ Future<void> _closeAndSpeak((int, SendPort, String) at) async {
     scheduleMicrotask(() => told.send((before, core.holdsIsolate)));
   });
   var taken = 0;
-  while (true) {
+  // Once is not enough: the buffers of the system grow for a while, and would
+  // take what the socket has left.
+  for (var refused = 0; refused < 10; refused++) {
     final n = socket.write(Uint8List(1 << 18));
-    if (n == 0) break;
-    taken += n;
+    if (n > 0) {
+      taken += n;
+      refused = -1;
+    }
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   told.send(taken);
