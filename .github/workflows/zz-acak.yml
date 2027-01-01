@@ -1,0 +1,37 @@
+name: zz requests by chance, many seeds
+
+on:
+  push:
+    branches: [zz-acak-138]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  chance:
+    name: ${{ matrix.database }} seed ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, pgsql, mysql]
+        seed: [5101, 5202, 5303, 5404]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Daravel beside Laravel
+        env:
+          SEED: ${{ matrix.seed }}
+          DATABASES: ${{ matrix.database }}
+          VERSIONS: "13"
+          CASES: "4000"
+          SECONDS_EACH: "1200"
+        run: |
+          status=0
+          bash bench/interop/by_chance.sh 2>&1 | tee "$RUNNER_TEMP/out.txt" || status=$?
+          echo "ZZ PASS $(grep -c PASS "$RUNNER_TEMP/out.txt" || true) FAIL $(grep -c FAIL "$RUNNER_TEMP/out.txt" || true)"
+          exit $status
