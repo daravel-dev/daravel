@@ -303,6 +303,18 @@ void main() {
           {'user': 'array', 'user.note': 'exclude_if:type,a|string'},
           {'user': <String, Object?>{}},
         ),
+        'a rule below a second wildcard that meets nothing: nor for that one '
+            '(Laravel gives the whole element)': (
+          {
+            'items': [
+              {'admin': true},
+            ],
+          },
+          {'items.*': 'array', 'items.*.tags.*': 'string'},
+          {
+            'items': [<String, Object?>{}],
+          },
+        ),
         'three levels': (
           {
             'a': {

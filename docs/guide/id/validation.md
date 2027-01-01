@@ -662,7 +662,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:731d23f05340 -->
+<!-- sha256:4f0f2604b932 -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -717,8 +717,11 @@ batas yang diketahui:
 - **`validated()`** menjaga posisi elemen di list: dengan rule untuk `items.1`
   saja hasilnya `[null, …]`, sedangkan Laravel memberi map dengan key `1`. Anak
   yang ditinggalkan oleh `exclude_if` atau sejenisnya tidak membuka sisa
-  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Error di bawah
-  wildcard datang menurut urutan elemennya.
+  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Begitu pula rule
+  di bawah `*` kedua yang tidak menemukan apa-apa: dengan `items.*` sebagai
+  `array` dan `items.*.tags.*`, item yang dikirim tanpa `tags` kehilangan key
+  lainnya di sini, sedangkan Laravel meneruskannya. Error di bawah wildcard
+  datang menurut urutan elemennya.
 - **Key seperti `a*b`** adalah key itu sendiri. Hanya bagian `*` yang utuh
   adalah wildcard.
 

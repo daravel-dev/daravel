@@ -667,8 +667,11 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
 - **`validated()`** keeps the place of an element in a list: with a rule for
   `items.1` alone it gives `[null, …]`, where Laravel gives a map with the key
   `1`. A child that `exclude_if` or one of its kind leaves out does not open
-  the rest of its parent, as it does in Laravel; `exclude` does. The errors
-  under a wildcard come in the order of the elements.
+  the rest of its parent, as it does in Laravel; `exclude` does. Nor does a
+  rule below a second `*` that meets nothing: with `items.*` as `array` and
+  `items.*.tags.*`, an item sent without `tags` loses its other keys here,
+  while Laravel passes them on. The errors under a wildcard come in the order
+  of the elements.
 - **A key such as `a*b`** is that key. Only a whole part `*` is a wildcard.
 
 ### Placeholders are read from the template only
