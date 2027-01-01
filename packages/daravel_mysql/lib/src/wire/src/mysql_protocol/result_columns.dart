@@ -59,6 +59,9 @@ final class ResultColumns {
     return data.getInt64(at + _packed.length - 8, Endian.host) == _lastWord;
   }
 
+  /// How many there are, as a result has it.
+  late final BigInt count = BigInt.from(packets.length);
+
   /// For each column whether [readTextRow] gives its bytes.
   late final List<bool> binary = [
     for (final column in packets) columnShouldBeBinary(column),

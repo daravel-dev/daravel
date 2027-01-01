@@ -40,6 +40,20 @@ void main() {
     expect(limit.isRunning, isFalse);
   });
 
+  test('a command ends with the method it began with, named once more', () {
+    // Two tear-offs of one method are equal, and need not be one object.
+    final limit = make();
+    final times = <int>[];
+    final begun = times.clear;
+    final ended = times.clear;
+    limit.begin(const Duration(minutes: 5), begun);
+    limit.end(ended);
+    expect(limit.isRunning, isFalse);
+    limit.begin(const Duration(minutes: 5), begun);
+    limit.end(() {});
+    expect(limit.isRunning, isTrue);
+  });
+
   test('a shorter limit than the one before is not late', () async {
     final limit = make();
     void passed() {}

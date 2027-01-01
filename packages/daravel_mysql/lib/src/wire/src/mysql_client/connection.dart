@@ -1422,7 +1422,7 @@ class MySQLConnection {
           return null;
         }
         values = _StmtParams.of(this, params);
-        stmt = _knownStmt((false, query, values.key));
+        stmt = _knownStmt(_StmtKey(query, values.key));
         if (stmt == null) {
           return null;
         }
@@ -2430,7 +2430,7 @@ class MySQLConnection {
     List<dynamic> params,
   ) async {
     final values = _StmtParams.of(this, params);
-    final key = (iterable, query, values.key);
+    final key = _StmtKey(query, values.key, iterable: iterable);
     if (_knownStmt(key) case final known?) {
       return (known, values);
     }
@@ -3919,9 +3919,28 @@ class _NamedParamConversionResult {
   const _NamedParamConversionResult(this.query, this.paramNames);
 }
 
-/// Daravel: what an auto-prepared statement is kept by: whether its rows are
-/// streamed, the SQL, and the types of the parameters.
-typedef _StmtKey = (bool, String, String);
+/// Daravel: what an auto-prepared statement is kept by: the SQL, the types of
+/// the parameters, and whether its rows are streamed.
+final class _StmtKey {
+  _StmtKey(this.query, this.types, {this.iterable = false});
+
+  final String query;
+  final String types;
+  final bool iterable;
+
+  /// Of the hashes that the texts keep: that of a record goes through the
+  /// runtime for each part.
+  @override
+  int get hashCode =>
+      (query.hashCode * 31 + types.hashCode) * 2 + (iterable ? 1 : 0);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _StmtKey &&
+      other.query == query &&
+      other.types == types &&
+      other.iterable == iterable;
+}
 
 /// Daravel: the parameters of a statement as they are sent.
 final class _StmtParams {
@@ -3945,8 +3964,13 @@ final class _StmtParams {
   /// The code of the type of each of [values].
   final Uint8List types;
 
-  /// The same as one character each.
-  late final String key = String.fromCharCodes(types);
+  /// The same as one character each: asked once, to find the statement.
+  String get key =>
+      types.length == 1 ? _ofOne[types[0]] : String.fromCharCodes(types);
+
+  /// Of a single parameter, as most reads have it.
+  static final List<String> _ofOne =
+      List.generate(256, String.fromCharCode, growable: false);
 }
 
 /// Daravel: the turn of a command on its connection.
@@ -4044,7 +4068,7 @@ final class _BufferedReply implements _Reply {
   /// it.
   final _Turn? turn;
 
-  late final Completer<IResultSet> _result = Completer<IResultSet>();
+  final Completer<IResultSet> _result = Completer<IResultSet>();
   Future<IResultSet> get future => _result.future;
 
   /// Whether the server has answered, or cannot any more.
@@ -4295,7 +4319,7 @@ final class _BufferedReply implements _Reply {
     if (batch == null) {
       stmt?._columns = columns;
     }
-    final count = BigInt.from(columns.packets.length);
+    final count = columns.count;
     final IResultSet result = binary
         ? PreparedStmtResultSet._(
             resultSetPacket: MySQLPacketBinaryResultSet(
@@ -4593,7 +4617,7 @@ final class ReadBatch implements _Reply {
   bool add(BatchedRead read) {
     final values = _StmtParams.of(_connection, read.params);
     final stmt =
-        _connection._knownStmt((false, read.query, values.key), at: _since);
+        _connection._knownStmt(_StmtKey(read.query, values.key), at: _since);
     if (stmt == null ||
         stmt._columns == null ||
         stmt.numOfParams != read.params.length) {
