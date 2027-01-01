@@ -829,8 +829,10 @@ final class MemoryQueue
     });
   }
 
+  /// Ends every wait, whose timer would keep the process alive: a worker beside
+  /// the one that stops looks for a job once more, and waits again.
   @override
-  Future<void> stopWaiting() async {}
+  Future<void> stopWaiting() async => [..._waiting.keys].forEach(_wake);
 
   @override
   Future<QueuedJob?> pop(String queue) async {
@@ -1204,6 +1206,10 @@ final class DatabaseQueue
   /// would leave a listener behind on the same future.
   final Set<Completer<void>> _untilSubscribed = {};
 
+  /// The ends of all waits, which [stopWaiting] brings about: a timer that is
+  /// left would keep the process alive.
+  final Set<Completer<void>> _untilOver = {};
+
   /// Counts [stopWaiting]: what was being opened before the last is not used.
   int _stops = 0;
 
@@ -1221,7 +1227,11 @@ final class DatabaseQueue
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
     // From here on: the server may take long to answer, or never do so.
     final over = Completer<void>();
-    final timer = Timer(maxWait, over.complete);
+    _untilOver.add(over);
+    final timer = Timer(maxWait, () {
+      _untilOver.remove(over);
+      over.complete();
+    });
     final waiter = Completer<void>();
     final subscribed = Completer<void>();
     try {
@@ -1247,6 +1257,7 @@ final class DatabaseQueue
       await Future.any([waiter.future, over.future]);
     } finally {
       timer.cancel();
+      _untilOver.remove(over);
       _untilSubscribed.remove(subscribed);
       for (final queue in queues) {
         _waiting[queue]?.remove(waiter);
@@ -1332,6 +1343,10 @@ final class DatabaseQueue
     _stops++;
     _listenDeadline?.cancel();
     _subscribed();
+    for (final over in _untilOver) {
+      over.complete();
+    }
+    _untilOver.clear();
     _listenAfter = null;
     _notifiable = true;
     await _dropNotifications();

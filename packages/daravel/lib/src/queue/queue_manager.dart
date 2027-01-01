@@ -3339,20 +3339,17 @@ final class QueueWorker {
     if (_errors > 0) {
       return _idleFor(_jittered(options.sleep, _errors));
     }
+    if (driver is! WakeableQueueDriver || queues.isEmpty) {
+      return _idleFor(sleep);
+    }
     final idle = _idle = Completer<void>();
     try {
-      try {
-        await Future.any([
-          if (driver is WakeableQueueDriver && queues.isNotEmpty)
-            driver.waitForWork(queues, sleep)
-          else
-            Future<void>.delayed(sleep),
-          idle.future,
-        ]);
-      } on Object catch (error, stackTrace) {
-        // The wake-up connection (a LISTEN) could not be opened: sleep.
-        _failed('Could not wait for jobs', error, stackTrace);
-        await Future.any([Future<void>.delayed(options.sleep), idle.future]);
+      await Future.any([driver.waitForWork(queues, sleep), idle.future]);
+    } on Object catch (error, stackTrace) {
+      // The wake-up connection (a LISTEN) could not be opened: sleep.
+      _failed('Could not wait for jobs', error, stackTrace);
+      if (!idle.isCompleted) {
+        await _idleFor(options.sleep);
       }
     } finally {
       _idle = null;
@@ -3367,11 +3364,17 @@ final class QueueWorker {
     return wait < sleep ? sleep : wait;
   }
 
-  /// Waits for [wait], or until [stop].
+  /// Waits for [wait], or until [stop]: the timer goes either way, which would
+  /// keep the process of a worker that has stopped alive.
   Future<void> _idleFor(Duration wait) async {
-    final idle = _idle = Completer<void>();
-    await Future.any([Future<void>.delayed(wait), idle.future]);
-    _idle = null;
+    _idle = Completer<void>();
+    final timer = Timer(wait, _wakeIdle);
+    try {
+      await _idle!.future;
+    } finally {
+      timer.cancel();
+      _idle = null;
+    }
   }
 
   /// Counts an error of the outage under way and reports it.
