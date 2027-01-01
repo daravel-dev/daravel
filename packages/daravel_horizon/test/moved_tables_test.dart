@@ -179,6 +179,8 @@ void _tests(TestServer server) {
   test(
     'db:transfer creates nothing on a connection it was not given',
     () async {
+      // Nobody has made a table there: the source is empty, and is there.
+      expect(await at(_main, tablesOn), isEmpty);
       final target = await server.database(dir);
       final (code, out) = await runCommand(DbTransferCommand(createApp), [
         '--from=main',
