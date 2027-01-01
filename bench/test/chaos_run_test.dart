@@ -64,8 +64,18 @@ void main() {
   test('a Redis that answers while ours has ended is not ours', () async {
     final programs = folder();
     for (final (name, does) in [
-      ('valkey-server', 'exit 1'),
-      ('valkey-cli', 'sleep 0.2; echo PONG'),
+      ('valkey-server', r'echo $$ >"${0%/*}/pid"; exit 1'),
+      // The other one answers once ours has ended, and not after a fixed time.
+      (
+        'valkey-cli',
+        r'''
+pid="${0%/*}/pid"
+for i in $(seq 1000); do
+  [ -s "$pid" ] && [ ! -d "/proc/$(cat "$pid")" ] && break
+  sleep 0.01
+done
+echo PONG''',
+      ),
     ]) {
       final file = File('${programs.path}/$name')
         ..writeAsStringSync('#!/bin/sh\n$does\n');
