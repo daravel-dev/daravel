@@ -3230,7 +3230,7 @@ final class QueueWorker {
     final maxTime = options.maxTime;
     bool isOver() =>
         maxTime != null &&
-        maxTime > Duration.zero &&
+        maxTime != Duration.zero &&
         DateTime.now().toUtc().difference(started) >= maxTime;
     // Jobs in a row that could not reach what they need.
     var away = 0;
@@ -3244,7 +3244,7 @@ final class QueueWorker {
           processed++;
         }
         final maxJobs = options.maxJobs;
-        if (maxJobs != null && maxJobs > 0 && processed >= maxJobs ||
+        if (maxJobs != null && maxJobs != 0 && processed >= maxJobs ||
             isOver()) {
           break;
         }
