@@ -2005,6 +2005,8 @@ top projectEnvValue(1) required String
 top pruneBackups function -> List<String>
 top pruneBackups(0) required String
 top pruneBackups(1) required int
+top pruneBackups(database:) optional String?
+top pruneBackups(made:) optional String?
 top pubDevHasVersion function -> Future<bool>
 top pubDevHasVersion(0) required String
 top pubDevHasVersion(1) required String

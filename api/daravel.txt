@@ -12059,10 +12059,6 @@ member PostgresSchemaGrammar.compileChange(1) required ColumnDefinition
 member PostgresSchemaGrammar.compileColumns method -> String
 member PostgresSchemaGrammar.compileCreate method -> List<String>
 member PostgresSchemaGrammar.compileCreate(0) required Blueprint
-member PostgresSchemaGrammar.compileDrop method -> String
-member PostgresSchemaGrammar.compileDrop(0) required String
-member PostgresSchemaGrammar.compileDropIfExists method -> String
-member PostgresSchemaGrammar.compileDropIfExists(0) required String
 member PostgresSchemaGrammar.compileForeignKeys method -> String
 member PostgresSchemaGrammar.compileGeneratedColumns method -> String
 member PostgresSchemaGrammar.compileListTables method -> String
