@@ -586,8 +586,10 @@ final class DatabaseTransfer {
   }
 
   /// Has MySQL go on after the last ids of the source ([counters]) before a row
-  /// is copied. It takes the id of an insert before that waits for the copy: a
-  /// row that comes as it ends had the id of a deleted one otherwise.
+  /// is copied, where the last row is gone there. It takes the id of an insert
+  /// before that waits for the copy: a row that comes as it ends had the id of a
+  /// deleted one otherwise. Everywhere else the rows do it, and nobody waits for
+  /// the lock of an `ALTER TABLE`, as long as somebody reads the table.
   Future<void> _countBefore(
     List<String> tables,
     Map<String, Map<String, _LastGiven>> counters,
@@ -599,6 +601,11 @@ final class DatabaseTransfer {
         if (last == null ||
             last.down ||
             last.id < await _nextOfMySql(target, table)) {
+          continue;
+        }
+        final rows = await _rowsOf(table, tables.toSet());
+        final highest = await rows().max(column.name);
+        if (highest != null && last.id <= _bigint(highest)) {
           continue;
         }
         try {

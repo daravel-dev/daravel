@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -240,6 +241,38 @@ void main() {
     },
     skip: noMysql,
   );
+
+  test('MySQL: no ALTER TABLE waits for somebody who reads the target where '
+      'the last row of the source is there', () async {
+    final source = open(memory);
+    final target = open(mysql), other = open(mysql);
+    await make(source);
+    await make(target);
+    for (final name in const [some, none]) {
+      await source.table(name).insert([
+        for (var i = 1; i <= 5; i++) {'name': '$i'},
+      ]);
+      // A gap is none for the next id.
+      await source.table(name).where('id', 2).delete();
+    }
+    final asked = <String>[];
+    target.listen((query) => asked.add(query.sql));
+    late Future<TransferReport> copied;
+    Object? error;
+    await other.transaction(() async {
+      await other.table(some).count();
+      copied = copy(source, target);
+      try {
+        await copied.timeout(const Duration(seconds: 15));
+      } on TimeoutException catch (late) {
+        error = late;
+      }
+    });
+    expect((await copied).notes, isEmpty);
+    expect(error, isNull);
+    expect(asked.where((sql) => sql.startsWith('ALTER TABLE')), isEmpty);
+    expect(await next(target), [6, 6, 1]);
+  }, skip: noMysql);
 
   test('MySQL: a copy that is refused leaves the next id', () async {
     final source = await used(open(memory));
