@@ -151,7 +151,9 @@ final class DatabaseTransfer {
   ///
   /// Called inside a transaction of the caller on [source], it reads as that
   /// transaction does: with PostgreSQL's default, `READ COMMITTED`, each query
-  /// sees what was written before it, and the tables are not of one moment.
+  /// sees what was written before it, and the tables are not of one moment. Nor
+  /// are they kept from a `TRUNCATE` there: `LOCK TABLE ... IN ACCESS SHARE
+  /// MODE` does that, before the first query of the transaction.
   Future<TransferReport> run({bool dryRun = false}) async {
     final report = TransferReport();
     if (migrate && !dryRun) {
