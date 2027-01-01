@@ -1,0 +1,202 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/lock_time.dart';
+
+/// Courses of the model of `RouteEntry.idempotent()`
+/// (`test_models/idempotent`) in which a run could lose what keeps a repeat
+/// from running too, though its node lived and the store answered.
+///
+/// The locks last 100 ms, which `idempotent()` itself refuses, so the
+/// middleware is named directly. They end by the frozen [Clock].
+void main() {
+  late Application app;
+  late _Store store;
+  late int runs;
+
+  /// What the first handler waits for.
+  late Completer<void> gate;
+
+  setUp(() async {
+    runs = 0;
+    gate = Completer<void>();
+    store = _Store();
+    app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'LOG_CHANNEL': 'null',
+        })
+        .withCacheStore('steps', (_) => store)
+        .withRouting(
+          apiPrefix: '',
+          api: (r) => r
+            ..post('/orders', (_) async {
+                  final run = ++runs;
+                  if (run == 1) {
+                    await gate.future;
+                  }
+                  return Response.created({'order': run});
+                })
+                .middleware(const [
+                  IdempotentMiddleware(
+                    store: 'steps',
+                    lockFor: Duration(milliseconds: 100),
+                  ),
+                ])
+                .timeout(const Duration(seconds: 1))
+            ..post('/slow', (_) async {
+              runs++;
+              await gate.future;
+              return Response.created({'order': runs});
+            }).middleware(const [
+              IdempotentMiddleware(
+                store: 'steps',
+                lockFor: Duration(seconds: 1),
+              ),
+            ]),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    addTearDown(Clock.restore);
+    Clock.freeze();
+  });
+
+  Future<Response> send([String path = '/orders']) => app.handle(
+    Request.fake(
+      method: 'POST',
+      path: path,
+      json: const {'item': 'tea'},
+      headers: {'accept': 'application/json', 'idempotency-key': 'key-1'},
+    ),
+  );
+
+  /// [time] in which a repeat finds the key taken.
+  Future<void> staysTaken(Duration time) => lockTime(
+    time,
+    each: (passed) async => expect(
+      ((await send()).status, runs),
+      (409, 1),
+      reason: 'after $passed',
+    ),
+  );
+
+  Future<void> givesTheFirstAnswer() async {
+    final again = await send();
+    expect(await again.bodyText(), '{"order":1}');
+    expect(again.headers['idempotency-replayed'], 'true');
+    expect(runs, 1);
+  }
+
+  test('while the answer waits for the store the key stays taken, however long '
+      'the handler took', () async {
+    final first = send();
+    // The lock of a handler is extended for 3 s here: 30 times its time.
+    final handler = Stopwatch()..start();
+    while (handler.elapsed < const Duration(milliseconds: 2700)) {
+      await staysTaken(const Duration(milliseconds: 100));
+    }
+    // A full disk: it can be read, and the locks are elsewhere.
+    store.refusesWrites = true;
+    gate.complete();
+    expect((await first).status, 503, reason: 'its time was over before');
+    await staysTaken(const Duration(milliseconds: 1000));
+    store.refusesWrites = false;
+    await lockTime(const Duration(milliseconds: 1500));
+    await givesTheFirstAnswer();
+  });
+
+  test('a late no to one turn of the extension does not end it, when a later '
+      'turn has extended the lock', () async {
+    final late = Completer<bool>();
+    store.nextRefresh = late.future;
+    final first = send();
+    await staysTaken(const Duration(milliseconds: 300));
+    expect(store.nextRefresh, isNull);
+    // What the stores of the framework say of a yes that took as long as the
+    // lock lasts.
+    late.complete(false);
+    await staysTaken(const Duration(milliseconds: 300));
+    gate.complete();
+    expect((await first).status, 201);
+    await givesTheFirstAnswer();
+  });
+
+  test(
+    'a server whose clock is ahead by less than two thirds of the time of the '
+    'lock finds the key taken, and by more it runs beside, as the guide '
+    'says',
+    () async {
+      final first = send('/slow');
+      Future<int> sendAheadBy(Duration ahead) async {
+        Clock.travel(ahead);
+        try {
+          return (await send('/slow')).status;
+        } finally {
+          Clock.travel(-ahead);
+        }
+      }
+
+      // The store goes by the clock of who asks, as the database's does.
+      await lockTime(
+        const Duration(seconds: 1),
+        each: (passed) async => expect(
+          (await sendAheadBy(const Duration(milliseconds: 550)), runs),
+          (409, 1),
+          reason: 'after $passed',
+        ),
+      );
+      final second = sendAheadBy(const Duration(milliseconds: 1100));
+      await pumpEventQueue();
+      expect(runs, 2);
+      gate.complete();
+      expect((await first).status, 201);
+      expect(await second, 201);
+    },
+  );
+}
+
+/// A store that refuses to write a value, and answers one refresh of a lock
+/// when the test says.
+final class _Store implements LockRefreshingCacheStore, StrictReadCacheStore {
+  final MemoryStore _memory = MemoryStore();
+  bool refusesWrites = false;
+  Future<bool>? nextRefresh;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> getStrict(String key) => _memory.get(key);
+
+  @override
+  Future<Object?> get(String key) => _memory.get(key);
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async =>
+      refusesWrites
+      ? throw const FileSystemException('No space left on device')
+      : await _memory.add(key, value, ttl: ttl);
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _memory.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) {
+    final late = nextRefresh;
+    nextRefresh = null;
+    return late ?? _memory.refreshLock(name, owner, ttl);
+  }
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _memory.releaseLock(name, owner);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

@@ -208,6 +208,36 @@ void main() {
       expect(await store.lockOwner('job'), 'b');
     });
 
+    test('a lock file that could not be written once leaves the lock to its '
+        'owner', () async {
+      final store = FileStore(
+        temp.path,
+        pruneInterval: null,
+        isolateLocks: isolates,
+      );
+      const ten = Duration(seconds: 10);
+      expect(await store.acquireLock('job', 'a', ten), isTrue);
+      final rename = FileStore.debugRenameFile;
+      addTearDown(() => FileStore.debugRenameFile = rename);
+      FileStore.debugRenameFile = (_, path) async => throw FileSystemException(
+        'No space left on device',
+        path,
+        const OSError('No space left on device', 28),
+      );
+      Clock.travel(const Duration(seconds: 4));
+      await expectLater(
+        store.refreshLock('job', 'a', ten),
+        throwsA(isA<FileSystemException>()),
+      );
+      FileStore.debugRenameFile = rename;
+      expect(await store.acquireLock('job', 'b', ten), isFalse);
+      Clock.travel(const Duration(seconds: 4));
+      expect(await store.refreshLock('job', 'a', ten), isTrue);
+      Clock.travel(const Duration(seconds: 8));
+      expect(await isolates.lockOwner('job'), 'a');
+      expect(await store.lockOwner('job'), 'a');
+    });
+
     test('a layer of the isolates that was freed is not taken again', () async {
       final store = FileStore(
         temp.path,
