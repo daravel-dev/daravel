@@ -252,7 +252,12 @@ void main() {
       ])) {
         await response.drain<void>();
       }
-      await waitFor(() => engine.inFlight == 0 && engine.openConnections == 2);
+      await waitFor(
+        () =>
+            engine.inFlight == 0 &&
+            // Another engine keeps its connections to itself.
+            (testEngine != 'io' || engine.openConnections == 2),
+      );
 
       final stopping = engine.stop();
       await waitFor(() => engine.isInGrace);

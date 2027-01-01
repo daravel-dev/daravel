@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import 'support/engine.dart';
 
 /// What the "Laravel" upstream received.
 final class _Seen {
@@ -258,20 +261,42 @@ void main() {
       expect(seen.single.body, form);
     });
 
+    /// Sends [form], the most of it once the request has come to [read]: what
+    /// comes with the head is there as a whole on the native engine, and can be
+    /// read as often as one likes.
+    Future<HttpClientResponse> sendLate(
+      Future<void> Function(Request request) read, {
+      bool chunked = true,
+    }) async {
+      final come = Completer<void>();
+      before = (request) {
+        come.complete();
+        return read(request);
+      };
+      final request = await client.postUrl(base.resolve('/legacy'));
+      type.forEach(request.headers.set);
+      if (!chunked) {
+        request.contentLength = form.length;
+      }
+      request.add(form.sublist(0, 9));
+      await request.flush();
+      await come.future;
+      request.add(form.sublist(9));
+      final response = await request.close();
+      await response.drain<void>();
+      return response;
+    }
+
     test('a stream while another sends it on, it is not sent empty', () async {
       final proxy = UpstreamProxy(Uri.parse('http://127.0.0.1:${legacy.port}'));
       addTearDown(proxy.close);
       final ends = <Object>[];
       late Future<void> beside;
-      before = (request) async {
+      final response = await sendLate((request) async {
         beside = proxy
             .forward(request)
             .then((answer) => ends.add(answer.status), onError: ends.add);
-      };
-      final request = await client.postUrl(base.resolve('/legacy'));
-      request.add(form);
-      final response = await request.close();
-      await response.drain<void>();
+      });
       await beside;
       expect(seen.single.body, form);
       // Whichever of the two came first.
@@ -286,21 +311,19 @@ void main() {
       ('a stream', (request) => request.bodyStream().drain<void>()),
     ]) {
       for (final chunked in [false, true]) {
-        test('$what${chunked ? ' without a length' : ''}, Laravel gets nothing '
-            'and the log says why', () async {
-          before = read;
-          final request = await client.postUrl(base.resolve('/legacy'));
-          type.forEach(request.headers.set);
-          if (!chunked) {
-            request.contentLength = form.length;
-          }
-          request.add(form);
-          final response = await request.close();
-          await response.drain<void>();
-          expect(response.statusCode, 500);
-          expect(seen, isEmpty);
-          expect(logged.single, contains('request.bytes()'));
-        });
+        test(
+          '$what${chunked ? ' without a length' : ''}, Laravel gets nothing '
+          'and the log says why',
+          () async {
+            final response = await sendLate(read, chunked: chunked);
+            expect(response.statusCode, 500);
+            expect(seen, isEmpty);
+            expect(logged.single, contains('request.bytes()'));
+          },
+          skip: chunked
+              ? null
+              : dartIoOnly('relic_native hands such a body over as a whole'),
+        );
       }
     }
   });

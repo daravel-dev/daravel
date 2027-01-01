@@ -381,10 +381,14 @@ void main() {
     // Eight seconds of work. Nobody waits when the stop accepts nobody else, so
     // it judges each for itself: those that wait then are of the test before.
     final answers = await _burstAfter(engine.port!, 400, '/work/20', () async {
-      await _until(
-        () => engine.openConnections == 400,
-        orElse: () => '${engine.openConnections} of 400 connections are open',
-      );
+      // Another engine keeps its connections to itself, and accepts all
+      // through the grace.
+      if (testEngine == 'io') {
+        await _until(
+          () => engine.openConnections == 400,
+          orElse: () => '${engine.openConnections} of 400 connections are open',
+        );
+      }
       stopped = engine.stop();
       await _until(
         () => engine.isInGrace,
