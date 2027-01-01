@@ -109,6 +109,22 @@ void main() {
     await lockTime(const Duration(milliseconds: 1500));
     await givesTheFirstAnswer();
   });
+
+  test('a late no to one turn of the extension does not end it, when a later '
+      'turn has extended the lock', () async {
+    final late = Completer<bool>();
+    store.nextRefresh = late.future;
+    final first = send();
+    await staysTaken(const Duration(milliseconds: 300));
+    expect(store.nextRefresh, isNull);
+    // What the stores of the framework say of a yes that took as long as the
+    // lock lasts.
+    late.complete(false);
+    await staysTaken(const Duration(milliseconds: 300));
+    gate.complete();
+    expect((await first).status, 201);
+    await givesTheFirstAnswer();
+  });
 }
 
 /// A store that refuses to write a value, and answers one refresh of a lock

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:crypto/crypto.dart';
 
@@ -602,15 +603,18 @@ final class IdempotentMiddleware implements Middleware {
   /// [longest]: a handler that never ends must not keep its key for ever. An
   /// error is tried again at the next one; a lock that is gone (the isolate
   /// stood still for longer than [lockFor]) cannot be taken back, and
-  /// [onLost] is told why. Not cancelled
-  /// with the request: its handler runs on.
+  /// [onLost] is told why. A no that comes after the yes of a later beat is
+  /// none: the store took so long that it could not say yes any more. Not
+  /// cancelled with the request: its handler runs on.
   Timer _keepAlive(
     Lock lock,
     Stopwatch held,
     Duration longest,
     void Function(String why) onLost,
   ) {
+    var last = 0;
     return LockExtensions.periodic(_beat, (timer) async {
+      final beat = timer.tick;
       if (held.elapsed >= longest) {
         timer.cancel();
         onLost(
@@ -624,7 +628,9 @@ final class IdempotentMiddleware implements Middleware {
         final extended = await DatabaseManager.outsideEndedTransactions.run(
           () => CancellationToken.uncancellable(lock.refresh),
         );
-        if (!extended && timer.isActive) {
+        if (extended) {
+          last = max(last, beat);
+        } else if (beat > last && timer.isActive) {
           timer.cancel();
           onLost('');
         }
