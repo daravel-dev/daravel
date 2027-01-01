@@ -507,4 +507,54 @@ void main() {
       }
     }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null);
   });
+
+  group('a text keeps the byte order mark that it begins with,', () {
+    Future<void> kept(DatabaseManager db, String type) async {
+      final target = open('sqlite::memory:');
+      await make(db, [
+        'CREATE TABLE xfer_values (id $type PRIMARY KEY, v $type)',
+      ]);
+      // As a key too: the next page begins behind the one that was read.
+      final rows = [
+        for (final text in const [
+          'a',
+          '\ufeff',
+          '\ufeffa',
+          '\ufeffb',
+          '\ufeffc',
+        ])
+          {'id': text, 'v': '$text;\ufeff'},
+      ];
+      await db.table('xfer_values').insert(rows);
+      await make(target, ['CREATE TABLE xfer_values (id TEXT, v TEXT)']);
+      await copy(db, target);
+      expect(
+        await target.select(
+          'SELECT hex(id) AS id, hex(v) AS v FROM xfer_values ORDER BY id',
+        ),
+        [
+          for (final id in const [
+            '61',
+            'EFBBBF',
+            'EFBBBF61',
+            'EFBBBF62',
+            'EFBBBF63',
+          ])
+            {'id': id, 'v': '${id}3BEFBBBF'},
+        ],
+      );
+    }
+
+    test('SQLite', () => kept(open('sqlite::memory:'), 'VARCHAR(20)'));
+    test(
+      'PostgreSQL',
+      () => kept(open(postgres), 'VARCHAR(20) COLLATE "C"'),
+      skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : null,
+    );
+    test(
+      'MySQL',
+      () => kept(open(mysql), 'VARCHAR(20) COLLATE utf8mb4_bin'),
+      skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : null,
+    );
+  });
 }

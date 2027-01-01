@@ -532,27 +532,39 @@ final class DatabaseTransfer {
     // A page begins behind the last key of the one before it. With an offset
     // the server reads all that comes before once more for each page.
     final key = await _pageKey(table, keys);
+    final grammar = _reader.grammarFor(null);
+    final texts = {
+      for (final c in from)
+        if (written.contains(c.name))
+          c.name: _whole('${_pgQuote(c.name)}::text', c.type)
+        else if ((types.containsKey(c.name) || key.contains(c.name)) &&
+            _mayBeText(c.type))
+          c.name: _whole(grammar.wrap(c.name), c.type),
+    };
+    // The column itself: what is selected under its name has no index.
+    String ofTable(String column) => '$table.$column';
     final batch = (30000 ~/ names.length).clamp(1, chunk);
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
     while (true) {
       var query = rowsOf().select([
-        ...{...names, ...key}.difference(written),
+        for (final name in {...names, ...key})
+          if (!texts.containsKey(name)) name,
       ]);
-      for (final name in written) {
-        query = query.selectRaw('${_pgQuote(name)}::text AS ${_pgQuote(name)}');
+      for (final MapEntry(key: name, value: sql) in texts.entries) {
+        query = query.selectRaw('$sql AS ${grammar.wrap(name)}');
       }
       if (key.isNotEmpty) {
         for (final column in key) {
-          query = query.orderBy(column);
+          query = query.orderBy(ofTable(column));
         }
         if (last != null) {
           query = _behind(query, key, last);
         }
       } else {
         for (final column in keys) {
-          query = query.orderBy(column.name);
+          query = query.orderBy(ofTable(column.name));
         }
         // Rows of tables that inherit from this one may share a key with it.
         if (keys.isEmpty || _reader.dialectOf() == SqlDialect.postgres) {
@@ -588,6 +600,34 @@ final class DatabaseTransfer {
       }
     }
   }
+
+  /// Whether a column of the source of [type] may hold a text.
+  bool _mayBeText(String type) => _reader.dialectOf() == SqlDialect.sqlite
+      ? !_isPlain(type)
+      : _textTypes.hasMatch(type);
+
+  static final RegExp _textTypes = RegExp(
+    r'^((var)?char|(tiny|medium|long)?text|enum|set\b|name)',
+    caseSensitive: false,
+  );
+
+  /// The SQL [text] of a column of the source of [type], so that the driver
+  /// gives all of it. Of a text that begins with a byte order mark (U+FEFF) it
+  /// drops that one, and behind a key without it the next page has rows that
+  /// were read before: such a text is read with one more.
+  String _whole(String text, String type) => switch (_reader.dialectOf()) {
+    SqlDialect.sqlite =>
+      "CASE WHEN typeof($text) = 'text' AND unicode($text) = 65279 "
+          'THEN substr($text, 1, 1) || $text ELSE $text END',
+    SqlDialect.postgres =>
+      // A `char(n)` stays one, or it loses its blanks.
+      'CASE WHEN ascii($text::text) = 65279 '
+          'THEN (left($text::text, 1) || $text)::'
+          '${type == 'character' ? 'bpchar' : 'text'} ELSE $text END',
+    SqlDialect.mysql || SqlDialect.mariadb =>
+      "IF(HEX(LEFT(CONVERT($text USING utf8mb4), 1)) = 'EFBBBF', "
+          'CONCAT(LEFT($text, 1), $text), $text)',
+  };
 
   /// The columns of the primary key of [table], as its index has them, where
   /// `>` and `ORDER BY` agree on what follows a key that was read; empty where
