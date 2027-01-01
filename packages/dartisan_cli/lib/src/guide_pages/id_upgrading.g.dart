@@ -20,6 +20,8 @@ Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
 - **Mailable di queue yang menyebut `queue` atau `connection` sendiri.** Kini mail itu juga
   masuk ke sana dari `queue(...)` dan `later(...)`, dan tidak terkirim bila tidak ada worker
   yang mengambil queue itu ([di bawah](#138-yang-memberi-hasil-lain-tanpa-error)).
+- **Atribut `Cast.enumeration` yang diisi kiriman client tanpa validasi.** Nilai yang tidak dikenal enum
+  itu menjadi `500` ([di bawah](#138-yang-gagal-saat-berjalan)).
 - **`dartisan down` di skrip deploy.** Perintah ini kini juga menahan queue worker dan
   scheduler ([di bawah](#138-yang-memberi-hasil-lain-tanpa-error)).
 - **Skrip yang menjalankan server baru sebelum menghentikan yang lama**, dengan
@@ -91,6 +93,10 @@ pun.
 
 ### 1.38: yang gagal saat berjalan
 
+- **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
+  dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
+  melempar `ArgumentError`, yaitu `500` di sebuah request. Dulu teks itu disimpan, lalu dibaca sebagai
+  `null`. Baris yang sudah berisi teks seperti itu tetap terbaca, sebagai `null`.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form
@@ -135,6 +141,16 @@ pun.
   peringatannya kini `a request has waited 612ms for the event loop` atau
   `one more request would wait 512ms for the event loop, behind 480 others`; dulu
   `event loop 612ms behind` ([Burst dan badai](deployment.md#burst-dan-badai)).
+- **Periksa apa yang membaca exit code server.** `bin/server` yang tidak bisa start, misalnya karena
+  port-nya terpakai, kini menulis satu baris, `Error: ...`, dan berakhir dengan 1. Dulu itu stack trace
+  dan 255. `bin/server.dart` yang menangkap sendiri error seperti itu hanya mendapatnya dari
+  `serveWith(createApp)`, tanpa `arguments:`.
+- **`queue:work --stop-when-empty` selesai sesudah job yang database-nya, atau store lainnya, tidak
+  terjangkau**, dan menyisakan job lain untuk run berikutnya, seperti di Laravel. Dulu semua job
+  diambil, dan semuanya gagal.
+- **Ganti nama pesan buatan sendiri untuk ukuran sebuah `array` atau `list`**
+  (`git grep -nE "(min|max|between|size|gte?|lte?)\.string"`): `max.array`, yang dulu `max.string`. Pesan
+  untuk teks itu dulu dipakai bila client mengirim teks di sana.
 - **Kirim alias sebuah rentang, atau hapus `.alias()`-nya**
   (`git grep -nE "Filter\.(range|dateRange)\("`, `daravel_teorion`). `Filter.range().alias('v')` kini
   membaca `v_min` dan `v_max`, bukan lagi `views_min` dan `views_max`: client yang mengirim nama lama
@@ -155,9 +171,13 @@ pun.
   menambahkannya ([Koeksistensi Laravel](laravel-coexistence.md#apa-yang-dibagi-dan-bagaimana)).
   Exit code-nya tetap 0.
 - **Pasang fake di setiap test, atau di `setUp`, untuk apa yang tidak boleh terkirim**
-  (`git grep -nE "(Mail|Notifications|Broadcast|Storage)\.fake\(" -- test`). `refreshDatabase` kini
-  melepas fake ini sesudah test yang memasangnya; dulu fake itu bertahan sampai akhir file. Fake dari
-  `setUpAll` ada untuk setiap test.
+  (`git grep -nE "(Http|Mail|Notifications|Broadcast|Storage)\.(fake|preventStrayRequests)\(" -- test`).
+  `refreshDatabase` kini melepas fake ini sesudah test yang memasangnya; dulu fake itu bertahan sampai
+  akhir file. Fake dari `setUpAll` ada untuk setiap test.
+- **Yang ditunda sebuah request sudah berjalan saat panggilan `TestClient` selesai**
+  (`git grep -nE "takeDeferred|\.defer\(|terminate\("`), seperti di server. Test yang mengambilnya dari
+  `request.takeDeferred()` tidak menemukan apa-apa lagi, dan test yang tidak memasang fake untuk
+  kebutuhannya melihatnya berjalan.
 - **Job yang memanggil `ctx.release(delay)` lalu melempar exception menunggu selama `delay` itu**
   (`git grep -n "ctx.release("`), seperti di Laravel. Dulu yang dipakai `backoff`-nya, jadi tanpa
   `backoff` job itu langsung berjalan lagi.

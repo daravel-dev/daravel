@@ -19,6 +19,8 @@ Look at these first. No compiler and no start reports them:
 - **Queued mailables that name a `queue` or `connection` of their own.** They go there
   from `queue(...)` and `later(...)` too, and are not sent where no worker takes that queue
   ([below](#138-what-gives-another-result-without-an-error)).
+- **A `Cast.enumeration` attribute that is set to what a client sent, without a validation.** A value
+  that its enum does not have is a `500` ([below](#138-what-fails-while-it-runs)).
 - **`dartisan down` in a deploy script.** It holds the queue workers and the scheduler as
   well ([below](#138-what-gives-another-result-without-an-error)).
 - **A script that starts the new server before it stops the old one**, with `APP_PROCESSES`
@@ -82,6 +84,10 @@ Look at these first. No compiler and no start reports them:
 
 ### 1.38: what fails while it runs
 
+- **Validate what a `Cast.enumeration` attribute is set to** (`git grep -n "Cast.enumeration("`), with
+  `Rules.enumValues(Status.values)`. A text that is no name of the enum, an empty one too, throws an
+  `ArgumentError`, a `500` in a request. It was saved, and read as `null` from then on. Rows that hold
+  such a text are still read, as `null`.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
@@ -121,6 +127,15 @@ Look at these first. No compiler and no start reports them:
   into their timeouts. The warning says `a request has waited 612ms for the event loop` or
   `one more request would wait 512ms for the event loop, behind 480 others`; it said
   `event loop 612ms behind` ([A burst and a storm](deployment.md#a-burst-and-a-storm)).
+- **Look at what reads the exit code of the server.** A `bin/server` that cannot start, because its port
+  is taken, say, writes one line, `Error: ...`, and ends with 1. It was a stack trace and 255. A
+  `bin/server.dart` that catches such an error itself gets it only from `serveWith(createApp)`, without
+  `arguments:`.
+- **`queue:work --stop-when-empty` ends after a job whose database, or another store, is away**, and
+  leaves the others to the next run, as Laravel's does. It took them all, and each failed.
+- **Rename a message of your own for the size of an `array` or a `list`**
+  (`git grep -nE "(min|max|between|size|gte?|lte?)\.string"`): `max.array` where it was `max.string`. The
+  one for texts was used when a client sent a text there.
 - **Send the alias of a range, or take the `.alias()` out**
   (`git grep -nE "Filter\.(range|dateRange)\("`, `daravel_teorion`). `Filter.range().alias('v')` reads
   `v_min` and `v_max` now, and no longer `views_min` and `views_max`: a client that sends those gets the
@@ -140,9 +155,12 @@ Look at these first. No compiler and no start reports them:
   lacks, such as `expires_at` in the tokens of Sanctum 2, with the statement that adds it
   ([Laravel coexistence](laravel-coexistence.md#what-is-shared-and-how)). Its exit code stays 0.
 - **Fake in each test, or in a `setUp`, what the test must not send**
-  (`git grep -nE "(Mail|Notifications|Broadcast|Storage)\.fake\(" -- test`). `refreshDatabase` takes these
-  fakes out after the test that made them; they stayed for the rest of the file. Those of a `setUpAll` are
-  there for each test.
+  (`git grep -nE "(Http|Mail|Notifications|Broadcast|Storage)\.(fake|preventStrayRequests)\(" -- test`).
+  `refreshDatabase` takes these fakes out after the test that made them; they stayed for the rest of the
+  file. Those of a `setUpAll` are there for each test.
+- **What a request defers has run when a call of `TestClient` returns**
+  (`git grep -nE "takeDeferred|\.defer\(|terminate\("`), as on a server. A test that took it from
+  `request.takeDeferred()` finds nothing left, and one that did not fake what it needs sees it run.
 - **A job that calls `ctx.release(delay)` and then throws waits for that `delay`**
   (`git grep -n "ctx.release("`), as in Laravel. It waited for its `backoff`, so without one it ran again
   at once.
