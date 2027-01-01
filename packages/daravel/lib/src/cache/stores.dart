@@ -1355,6 +1355,9 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
+  /// The names of the subdirectories that hold entries ([_hashPath]).
+  static final RegExp _entryDirectory = RegExp(r'^[0-9a-f]{2}$');
+
   /// The lock file of [_inTurn], beside the mutexes of the keys.
   static const String _turnsName = 'forget.lock';
 
@@ -2276,8 +2279,10 @@ final class FileStore
   }
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the
-  /// mutex files. Another process can write into the directory while it is
-  /// flushed: what appeared meanwhile is deleted in a few more passes.
+  /// mutex files and whatever this store did not make: [directory] may hold
+  /// more, all of the application when `CACHE_PATH` is empty. Another process
+  /// can write into the directory while it is flushed: what appeared meanwhile
+  /// is deleted in a few more passes.
   @override
   Future<void> flush() async {
     final dir = Directory(directory);
@@ -2288,8 +2293,8 @@ final class FileStore
         }
         var deleted = false;
         await for (final entity in listDirectory(dir, followLinks: false)) {
-          final name = p.basename(entity.path);
-          if (name == _locksName || name == _mutexName) {
+          if (entity is! Directory ||
+              !_entryDirectory.hasMatch(p.basename(entity.path))) {
             continue;
           }
           deleted = true;
