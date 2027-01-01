@@ -58,6 +58,23 @@ void main() {
     }
   });
 
+  test('two columns of one name are two', () async {
+    final posts = db
+        .table('posts')
+        .join('users', 'users.id', '=', 'posts.user_id')
+        .orderBy('posts.id', 'desc');
+    const ids = {2: 6, 1: 4};
+    expect(await posts.pluck('posts.id', 'users.id'), ids);
+    expect(await posts.pluck('posts.title as id', 'users.id'), {
+      2: 'a',
+      1: 'a',
+    });
+    expect(await posts.pluck('posts.id', 'posts.user_id as id'), ids);
+    expect(await posts.pluck('posts.id', 'posts.id'), {6: 6, 5: 5, 4: 4});
+    posts.select(['posts.id', 'users.id']);
+    expect(await posts.pluck('posts.id', 'users.id'), ids);
+  });
+
   test('a raw expression may name several', () async {
     final posts = db
         .table('posts')

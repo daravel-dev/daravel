@@ -1541,8 +1541,16 @@ final class QueryBuilder implements Subquery {
   }
 
   Future<Object> _pluck(String column, String? key) async {
-    final value = _namedPath(column, 'pluck_value');
-    final by = key == null ? null : _namedPath(key, 'pluck_key');
+    var value = _namedPath(column, 'pluck_value');
+    var by = key == null ? null : _namedPath(key, 'pluck_key');
+    if (by != null && by != value && _nameInRow(by) == _nameInRow(value)) {
+      // The rows would have one name for both (`posts.id`, `users.id`).
+      if (!_as.hasMatch(by)) {
+        by = '$by as pluck_key';
+      } else if (!_as.hasMatch(value)) {
+        value = '$value as pluck_value';
+      }
+    }
     final columnName = _nameInRow(value);
     final keyName = by == null ? null : _nameInRow(by);
     List<Map<String, Object?>>? rows;
@@ -1594,6 +1602,15 @@ final class QueryBuilder implements Subquery {
     }
     return isNamed;
   }
+
+  /// Whether the rows have [column], written with its table, under its name for
+  /// certain: what a scope selects under the same name may be another column.
+  @internal
+  bool showsColumn(String column) => Projection(
+    _ast.columns.isEmpty ? const ['*'] : _ast.columns,
+    _ast.tableName,
+    dialect: dialect,
+  ).holdsAlone(column, hasJoins: _ast.joins.isNotEmpty);
 
   /// [column] as [name] when it is a JSON path (`meta->lang`) without an
   /// alias: each database names the column of a path in its own way.

@@ -52,6 +52,21 @@ final class Renamed extends Model with AuthenticatableModel {
   ModelDefinition<Renamed> get modelDefinition => Renamed.definition;
 }
 
+/// Whose rows give the number that is asked for the text of another column.
+final class Mistaken extends Model with AuthenticatableModel {
+  static final ModelDefinition<Mistaken> definition = ModelDefinition<Mistaken>(
+    table: 'members',
+    factory: Mistaken.new,
+    timestamps: false,
+    globalScopes: [
+      (query) => query.select(['members.id', 'members.nick as company_id']),
+    ],
+  );
+
+  @override
+  ModelDefinition<Mistaken> get modelDefinition => Mistaken.definition;
+}
+
 /// A database finds a user by more texts than the one that is stored. A
 /// limiter counts by the text that came, in its plain spelling: a user is
 /// found by the spellings that count as one, and by no others.
@@ -192,6 +207,22 @@ void main() {
       await app.run(() async {
         expect(await renamed.retrieveByCredentials({'name': 'ana'}), isNotNull);
         expect(await renamed.retrieveByCredentials({'name': 'Annie'}), isNull);
+      });
+    });
+
+    test('one whose name the rows have for another, which holds just what was '
+        'typed', () async {
+      final mistaken = ModelUserProvider<Mistaken>(Mistaken.definition);
+      await app.run(() async {
+        await DB.table('members').update({'nick': '7.0'});
+        expect(
+          await mistaken.retrieveByCredentials({'company_id': 7}),
+          isNotNull,
+        );
+        expect(
+          await mistaken.retrieveByCredentials({'company_id': '7.0'}),
+          isNull,
+        );
       });
     });
 

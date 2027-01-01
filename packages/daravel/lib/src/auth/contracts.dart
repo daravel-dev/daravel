@@ -184,11 +184,15 @@ final class ModelUserProvider<T extends Authenticatable>
     Map<String, Object?> credentials,
     Model user,
   ) async {
+    final rows = definition.query().prepared();
     for (final MapEntry(:key, :value) in credentials.entries) {
       final typed = value is List<Object?> ? value : [value];
       bool isIt(Object? stored) =>
           typed.any((typed) => _sameSpelling(typed, stored));
-      if (isIt(user.original[key.substring(key.lastIndexOf('.') + 1)])) {
+      final name = key.substring(key.lastIndexOf('.') + 1);
+      if (user.original.containsKey(name) &&
+          rows.showsColumn(name == key ? '${definition.table}.$key' : key) &&
+          isIt(user.original[name])) {
         continue;
       }
       // What the query compared need not be what the user has under that
