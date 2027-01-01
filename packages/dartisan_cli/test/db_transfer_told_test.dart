@@ -175,6 +175,9 @@ void main() {
       for (final (into, value) in const [
         ('INT', '1.5'),
         ('BIGINT', "'2.5'"),
+        // Whole for a double, which is nearest to them.
+        ('INT', "'1.00000000000000001'"),
+        ('BIGINT', "'9007199254740993.5'"),
         ('DECIMAL(8, 2)', '9e999'),
         ('DECIMAL(8, 2)', '-9e999'),
       ]) {

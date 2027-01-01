@@ -1547,10 +1547,14 @@ bool _isOtherNumber(Object? value, String type) {
     String() => double.tryParse(value),
     _ => null,
   };
-  return number != null &&
-      (number.isFinite
-          ? number != number.truncateToDouble() && _wholeType.hasMatch(type)
-          : _numberType.hasMatch(type));
+  if (number == null || !number.isFinite) {
+    return number != null && _numberType.hasMatch(type);
+  }
+  // Of a text its digits tell it: as a double `1.00000000000000001` is 1.
+  final whole = value is String
+      ? (_digitsOf(value)?.$2 ?? 0) >= 0
+      : number == number.truncateToDouble();
+  return !whole && _wholeType.hasMatch(type);
 }
 
 final RegExp _wholeType = RegExp('^((tiny|small|medium|big)?int|bit|year)');
@@ -1589,7 +1593,8 @@ bool _isOfTexts(String type) {
       ? ('', 0)
       : (
           digits,
-          int.parse(parts[3] ?? '0') -
+          // As a double: one with twenty digits is no `int`.
+          double.parse(parts[3] ?? '0').clamp(-1e9, 1e9).toInt() -
               parts[2]!.length +
               all.length -
               digits.length,
