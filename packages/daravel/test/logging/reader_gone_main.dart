@@ -9,7 +9,7 @@ import 'package:path/path.dart' as p;
 /// that it came to its end.
 Future<void> main(List<String> arguments) async {
   final [end, writer] = arguments;
-  final child = _Child();
+  final child = ChildProcess();
   final Logger logger;
   if (writer == 'supervisor') {
     // It hands on what its processes write, and logs nothing of its own.
@@ -60,7 +60,8 @@ Future<void> main(List<String> arguments) async {
   exit(0);
 }
 
-final class _Child implements Process {
+/// A process of a supervisor that writes what a test says.
+final class ChildProcess implements Process {
   // ignore: close_sinks (the process ends with them open)
   final StreamController<List<int>> out = StreamController();
   // ignore: close_sinks (the same)

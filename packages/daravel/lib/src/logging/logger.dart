@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
 import 'context.dart';
+import 'std_file.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
@@ -298,6 +299,10 @@ final class LogLineQueue {
 
 void _notice(String message) {
   try {
+    if (overridesIo ? null : StdFile.err case final file?) {
+      file.write(utf8.encode('$message\n'));
+      return;
+    }
     stderr
       ..writeln(message)
       // It fails too when nobody reads that any more, and later.
@@ -310,10 +315,14 @@ void _notice(String message) {
 /// The isolate's queues in front of stdout and stderr ([ConsoleHandler],
 /// [JsonHandler]): written through `nonBlocking` sinks, so an undrained
 /// pipe (a slow log collector) delays log lines instead of blocking the
-/// event loop.
+/// event loop. A file is written by [StdFile] instead.
 final Map<int, LogLineQueue> _stdQueues = <int, LogLineQueue>{};
 
 LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
+  final label = error ? 'stderr' : 'stdout';
+  if (error ? StdFile.err : StdFile.out case final file?) {
+    return LogLineQueue((bytes, _) async => file.write(bytes), label: label);
+  }
   // What is written there without this queue fails `done` too, when nobody
   // reads it any more: the isolate would end with an uncaught error.
   // ignore: close_sinks (the process's stdout or stderr, never closed)
@@ -337,7 +346,7 @@ LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
       isBroken = true;
       rethrow;
     }
-  }, label: error ? 'stderr' : 'stdout');
+  }, label: label);
 });
 
 /// Where a handler writes lines: the given sink as before, synchronously;
