@@ -2653,7 +2653,9 @@ final class CompareRule extends Rule {
       'value': switch (compared) {
         null => context.displayName(target),
         final bool compared => compared ? 1 : 0,
-        // FROZEN: the text of a number is shown as it was sent (1.38).
+        // FROZEN: a number is shown as it was sent, and as PHP writes it
+        // (1.38).
+        final num number when numeric => phpNumberString(number),
         final String text when numeric && _decimalOf(text) != null =>
           _displayedValue(_withoutOuterSpace(text)),
         _ => sizeOf(compared, numeric: numeric),

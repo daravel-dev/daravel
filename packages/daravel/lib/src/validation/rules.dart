@@ -3423,7 +3423,7 @@ final class CompareRule extends Rule {
         // Laravel's `getSize` counts the characters of PHP's text of it: `1`
         // or none.
         final bool compared => compared ? 1 : 0,
-        // And the text of a number is its size there, as it was sent.
+        // And a number is its text there, as it was sent.
         _ =>
           (numeric
                   ? _ofField(context, _Reading.written, target, _written)
@@ -3433,10 +3433,14 @@ final class CompareRule extends Rule {
     };
   }
 
-  static String? _written(Object? value) =>
-      value is String && _decimalOf(value) != null
-      ? _displayedValue(_withoutOuterSpace(value))
-      : null;
+  static String? _written(Object? value) => switch (value) {
+    // As PHP writes it: 1 for the `1.0` of a client in Dart.
+    num() => phpNumberString(value),
+    String() when _decimalOf(value) != null => _displayedValue(
+      _withoutOuterSpace(value),
+    ),
+    _ => null,
+  };
 
   num? _sizeOfTarget(ValidationContext c, {required bool numeric}) => _ofField(
     c,
