@@ -55,6 +55,15 @@ void main() {
                 throw StateError('half way');
               }(), contentType: 'text/plain'),
             );
+            // Fails once its client has the first of it.
+            router.post(
+              '/cut/held',
+              (request) => Response.stream(() async* {
+                yield utf8.encode('streamed');
+                await gate.future;
+                throw StateError('half way');
+              }(), contentType: 'text/plain'),
+            );
             router.post('/begun', (request) async {
               await for (final _ in request.bodyStream()) {
                 break;
@@ -421,7 +430,7 @@ void main() {
   });
 
   for (final (path, end) in const [
-    ('/cut', PeerEnd.reset),
+    ('/cut/held', PeerEnd.reset),
     ('/stream', PeerEnd.closed),
   ]) {
     test('the end of the connection is that of an answer without a length to '
@@ -434,13 +443,19 @@ void main() {
         return;
       }
       final engine = await serve();
-      final heard = await RawPeer.run(engine.port!, [
-        Send(utf8.encode('POST $path HTTP/1.0\r\nHost: localhost\r\n\r\n')),
-      ], isEnough: (_) => false);
+      final heard = await RawPeer.run(
+        engine.port!,
+        [Send(utf8.encode('POST $path HTTP/1.0\r\nHost: localhost\r\n\r\n'))],
+        isEnough: (got) {
+          if (!gate.isCompleted && utf8.decode(got).endsWith('streamed')) {
+            gate.complete();
+          }
+          return false;
+        },
+      );
       expect(heard.end, end);
-      if (end == .closed) {
-        expect(utf8.decode(heard.bytes), endsWith('\r\n\r\nstreamed'));
-      }
+      // Without this a connection that gave nothing at all would do.
+      expect(utf8.decode(heard.bytes), endsWith('\r\n\r\nstreamed'));
     });
   }
 }
