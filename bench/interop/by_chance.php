@@ -206,7 +206,7 @@ function write(array $case): array
         $type = in_array(DB::getDriverName(), ['mysql', 'mariadb']) ? 'char' : 'text';
         foreach ($case['look'] as $table => $columns) {
             $texts = implode(', ', array_map(fn ($column) => "cast($column as $type) as $column", explode(', ', $columns)));
-            $rows[$table] = DB::select("select $texts from $table order by ".($table === 'post_tag' ? '1, 2, 3, 4' : 'id'));
+            $rows[$table] = DB::select("select $texts from $table order by ".($table === 'post_tag' ? '1, 2, 3, 4, 5, 6' : 'id'));
         }
 
         return ['gave' => $gave, 'rows' => $rows];

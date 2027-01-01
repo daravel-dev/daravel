@@ -324,7 +324,7 @@ final class WritesByChance implements Chance {
         if ((step as Map)['values'] case final Map<Object?, Object?> values)
           for (final key in const ['day', 'born'])
             if ('${values[key]}'.contains(' '))
-              '${step['on']} ${step['id']} $key ${values[key]}',
+              '${step['on']} $key ${values[key]}',
     ];
     if (withHour.toSet().length < withHour.length) {
       return false;
@@ -390,7 +390,7 @@ final class WritesByChance implements Chance {
   static String textOf(String table, String columns, String driver) {
     final type = driver.startsWith('m') ? 'char' : 'text';
     return 'select ${[for (final column in columns.split(', ')) 'cast($column as $type) as $column'].join(', ')} '
-        'from $table order by ${table == 'post_tag' ? '1, 2, 3, 4' : 'id'}';
+        'from $table order by ${table == 'post_tag' ? '1, 2, 3, 4, 5, 6' : 'id'}';
   }
 
   static Future<Object?> _done(Map<String, Object?> step) async {
