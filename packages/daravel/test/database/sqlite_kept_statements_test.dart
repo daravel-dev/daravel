@@ -7,7 +7,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart';
 import 'package:daravel/src/database/sqlite_select.dart';
 import 'package:daravel/src/database/transaction_level.dart' show GivenUpLevel;
-import 'package:sqlite3/sqlite3.dart' show SqliteException;
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 /// A `SELECT` that comes again runs on the statement prepared for it before.
@@ -300,7 +300,6 @@ void main() {
     expect(await driver.select(sql, [0]), hasLength(5));
   });
 
-  test('a kept statement holds no lock and no snapshot', () async {
   test('an error before the first row is told, and the query not run '
       'again', () async {
     // Fails with 0; would pass half of the times, were it run again.
@@ -323,6 +322,7 @@ void main() {
     expect(failed, greaterThan(375));
   });
 
+  test('a kept statement holds no lock and no snapshot', () async {
     final directory = Directory.systemTemp.createTempSync('daravel_kept_');
     addTearDown(() => directory.deleteSync(recursive: true));
     final path = '${directory.path}/kept.sqlite';
@@ -397,16 +397,6 @@ void main() {
     expect((await driver.select(sql, ['abc'])).single['v'], 3);
   });
 
-  group('a kept SELECT, though SQLite answers at once,', () {
-    const sql = 'SELECT count(*) AS n FROM notes';
-    late List<Future<List<Map<String, Object?>>> Function()> ways;
-
-    setUp(() async {
-      ways = [
-        () => driver.select(sql),
-        () => driver.selectColumns(sql, const []),
-      ];
-      for (final ask in [...ways, ...ways]) {
   test('a long value is let go of when another is of a rare type', () {
     final db = sqlite3.openInMemory();
     addTearDown(db.close);
@@ -425,6 +415,16 @@ void main() {
     expect(select.holdsLongText, isFalse);
   });
 
+  group('a kept SELECT, though SQLite answers at once,', () {
+    const sql = 'SELECT count(*) AS n FROM notes';
+    late List<Future<List<Map<String, Object?>>> Function()> ways;
+
+    setUp(() async {
+      ways = [
+        () => driver.select(sql),
+        () => driver.selectColumns(sql, const []),
+      ];
+      for (final ask in [...ways, ...ways]) {
         expect((await ask()).single['n'], 5);
       }
       expect(driver.keptStatements, 1);
