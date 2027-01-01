@@ -755,18 +755,28 @@ final class DatabaseTransfer {
           c.name: _whole('${_pgQuote(c.name)}::text', c.type)
         else if ((types.containsKey(c.name) || key.contains(c.name)) &&
             _mayBeText(c.type))
-          c.name: _whole(
-            // Behind a key that was read as another kind of value there would
-            // be other rows.
-            key.contains(c.name)
-                ? grammar.wrap(c.name)
-                : _kindFor(types[c.name]!, grammar.wrap(c.name)),
-            c.type,
-          ),
+          // Behind a key that was read as another kind of value there would be
+          // other rows.
+          c.name: key.contains(c.name)
+              ? _whole(grammar.wrap(c.name), c.type)
+              : _kindFor(types[c.name]!, grammar.wrap(c.name), c.type),
     };
     // The column itself: what is selected under its name has no index.
     String ofTable(String column) => '$table.$column';
     final batch = (30000 ~/ names.length).clamp(1, chunk);
+    // Those with numbers, which the target may change.
+    final looked = [
+      for (final c in shared)
+        if (switch (dialect) {
+          SqlDialect.postgres => false,
+          SqlDialect.sqlite =>
+            !_isOfTexts(types[c.name]!) || _numberType.hasMatch(c.type),
+          _ =>
+            _numberType.hasMatch(types[c.name]!) ||
+                _wholeType.hasMatch(types[c.name]!),
+        })
+          c.name,
+    ];
     final rounded = <String, int>{}, noNumbers = <String, int>{};
     void look(String column, Object? value) {
       final type = types[column]!;
@@ -776,7 +786,7 @@ final class DatabaseTransfer {
         } else if (value is String && _isRounded(value, type)) {
           rounded[column] = (rounded[column] ?? 0) + 1;
         }
-      } else if (dialect.isMySqlFamily && _isOtherNumber(value, type)) {
+      } else if (_isOtherNumber(value, type)) {
         throw StateError(
           '$table: "$column" has the value $value in the source, and MySQL '
           'would write another number into its column of $type. Nothing was '
@@ -867,8 +877,12 @@ final class DatabaseTransfer {
               column.name: adapted(column, row[column.name]),
           },
       ];
-      for (final row in converted) {
-        row.forEach(look);
+      if (looked.isNotEmpty) {
+        for (final row in converted) {
+          for (final name in looked) {
+            look(name, row[name]);
+          }
+        }
       }
       for (var i = 0; i < converted.length; i += batch) {
         final end = i + batch > converted.length ? converted.length : i + batch;
@@ -927,38 +941,51 @@ final class DatabaseTransfer {
   /// SQLite holds a text in a column of bytes, as PHP writes them, and bytes in
   /// one of text. PostgreSQL reads the first as an escape, `\x41` as one byte,
   /// and makes `\x6162` of the second; nor need the first be UTF-8.
-  String _kindFor(String into, String value) {
+  String _kindFor(String into, String value, String from) {
+    final type = into.toLowerCase();
     if (_reader.dialectOf() != SqlDialect.sqlite ||
         target.dialectOf() == SqlDialect.sqlite) {
-      return value;
+      return _whole(value, from);
     }
-    final type = into.toLowerCase();
-    return _byteType.hasMatch(type)
-        ? "CASE typeof($value) WHEN 'text' THEN CAST($value AS BLOB) "
-              'ELSE $value END'
-        : _textTypes.hasMatch(type)
-        ? "CASE typeof($value) WHEN 'blob' THEN CAST($value AS TEXT) "
-              'ELSE $value END'
-        : value;
+    if (_byteType.hasMatch(type)) {
+      return "CASE typeof($value) WHEN 'text' THEN CAST($value AS BLOB) "
+          'ELSE $value END';
+    }
+    return _whole(
+      value,
+      from,
+      _textTypes.hasMatch(type)
+          ? "CASE typeof($value) WHEN 'blob' THEN CAST($value AS TEXT) "
+                'ELSE $value END'
+          : value,
+    );
   }
 
   /// The SQL [text] of a column of the source of [type], so that the driver
   /// gives all of it. Of a text that begins with a byte order mark (U+FEFF) it
   /// drops that one, and behind a key without it the next page has rows that
   /// were read before: such a text is read with one more.
-  String _whole(String text, String type) => switch (_reader.dialectOf()) {
-    SqlDialect.sqlite =>
-      "CASE WHEN typeof($text) = 'text' AND unicode($text) = 65279 "
-          'THEN substr($text, 1, 1) || $text ELSE $text END',
-    SqlDialect.postgres =>
-      // A `char(n)` stays one, or it loses its blanks.
-      'CASE WHEN ascii($text::text) = 65279 '
-          'THEN (left($text::text, 1) || $text)::'
-          '${type == 'character' ? 'bpchar' : 'text'} ELSE $text END',
-    SqlDialect.mysql || SqlDialect.mariadb =>
-      "IF(HEX(LEFT(CONVERT($text USING utf8mb4), 1)) = 'EFBBBF', "
-          'CONCAT(LEFT($text, 1), $text), $text)',
-  };
+  ///
+  /// SQLite reads [as] then, if it is not [text]. What sorts before such a text,
+  /// as all numbers and nearly all texts do, is read as it is: that is one
+  /// comparison for a row.
+  String _whole(String text, String type, [String? as]) =>
+      switch (_reader.dialectOf()) {
+        SqlDialect.sqlite =>
+          'CASE WHEN $text < char(65279) COLLATE BINARY THEN $text '
+              "WHEN typeof(${as ?? text}) = 'text' "
+              'AND unicode(${as ?? text}) = 65279 '
+              'THEN substr(${as ?? text}, 1, 1) || ${as ?? text} '
+              'ELSE ${as ?? text} END',
+        SqlDialect.postgres =>
+          // A `char(n)` stays one, or it loses its blanks.
+          'CASE WHEN ascii($text::text) = 65279 '
+              'THEN (left($text::text, 1) || $text)::'
+              '${type == 'character' ? 'bpchar' : 'text'} ELSE $text END',
+        SqlDialect.mysql || SqlDialect.mariadb =>
+          "IF(HEX(LEFT(CONVERT($text USING utf8mb4), 1)) = 'EFBBBF', "
+              'CONCAT(LEFT($text, 1), $text), $text)',
+      };
 
   /// The columns of the primary key of [table], as its index has them, where
   /// `>` and `ORDER BY` agree on what follows a key that was read; empty where
@@ -1452,15 +1479,18 @@ final RegExp _wholeType = RegExp('^((tiny|small|medium|big)?int|bit|year)');
 /// [type]: one that is not of text or bytes makes a double of it, which keeps
 /// about 15 digits.
 bool _isRounded(String value, String type) {
-  final t = type.toLowerCase();
-  if (!t.contains('int') &&
-      (t.isEmpty || RegExp('char|clob|text|blob').hasMatch(t))) {
-    return false;
-  }
   final number = int.tryParse(value) == null ? double.tryParse(value) : null;
   return number != null &&
       !number.isNaN &&
+      !_isOfTexts(type) &&
       _digitsOf(value) != _digitsOf('$number');
+}
+
+/// Whether SQLite leaves a text in a column of [type] as it is.
+bool _isOfTexts(String type) {
+  final t = type.toLowerCase();
+  return !t.contains('int') &&
+      (t.isEmpty || RegExp('char|clob|text|blob').hasMatch(t));
 }
 
 /// The digits of the decimal [number] without zeros around them, and the power
@@ -1492,6 +1522,8 @@ bool _isRounded(String value, String type) {
 DateTime? _momentOf(String value, String type) =>
     type.startsWith('timestamp') &&
         type.endsWith('without time zone') &&
+        // Most have none, which is seen sooner than an expression finds it.
+        (value.contains('+') || value.lastIndexOf('-') > 9) &&
         _offset.hasMatch(value)
     ? DateTime.tryParse(value)?.toUtc()
     : null;
@@ -1501,7 +1533,12 @@ final RegExp _offset = RegExp(r':\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$');
 /// [value] with no more digits behind a second than a column of [type] keeps:
 /// the server would round more of them, up to the next year.
 String _cutSecond(String value, String type, SqlDialect dialect) {
-  final digits = _digitsOfSecond(type, dialect);
+  // Every text comes here: a time with a fraction is told at a glance.
+  final digits =
+      (type.startsWith('time') || type.startsWith('date')) &&
+          value.contains('.')
+      ? _digitsOfSecond(type, dialect)
+      : null;
   return digits == null
       ? value
       : value.replaceFirstMapped(
