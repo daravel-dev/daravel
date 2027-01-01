@@ -1305,7 +1305,7 @@ final class JobProcessor {
     try {
       // The job is still reserved: a store that does not answer must not
       // hold it until another worker takes it.
-      await _giveBack(payload).timeout(const Duration(seconds: 5));
+      await _giveBack(payload).timeout(_releaseLimit);
     } on Object catch (error) {
       final later = payload.uniqueOwner != null && _unreleased.length < 1000;
       if (later) {
@@ -1341,24 +1341,20 @@ final class JobProcessor {
       return;
     }
     _releasing = true;
-    try {
-      for (final MapEntry(key: payload, value: since)
-          in _unreleased.entries.toList()) {
-        if (Clock.now().difference(since) < const Duration(hours: 1)) {
-          // One without an answer must not end the tries for good.
-          await _giveBack(payload).timeout(const Duration(seconds: 5));
-        }
-        _unreleased.remove(payload);
+    _unreleased.removeWhere((_, since) => _isTriedEnough(since));
+    final areAll = await _tryEach(_unreleased, (payload) async {
+      try {
+        await _giveBack(payload).timeout(_releaseLimit);
+        return true;
+      } on Object {
+        return false;
       }
-      _releasesFailed = 0;
-    } on Object {
-      _releasesFailed++;
-    } finally {
-      _releasing = false;
-      _releaseWait
-        ..reset()
-        ..start();
-    }
+    });
+    _releasesFailed = areAll ? 0 : _releasesFailed + 1;
+    _releasing = false;
+    _releaseWait
+      ..reset()
+      ..start();
   }
 
   /// How often [_recordThenFinish] and [_finish] try their transaction.
@@ -2533,27 +2529,24 @@ final class QueueManager {
     unawaited(
       Zone.root.run(() async {
         try {
-          for (final MapEntry(key: locks, value: since)
-              in _unreleased.entries.toList()) {
-            if (!locks._released &&
-                Clock.now().difference(since) < const Duration(hours: 1)) {
-              await _giveBack(locks);
-              if (!locks._released) {
-                _releasesFailed++;
-                _releaseWait
-                  ..reset()
-                  ..start();
-                return;
-              }
-            } else if (identical(_waiting[locks.uniqueKey], locks)) {
+          _unreleased.removeWhere((locks, since) {
+            final isOver = _isTriedEnough(since);
+            if (isOver && identical(_waiting[locks.uniqueKey], locks)) {
               _waiting.remove(locks.uniqueKey);
             }
-            _unreleased.remove(locks);
-          }
-          _releasesFailed = 0;
+            return isOver;
+          });
+          final areAll = await _tryEach(_unreleased, (locks) async {
+            await _giveBack(locks);
+            return locks._released;
+          });
+          _releasesFailed = areAll ? 0 : _releasesFailed + 1;
           _releaseWait
             ..stop()
             ..reset();
+          if (!areAll) {
+            _releaseWait.start();
+          }
         } finally {
           _releasing = false;
         }
@@ -3769,6 +3762,44 @@ final class _Debounce {
       }
     }
   }
+}
+
+/// How long a lock store may take to give back the lock of a finished job: one
+/// that does not answer must not hold up a worker or the tries of other locks.
+const Duration _releaseLimit = Duration(seconds: 5);
+
+/// Whether a lock that is left [since] then is not tried any more.
+bool _isTriedEnough(DateTime since) =>
+    Clock.now().difference(since) >= const Duration(hours: 1);
+
+/// One round of tries to give back the locks that are [left], by since when
+/// they are: [giveBack] tells whether one is gone, and this whether each is.
+///
+/// Four beside each other, so one without an answer does not keep the others
+/// waiting. One that failed goes behind them. The round is over after eight of
+/// these: of a store that is away they tell enough.
+Future<bool> _tryEach<T extends Object>(
+  Map<T, DateTime> left,
+  Future<bool> Function(T lock) giveBack,
+) async {
+  final all = left.keys.toList().iterator;
+  var failed = 0;
+  Future<void> tries() async {
+    while (failed < 8 && all.moveNext()) {
+      final lock = all.current;
+      final isGone = await giveBack(lock);
+      final since = left.remove(lock);
+      if (!isGone) {
+        failed++;
+        if (since != null) {
+          left[lock] = since;
+        }
+      }
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 4; i++) tries()]);
+  return failed == 0;
 }
 
 /// The unique lock one dispatch holds until its push, and its debounce owner

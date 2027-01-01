@@ -19,6 +19,7 @@ packages/daravel/lib/src/queue/queue_manager.dart
   000000000000 JobProcessor._releaseUnique: Unique.Unreleased
   000000000000 JobProcessor._releaseAgain: Unique.LeftAgain
   000000000000 JobProcessor._recordThenFinish: Unique.Done Unique.Remove
+  000000000000 _tryEach: Unique.LeftAgain
 packages/daravel/lib/src/queue/job.dart
   000000000000 WithoutOverlapping.handle: Overlap.Take Overlap.Ends Overlap.TimedOut
   000000000000 WithoutOverlapping._release: Overlap.Ends

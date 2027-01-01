@@ -107,7 +107,8 @@ push may be on the queue all the same, with only the answer lost, and gave the l
 of the later job back when it ended. And one lock left behind that the guide did not
 name: `NotKilled`. Reading the code for the steps showed another mistake, one of time
 that the model does not have: a second try to give a lock back waited for its answer
-without end, and none came after it.
+without end, and none came after it. A reader of the code found the next one: a lock
+that could not be given back kept those behind it from their try.
 
 ## The same rules on the code
 
