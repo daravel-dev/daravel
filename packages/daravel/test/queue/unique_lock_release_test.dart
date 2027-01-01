@@ -305,6 +305,23 @@ void main() {
       expect(await isFree(), isTrue);
     });
 
+    test('a dispatch of the id that comes while that lock is given back waits '
+        'for it', () async {
+      final stalls = locks.stalls = Completer<void>();
+      locks.losesAnswer = true;
+      final first = expectLater(push(1), throwsStateError);
+      await pumpEventQueue();
+      locks
+        ..losesAnswer = false
+        ..down = false;
+      final second = push(2);
+      await pumpEventQueue();
+      stalls.complete();
+      await first;
+      expect(await second, isNotNull);
+      expect(await push(3), isNull);
+    });
+
     test('so it is after a thousand dispatches of the id that failed, and for '
         'an id that came after them', () async {
       locks.losesAnswer = true;

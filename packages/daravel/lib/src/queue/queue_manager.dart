@@ -2639,6 +2639,8 @@ final class QueueManager {
     } catch (_) {
       // The store may have the key, and only its answer is lost.
       if (take == null || take.isOpen) {
+        // First: the next push of the id waits for it then.
+        _waiting.putIfAbsent(uniqueKey, () => locks);
         await _release(locks);
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
