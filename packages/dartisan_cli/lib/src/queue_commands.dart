@@ -76,6 +76,7 @@ final class QueueWorkCommand extends DaravelCommand {
     T? limit<T extends Object>(T? value, T none) =>
         value == none ? null : value;
     final timeout = wholeNumber('timeout');
+    final maxJobs = limit(wholeNumber('max-jobs'), 0);
     final backoff = r['backoff'] as String?;
     final options = WorkerOptions(
       connection: connection,
@@ -94,7 +95,7 @@ final class QueueWorkCommand extends DaravelCommand {
             ],
       timeout: timeout == null ? null : Duration(seconds: timeout),
       sleep: seconds('sleep') ?? const Duration(seconds: 3),
-      maxJobs: r['once'] as bool ? 1 : limit(wholeNumber('max-jobs'), 0),
+      maxJobs: r['once'] as bool ? 1 : maxJobs,
       maxTime: limit(seconds('max-time'), Duration.zero),
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
       force: r['force'] as bool,

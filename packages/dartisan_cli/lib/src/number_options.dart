@@ -24,7 +24,8 @@ extension NumberOptions on Command<int> {
       return null;
     }
     final number = double.tryParse(value);
-    if (number == null || !number.isFinite || number < 0) {
+    // Up to what a [Duration] holds, of hours too; NaN is neither.
+    if (number == null || !(number >= 0 && number <= 1e9)) {
       usageException(
         '--$option must be a number of $unit, 0 or more, got "$value".',
       );
@@ -32,13 +33,14 @@ extension NumberOptions on Command<int> {
     return number;
   }
 
-  /// [amount] in seconds.
+  /// [amount] in seconds, rounded up to the milliseconds a timer counts: a time
+  /// above 0 is never none.
   Duration? seconds(String option) {
     final number = amount(option, unit: 'seconds');
     return number == null
         ? null
         : Duration(
-            microseconds: (number * Duration.microsecondsPerSecond).round(),
+            milliseconds: (number * Duration.millisecondsPerSecond).ceil(),
           );
   }
 
