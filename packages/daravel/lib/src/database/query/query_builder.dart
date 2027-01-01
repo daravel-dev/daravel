@@ -1541,17 +1541,16 @@ final class QueryBuilder implements Subquery {
   }
 
   Future<Object> _pluck(String column, String? key) async {
-    var value = _namedPath(column, 'pluck_value');
-    var by = key == null ? null : _namedPath(key, 'pluck_key');
-    if (by != null && by != value && _nameInRow(by) == _nameInRow(value)) {
-      // The rows would have one name for both (`posts.id`, `users.id`).
-      if (!_as.hasMatch(by)) {
-        by = '$by as pluck_key';
-      } else if (!_as.hasMatch(value)) {
-        value = '$value as pluck_value';
-      }
-    }
+    final value = _namedPath(column, 'pluck_value');
     final columnName = _nameInRow(value);
+    var by = key == null ? null : _namedPath(key, 'pluck_key');
+    if (by != null &&
+        _nameInRow(by) == columnName &&
+        _withTable(by) != _withTable(value)) {
+      // The rows would have one name for both (`posts.id`, `users.id`).
+      final other = columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key';
+      by = '${_withTable(by)} as $other';
+    }
     final keyName = by == null ? null : _nameInRow(by);
     List<Map<String, Object?>>? rows;
     if (_readsSelected([value, ?by])) {
@@ -1618,6 +1617,13 @@ final class QueryBuilder implements Subquery {
       column.contains('->') && !_as.hasMatch(column)
       ? '$column as $name'
       : column;
+
+  /// [column] with the table of this query before it unless it names one, and
+  /// without its alias.
+  String _withTable(String column) {
+    final path = column.split(_as).first.trim();
+    return path.contains('.') ? path : '${_ast.tableName}.$path';
+  }
 
   /// What a row calls [column]: its alias, or its name without the table.
   static String _nameInRow(String column) {

@@ -71,8 +71,27 @@ void main() {
     });
     expect(await posts.pluck('posts.id', 'posts.user_id as id'), ids);
     expect(await posts.pluck('posts.id', 'posts.id'), {6: 6, 5: 5, 4: 4});
+    expect(await posts.pluck('posts.id as x', 'users.id as x'), ids);
     posts.select(['posts.id', 'users.id']);
     expect(await posts.pluck('posts.id', 'users.id'), ids);
+    await db.unprepared(
+      'create table a (id int, pluck_key int);'
+      'create table b (id int, pluck_key int);'
+      'insert into a values (1, 6); insert into b values (1, 2);',
+    );
+    final odd = db.table('a').join('b', 'b.id', '=', 'a.id');
+    expect(await odd.pluck('a.pluck_key', 'b.pluck_key'), {2: 6});
+  });
+
+  test('a column by itself, once with its table, is one', () async {
+    final posts = db
+        .table('posts')
+        .select(['posts.id', 'posts.title as label'])
+        .orderBy('label')
+        .orderBy('posts.id');
+    const ids = {4: 4, 6: 6, 5: 5};
+    expect(await posts.pluck('posts.id', 'id'), ids);
+    expect(await posts.pluck('id', 'posts.id'), ids);
   });
 
   test('a raw expression may name several', () async {
