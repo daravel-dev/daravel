@@ -189,8 +189,9 @@ final class Projection {
     '^(.*[\\w)\'"`])\\s+$_q(\\w+)$_q\$',
     dotAll: true,
   );
-  // The number of a row, which SQLite calls by the name of the key.
-  static final RegExp _rowNumber = RegExp(
+
+  /// The number of a row, which SQLite calls by the name of the key.
+  static final RegExp rowNumber = RegExp(
     '(?:^|\\.)$_q(?:rowid|oid|_rowid_)$_q\$',
     caseSensitive: false,
   );
@@ -217,7 +218,7 @@ final class Projection {
           hasUnknown ||
           _keywords.contains(text.toLowerCase()) ||
           (_backslashes && text.contains('"')) ||
-          (dialect == SqlDialect.sqlite && _rowNumber.hasMatch(text));
+          (dialect == SqlDialect.sqlite && rowNumber.hasMatch(text));
       return;
     }
     final named = _alias.firstMatch(text);
@@ -326,9 +327,14 @@ final class Projection {
         (named == null || named.every((source) => source == column));
   }
 
-  /// Whether [name] is listed, and only as the name of an expression.
-  bool isExpression(String name) =>
-      _named[name.toLowerCase()]?.every((source) => source == null) ?? false;
+  /// Whether [name] is listed, and only as the alias of one thing (it is none in
+  /// `distinct city`).
+  bool isAlias(String name) {
+    final named = _named[name.toLowerCase()];
+    return aliases.contains(name) &&
+        named!.length == 1 &&
+        !_keywords.contains(named.single?.split('.').last.toLowerCase());
+  }
 
   /// Whether one of these entries may have the name [alias] in the rows.
   bool mayName(String alias) =>

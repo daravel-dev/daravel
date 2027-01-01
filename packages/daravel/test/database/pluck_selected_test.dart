@@ -104,6 +104,49 @@ void main() {
     expect(asked.single, startsWith('SELECT "title", "posts"."id" FROM '));
   });
 
+  test('what only the select makes, by a column whose name in the rows is not '
+      'certain', () async {
+    final users = db.table('users').orderBy('users.id');
+    for (final (columns, name, names) in [
+      // Without `as` the name may be another than it seems.
+      (
+        ['users.id', const RawExpression('upper(name) nick')],
+        'nick',
+        {1: 'ANA', 2: 'BUDI'},
+      ),
+      (
+        ['users.*', const RawExpression('upper(name) nick')],
+        'nick',
+        {1: 'ANA', 2: 'BUDI'},
+      ),
+      (
+        ['users.id', 'users.name as label', const RawExpression('7 id')],
+        'label',
+        {1: 'Ana', 2: 'Budi'},
+      ),
+    ]) {
+      users.select(columns);
+      asked.clear();
+      expect(await users.pluck(name, 'users.id'), names, reason: '$columns');
+      expect(asked, hasLength(1));
+    }
+    // A distinct select has the key already, and no row more with it.
+    final cities = db.table('users').distinct().select([
+      'users.*',
+      const RawExpression("'x' mark"),
+    ]);
+    expect(await cities.pluck('mark', 'users.id'), {1: 'x', 2: 'x'});
+  });
+
+  test('the number of a row has the name of the key in the rows', () async {
+    final posts = db
+        .table('posts')
+        .join('users', 'users.id', '=', 'posts.user_id')
+        .orderBy('posts.id', 'desc');
+    expect(await posts.pluck('posts.id', 'users.rowid'), {2: 6, 1: 4});
+    expect(await posts.pluck('posts.rowid'), [6, 5, 4]);
+  });
+
   test('a name that two tables have is not guessed at', () async {
     final posts = db
         .table('posts')

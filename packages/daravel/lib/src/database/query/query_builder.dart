@@ -1556,7 +1556,7 @@ final class QueryBuilder implements Subquery {
     // As it is now, for the second query too.
     final query = clone();
     var isSelected = _readsSelected([value, ?by]);
-    if (!isSelected && by != null && _selectsExpression(value, beside: by)) {
+    if (!isSelected && by != null && _selectsAlias(value, beside: by)) {
       // The rows have another column under the name of the key, and [value] is
       // nowhere but in this select: the key is asked for beside it once more.
       by = '$by as ${columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key'}';
@@ -1580,14 +1580,21 @@ final class QueryBuilder implements Subquery {
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
 
-  /// Whether [select] has an expression called [name], and the column [beside],
-  /// which is written with its table.
-  bool _selectsExpression(String name, {required String beside}) {
-    if (_ast.unions.isNotEmpty || !_readsSelected([name])) {
+  /// Whether [select] gives something the alias [name], and has the column
+  /// [beside], written with its table, which has another name.
+  bool _selectsAlias(String name, {required String beside}) {
+    final dot = beside.lastIndexOf('.');
+    final column = beside.substring(dot + 1);
+    if (dot < 0 ||
+        column.toLowerCase() == name.toLowerCase() ||
+        _ast.unions.isNotEmpty ||
+        !_readsSelected([name])) {
       return false;
     }
     final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
-    return selected.isExpression(name) && selected.sources.containsKey(beside);
+    return selected.isAlias(name) &&
+        (selected.sources[beside] == column ||
+            selected.wildcards.contains(beside.substring(0, dot)));
   }
 
   /// Whether [select] names one of [columns], and gives the others with it:
@@ -1641,10 +1648,14 @@ final class QueryBuilder implements Subquery {
     dialect: dialect,
   ).holdsAlone(column, hasJoins: _ast.joins.isNotEmpty);
 
-  /// [column] as [name] when it is a JSON path (`meta->lang`) without an
-  /// alias: each database names the column of a path in its own way.
-  static String _namedPath(String column, String name) =>
-      column.contains('->') && !_as.hasMatch(column)
+  /// [column] as [name] when it is a JSON path (`meta->lang`), or the number of
+  /// a row in SQLite, without an alias: each database names the column of a path
+  /// in its own way, and SQLite that number by the key of the table.
+  String _namedPath(String column, String name) =>
+      (column.contains('->') ||
+              Projection.rowNumber.hasMatch(column) &&
+                  dialect == SqlDialect.sqlite) &&
+          !_as.hasMatch(column)
       ? '$column as $name'
       : column;
 
