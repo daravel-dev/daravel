@@ -84,6 +84,31 @@ Look at these first. No compiler and no start reports them:
   `--memory=128`, not `128M`, and `--max-time=3600`, not `1h`. A worker with a number that is none ran
   without that limit, and nobody was told; now it says so and ends with exit code 64 before its first job.
   `--sleep` and `--max-time` take a fraction of a second, `--sleep=0.5`.
+- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0 stops the start:
+  `pruneExpired()` took every token for expired. So does one above 500000000 (about 950 years), the most that is
+  taken. With `0`, which was refused to every token and pruned them all, tokens count until their own `expires_at`
+  now, as in Sanctum; the same goes for `expiration: Duration.zero` of a guard made in Dart.
+- **Look for a job timeout of `0`** (`--timeout=0`, `Duration.zero` in `Job.timeout` or a Horizon plan). It is no
+  limit now, as in Laravel: a job that hangs keeps its worker; under Horizon, on a queue driver of your own that is
+  no `ExtendingQueueDriver`, it still ends with its reservation. A job with `0` failed at once before, and is in
+  `failed_jobs`: look whether its handler did the work before you run `queue:retry`.
+- **Write the database timeouts as whole seconds** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
+  `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, not `30s` or `1.5`. Another value stops the start on PostgreSQL, MySQL and
+  MariaDB. It was passed over: the default counted, and for an idle transaction none.
+- **Write `JWT_DENYLIST_MAX_ENTRIES` as 1 or more, and `CACHE_MAX_ENTRIES` and `CACHE_PROCESS_MAX_ENTRIES` as 0 or
+  more.** Another number stops the start. The same goes for a `CacheConfig` written in Dart. With a denylist of 0
+  entries a token stayed good after its logout.
+- **Write these as more than 0**: `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
+  `REVERB_APP_ACTIVITY_TIMEOUT` and `REVERB_PULSE_INGEST_INTERVAL`. With 0 the start stops now. It was a loop
+  without a pause, no rate limit, and connections that closed after two seconds.
+- **Give a Horizon plan with `BalanceStrategy.auto`, the default, a `balanceCooldown` of a millisecond or more, and
+  `HORIZON_KILL_GRACE` 0 or more** (`git grep -n "balanceCooldown"`). Another value stops the start: it was a loop
+  without a pause, and a job killed before its timeout.
+- **Write `REDIS_MAX_IN_FLIGHT` as 1 or more, and `REDIS_CONNECT_TIMEOUT` as more than 0** (`daravel_redis`).
+  Another value stops the start; 0 was never "no limit" there, and nothing reached Redis.
+- **Write `COORDINATOR_LAG_SHED_MS` as a whole number of milliseconds, 1 or more**: `50`, not `50ms` or `0.5`.
+  Another value stops the start. 0 did not switch the shedding off: it refused every broadcast between the isolates
+  of a server. To refuse nothing, write a large number.
 - **What no longer compiles**: a filter of your own (`extends Filter`, `daravel_teorion`) with a
   member named `parameters`. Rename yours; `dart analyze` names it.
 
@@ -97,6 +122,21 @@ Look at these first. No compiler and no start reports them:
   crontab): `--keep=14`. With `--keep=14d` the backup is made as before and no old one is deleted, but
   the command says so now and ends with exit code 64, so a scheduled one counts as failed. It ended
   with 0, and the backups piled up.
+- **Write `--snapshot-hours` and `--interval` of `db:replicate` as more than 0.** With 0 it ends with exit code 64
+  now and replicates nothing. Look at the start command of its service before you upgrade. `--snapshot-hours=0` made
+  a generation with each sync and deleted the older ones.
+- **Write the days of `activitylog:clean` as 0 or more** (`daravel_activitylog`): `--days`, and
+  `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. One below 0 deletes nothing and ends with 1. It deleted the
+  whole log.
+- **On PostgreSQL, drop first what needs a table** (`git grep -nE "\.(drop|dropIfExists)\("`).
+  `Schema.drop` and `dropIfExists` no longer add `CASCADE`, as Laravel never did: while a view or
+  a foreign key of another table needs the table they are a `QueryException`, and the rollback
+  changes nothing, unless its migration says `withinTransaction => false`. They dropped the views
+  and the foreign keys too, those of a Laravel application on the same database as well, and did
+  not say so. Look at the order of the `down()` of your migrations.
+- **Look at a `whereRaw` whose text is put together** (`git grep -n "whereRaw("`), before an
+  `update()` or a `delete()`. With `whereRaw('')` as the only condition they are an
+  `UnsupportedError`; they wrote every row. Leave it out where every row is meant.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two
@@ -189,6 +229,10 @@ Look at these first. No compiler and no start reports them:
 - **Look at an `HttpOverrides` that sets `autoUncompress = false`** (`git grep -n "autoUncompress"`). The body of a
   gzip answer to `Http` comes uncompressed from it now. For the bytes as they were sent, register an
   `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Release a lock whose time is `Duration.zero`** (`git grep -nE "Duration\.zero|0\.(seconds|minutes)"`), in
+  `Cache.lock(ttl:)`, `WithoutOverlapping(expiresAfter:)` and `withoutOverlapping(expiresAfter:)` of a task.
+  As in Laravel it is held until it is released now, or for 365 days where nobody does, after a crash say. It
+  kept nobody out. The last two release it themselves.
 - **Call `await store.pruneExpired()` before you read `MemoryStore.size`**
   (`git grep -nE "MemoryStore|pruneExpired"`). A full `memory` store drops what has expired in small steps
   now, so `size` can count entries that are no longer good, and `pruneExpired()` says a larger number.

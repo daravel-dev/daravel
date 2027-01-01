@@ -1406,7 +1406,19 @@ abstract class QueryGrammar {
         "(whereIn('id', keys)).",
       );
     }
+    if (query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)) {
+      throw UnsupportedError(
+        "An update or delete with whereRaw('') as its only condition would be "
+        'of every row, and nothing was written. Give it the condition that was '
+        'meant, or leave the whereRaw() out when every row is.',
+      );
+    }
   }
+
+  /// A condition without text. Every row is read by it alone, but a write
+  /// would be of every row where one was meant.
+  static bool _isEmptyRaw(WhereClause where) =>
+      where is RawWhere && where.sql.isEmpty;
 
   static final RegExp _aggregate = RegExp(
     r'\b(avg|count|max|min|sum|total|\w+_agg|\w*group_\w+)\s*\(',

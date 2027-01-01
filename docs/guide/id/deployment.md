@@ -2804,7 +2804,7 @@ diterima dengan cara yang sama, dan log memberi peringatan tentang itu. Ini baru
 dicoba di Linux.
 
 ## Backup
-<!-- sha256:019e50286f95 -->
+<!-- sha256:5d0235ae2609 -->
 
 `dartisan db:backup` menyalin database SQLite sementara server tetap
 berjalan. Command ini memakai `VACUUM INTO` dari SQLite, yang menulis salinan yang
@@ -2814,9 +2814,13 @@ salinannya dengan `PRAGMA integrity_check`, dan tidak pernah menimpa file:
 
 ```bash
 dart run bin/dartisan.dart db:backup                  # storage/backups/database-<waktu>.sqlite
-dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru
+dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru dari database ini
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
+
+`--keep` menghitung file yang bernama seperti backup baru itu, apa pun tanggal dan waktu di
+namanya (`2027-01-02-020000`, `20270102T0200`, `02-01-2027`); angka lain adalah bagian dari
+nama. Jadi backup database lain di direktori yang sama tetap ada.
 
 Jadwalkan di `routes/console.dart`, lalu salin `storage/backups` keluar dari
 server (object storage, mesin lain):

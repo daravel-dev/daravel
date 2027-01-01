@@ -124,6 +124,15 @@ Look at these first. No compiler and no start reports them:
 - **Write the days of `activitylog:clean` as 0 or more** (`daravel_activitylog`): `--days`, and
   `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. One below 0 deletes nothing and ends with 1. It deleted the
   whole log.
+- **On PostgreSQL, drop first what needs a table** (`git grep -nE "\.(drop|dropIfExists)\("`).
+  `Schema.drop` and `dropIfExists` no longer add `CASCADE`, as Laravel never did: while a view or
+  a foreign key of another table needs the table they are a `QueryException`, and the rollback
+  changes nothing, unless its migration says `withinTransaction => false`. They dropped the views
+  and the foreign keys too, those of a Laravel application on the same database as well, and did
+  not say so. Look at the order of the `down()` of your migrations.
+- **Look at a `whereRaw` whose text is put together** (`git grep -n "whereRaw("`), before an
+  `update()` or a `delete()`. With `whereRaw('')` as the only condition they are an
+  `UnsupportedError`; they wrote every row. Leave it out where every row is meant.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two

@@ -92,6 +92,34 @@ pun.
   bukan `128M`, dan `--max-time=3600`, bukan `1h`. Dulu worker dengan nilai yang bukan angka berjalan
   tanpa batas itu, tanpa pemberitahuan; kini ia menyebutkannya dan berakhir dengan exit code 64 sebelum
   job pertamanya. `--sleep` dan `--max-time` boleh berupa pecahan detik, `--sleep=0.5`.
+- **Tulis `AUTH_TOKEN_EXPIRATION` sebagai jumlah menit, atau `0` bila tanpa masa berlaku.** Nilai di bawah 0
+  menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa. Begitu juga nilai di atas 500000000
+  (sekitar 950 tahun), batas tertinggi yang diterima. Dengan `0`, yang dulu membuat semua token ditolak lalu
+  dihapus, token kini berlaku sampai `expires_at`-nya sendiri, seperti di Sanctum; begitu juga
+  `expiration: Duration.zero` pada guard yang dibuat di Dart.
+- **Cari timeout job yang bernilai `0`** (`--timeout=0`, `Duration.zero` di `Job.timeout` atau di sebuah plan
+  Horizon). Kini itu berarti tanpa batas, seperti di Laravel: job yang macet menahan worker-nya; di bawah Horizon,
+  dengan driver queue buatan sendiri yang bukan `ExtendingQueueDriver`, job itu tetap berakhir bersama
+  reservasinya. Dulu job dengan `0` langsung gagal dan ada di `failed_jobs`: periksa apakah handler-nya sudah
+  mengerjakan tugasnya sebelum Anda menjalankan `queue:retry`.
+- **Tulis timeout database dalam detik bulat** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
+  `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, bukan `30s` atau `1.5`. Nilai lain menghentikan start di PostgreSQL, MySQL,
+  dan MariaDB. Dulu nilai itu dilewati: yang berlaku nilai bawaannya, dan untuk transaksi yang diam tidak ada batas.
+- **Tulis `JWT_DENYLIST_MAX_ENTRIES` sebagai 1 atau lebih, serta `CACHE_MAX_ENTRIES` dan
+  `CACHE_PROCESS_MAX_ENTRIES` sebagai 0 atau lebih.** Angka lain menghentikan start, juga di `CacheConfig` yang
+  ditulis di Dart. Dengan denylist 0 entri, token tetap berlaku sesudah logout.
+- **Tulis nilai di atas 0 untuk** `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
+  `REVERB_APP_ACTIVITY_TIMEOUT`, dan `REVERB_PULSE_INGEST_INTERVAL`. Dengan 0, start kini berhenti. Dulu akibatnya
+  loop tanpa jeda, rate limit yang mati, dan koneksi yang tertutup setelah dua detik.
+- **Isi `balanceCooldown` sebuah plan Horizon dengan `BalanceStrategy.auto`, nilai bawaannya, dengan satu milidetik
+  atau lebih, dan `HORIZON_KILL_GRACE` dengan 0 atau lebih** (`git grep -n "balanceCooldown"`). Nilai lain
+  menghentikan start. Dulu akibatnya loop tanpa jeda, dan job yang dihentikan paksa sebelum timeout-nya.
+- **Tulis `REDIS_MAX_IN_FLIGHT` sebagai 1 atau lebih, dan `REDIS_CONNECT_TIMEOUT` di atas 0** (`daravel_redis`).
+  Nilai lain menghentikan start; 0 di sana tidak pernah berarti "tanpa batas", dan tidak ada perintah yang sampai
+  ke Redis.
+- **Tulis `COORDINATOR_LAG_SHED_MS` dalam milidetik bulat, 1 atau lebih**: `50`, bukan `50ms` atau `0.5`. Nilai
+  lain menghentikan start. Dulu 0 tidak mematikan penolakan, melainkan menolak setiap broadcast antar-isolate
+  sebuah server. Agar tidak ada yang ditolak, tulis angka yang besar.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.
@@ -106,6 +134,23 @@ pun.
   `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
   dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
   terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
+- **Tulis `--snapshot-hours` dan `--interval` dari `db:replicate` di atas 0.** Dengan 0 perintah itu kini berakhir
+  dengan exit code 64 dan tidak mereplikasi apa pun. Periksa perintah start service-nya sebelum upgrade. Dulu
+  `--snapshot-hours=0` membuat satu generasi pada setiap sync dan menghapus generasi yang lama.
+- **Tulis jumlah hari `activitylog:clean` sebagai 0 atau lebih** (`daravel_activitylog`): `--days`, dan
+  `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. Nilai di bawah 0 tidak menghapus apa pun dan berakhir
+  dengan 1. Dulu seluruh log terhapus.
+- **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
+  (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
+  `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
+  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun,
+  kecuali bila migrasinya memakai `withinTransaction => false`. Dulu view dan foreign key itu ikut terhapus
+  tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama. Periksa urutan di `down()`
+  migration Anda.
+- **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau
+  `delete()`. Dengan `whereRaw('')` sebagai satu-satunya kondisi, keduanya kini melempar
+  `UnsupportedError`; dulu semua baris ikut ditulis. Bila memang semua baris yang dimaksud, hilangkan
+  `whereRaw` itu.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form
@@ -207,6 +252,10 @@ pun.
 - **Periksa `HttpOverrides` yang mengisi `autoUncompress = false`** (`git grep -n "autoUncompress"`). Body
   jawaban gzip untuk `Http` kini sampai dalam keadaan sudah diurai. Untuk mendapat byte seperti yang dikirim,
   daftarkan `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Lepaskan lock yang waktunya `Duration.zero`** (`git grep -nE "Duration\.zero|0\.(seconds|minutes)"`), di
+  `Cache.lock(ttl:)`, `WithoutOverlapping(expiresAfter:)`, dan `withoutOverlapping(expiresAfter:)` sebuah task.
+  Seperti di Laravel, lock itu kini dipegang sampai dilepaskan, atau 365 hari bila tidak ada yang melepaskannya,
+  misalnya sesudah crash. Dulu lock itu tidak menahan siapa pun. Dua yang terakhir melepaskannya sendiri.
 - **Panggil `await store.pruneExpired()` sebelum membaca `MemoryStore.size`**
   (`git grep -nE "MemoryStore|pruneExpired"`). Store `memory` yang penuh kini membuang entri kedaluwarsa
   sedikit demi sedikit, jadi `size` bisa ikut menghitung entri yang sudah tidak berlaku, dan

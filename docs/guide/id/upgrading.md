@@ -76,7 +76,7 @@ pun.
 <!-- sha256:e8a6e967fe0f -->
 
 ### 1.38: yang bisa menghentikan start
-<!-- sha256:9f6ca7a84611 -->
+<!-- sha256:6cdd86aaa7d4 -->
 
 - **Hentikan server lama sebelum menjalankan yang baru, atau pakai `serve:swap`**, dengan
   `APP_PROCESSES` di atas 1 atau `SERVER_SWAP=true`. Start di samping server lain dari aplikasi
@@ -126,7 +126,7 @@ pun.
   `dart analyze` menyebutnya.
 
 ### 1.38: yang gagal saat berjalan
-<!-- sha256:640c11df5260 -->
+<!-- sha256:41b128b10e9a -->
 
 - **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
   dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
@@ -142,6 +142,17 @@ pun.
 - **Tulis jumlah hari `activitylog:clean` sebagai 0 atau lebih** (`daravel_activitylog`): `--days`, dan
   `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. Nilai di bawah 0 tidak menghapus apa pun dan berakhir
   dengan 1. Dulu seluruh log terhapus.
+- **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
+  (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
+  `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
+  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun,
+  kecuali bila migrasinya memakai `withinTransaction => false`. Dulu view dan foreign key itu ikut terhapus
+  tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama. Periksa urutan di `down()`
+  migration Anda.
+- **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau
+  `delete()`. Dengan `whereRaw('')` sebagai satu-satunya kondisi, keduanya kini melempar
+  `UnsupportedError`; dulu semua baris ikut ditulis. Bila memang semua baris yang dimaksud, hilangkan
+  `whereRaw` itu.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form
@@ -165,7 +176,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:faa738a24182 -->
+<!-- sha256:d7536a263a17 -->
 
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk

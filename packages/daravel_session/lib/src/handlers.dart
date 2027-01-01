@@ -195,7 +195,8 @@ final class FileSessionHandler
   /// files are reached only on the next pass. Names starting with `.`
   /// (`.gitignore`, `.gitkeep`) are never deleted, as Laravel's
   /// `ignoreDotFiles(true)`, but for a file that [write] was writing when its
-  /// process died an hour ago or more.
+  /// process died an hour ago or more. Nor is a file deleted whose name is
+  /// not a session's ([Session.isValidId]): it is somebody else's.
   @override
   Future<void> gc(Duration lifetime) async {
     final dir = Directory(directory);
@@ -231,7 +232,7 @@ final class FileSessionHandler
         if (stat.type == FileSystemEntityType.file &&
             (name.startsWith('.')
                 ? isLeftBehind(name, stat.modified)
-                : stat.modified.isBefore(cutoff))) {
+                : Session.isValidId(name) && stat.modified.isBefore(cutoff))) {
           await entry.delete();
           deleted++;
         }
