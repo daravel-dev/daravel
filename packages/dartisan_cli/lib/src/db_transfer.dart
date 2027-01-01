@@ -59,20 +59,22 @@ bool isOneDatabase(ConnectionConfig a, ConnectionConfig b) {
       );
 }
 
-/// [from] as the source of a transfer, whose transaction reads all tables as
-/// they were at one moment: MySQL takes the isolation of a transaction from its
-/// session, and `DB_ISOLATION_LEVEL` or the server may have another.
-ConnectionConfig _asSource(ConnectionConfig from) =>
-    from.driver != 'mysql' && from.driver != 'mariadb'
-    ? from
+/// [config] for a transfer. The transaction on the source reads all tables as
+/// they were at one moment with it, and on the target nobody writes a row
+/// between those that it has counted: MySQL takes the isolation of a
+/// transaction from its session, and `DB_ISOLATION_LEVEL` or the server may have
+/// another.
+ConnectionConfig _atRepeatableRead(ConnectionConfig config) =>
+    config.driver != 'mysql' && config.driver != 'mariadb'
+    ? config
     : ConnectionConfig(
-        driver: from.driver,
-        database: from.database,
-        host: from.host,
-        port: from.port,
-        username: from.username,
-        password: from.password,
-        options: {...from.options, 'isolation_level': 'REPEATABLE READ'},
+        driver: config.driver,
+        database: config.database,
+        host: config.host,
+        port: config.port,
+        username: config.username,
+        password: config.password,
+        options: {...config.options, 'isolation_level': 'REPEATABLE READ'},
       );
 
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
@@ -106,7 +108,9 @@ final class TransferReport {
 /// `TRUNCATE`, a migration that writes it anew) waits until the copy has ended.
 /// On MySQL and MariaDB that takes tables of InnoDB and a connection at
 /// `REPEATABLE READ`, which is the servers' default (`isolation_level` of its
-/// options; `db:transfer` sees to it).
+/// options; `db:transfer` sees to it). The target is written at that level
+/// whatever its options say, but for a transaction of the caller there, which
+/// keeps its own.
 final class DatabaseTransfer {
   /// Copies every table of [source] into [target], [chunk] rows at a time,
   /// running [migrations] on the target first when [migrate].
@@ -155,11 +159,13 @@ final class DatabaseTransfer {
   /// sees what was written before it, and the tables are not of one moment. Nor
   /// are they kept from a `TRUNCATE` there: `LOCK TABLE ... IN ACCESS SHARE
   /// MODE` does that, before the first query of the transaction.
-  Future<TransferReport> run({bool dryRun = false}) =>
+  Future<TransferReport> run({bool dryRun = false}) async {
+    final writer = dryRun ? target : _writer();
+    try {
       // Another for each run: what it reads with is its own.
-      DatabaseTransfer(
+      return await DatabaseTransfer(
         source: source,
-        target: target,
+        target: writer,
         migrations: migrations,
         migrate: migrate,
         truncate: truncate,
@@ -167,6 +173,29 @@ final class DatabaseTransfer {
         chunk: chunk,
         log: log,
       )._run(dryRun: dryRun);
+    } finally {
+      if (!identical(writer, target)) {
+        try {
+          await writer.closeAll();
+        } on Object {
+          // What the run says counts.
+        }
+      }
+    }
+  }
+
+  /// [target], or a connection beside it where its transactions may not be at
+  /// `REPEATABLE READ`: on MySQL a row could be written then behind the last
+  /// look at its table.
+  DatabaseManager _writer() {
+    final config = target.config.connections[target.config.defaultConnection]!;
+    return !target.dialectOf().isMySqlFamily ||
+            target.inTransaction ||
+            config.options['isolation_level'] == 'REPEATABLE READ'
+        ? target
+        // ignore: invalid_use_of_internal_member
+        : target.beside(_atRepeatableRead(config));
+  }
 
   Future<TransferReport> _run({required bool dryRun}) async {
     // What the callback writes is no part of a transaction of the copy.
@@ -209,7 +238,7 @@ final class DatabaseTransfer {
     Future<Set<String>> Function()? reads,
   }) async {
     if (source.inTransaction) {
-      return _keepingSettings(source, body);
+      return _keepingSettings(source, body, isOver: true);
     }
     final dialect = source.dialectOf();
     final journal = dialect == SqlDialect.sqlite
@@ -364,6 +393,10 @@ final class DatabaseTransfer {
     Object? mode;
     final given = <String, BigInt>{};
     final ofCaller = target.inTransaction;
+    if (dialect.isMySqlFamily && !ofCaller) {
+      await _refuseUnlessFree(order);
+      await _countBefore(order, counters, columns);
+    }
     await _keepingSettings(
       target,
       () => target.transaction(() async {
@@ -376,28 +409,7 @@ final class DatabaseTransfer {
             'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
           );
         }
-        if (!truncate) {
-          final filled = [
-            for (final table in order)
-              if (await target.table(table).count() > 0) table,
-          ];
-          if (filled.isNotEmpty) {
-            throw StateError(
-              'The target already has rows in ${filled.join(', ')}; pass '
-              '--truncate to replace them.',
-            );
-          }
-        } else {
-          final others = await _changedByDelete(order.toSet());
-          if (others.isNotEmpty) {
-            throw StateError(
-              'Emptying the target tables would also delete or change rows of '
-              '${others.join(', ')}, which would not be copied (ON DELETE '
-              'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
-              'empty them yourself. No row was changed.',
-            );
-          }
-        }
+        await _refuseUnlessFree(order);
         // Order already respects foreign keys; on SQLite and MySQL checks
         // are also relaxed for cycles and self-references.
         switch (dialect) {
@@ -459,7 +471,10 @@ final class DatabaseTransfer {
                 counters[table]!,
                 columns[table]!,
               );
-              if (last != null) {
+              // MySQL may count from there already: see [_countBefore].
+              if (last != null &&
+                  (!dialect.isMySqlFamily ||
+                      await _nextOfMySql(target, table) != last + BigInt.one)) {
                 given[table] = last;
               }
             }
@@ -502,17 +517,30 @@ final class DatabaseTransfer {
           await copy();
         }
         if (dialect == SqlDialect.postgres) {
+          // In a transaction of the caller only those of the copied tables are
+          // its business: a row of another one may still wait for its parent.
+          final waiting = ofCaller
+              ? await _deferrable(executor, order)
+              : const <_Constraint>[];
           // Check every deferred key now, then restore the definitions.
-          await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
+          if (!ofCaller) {
+            await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
+          } else if (waiting.isNotEmpty) {
+            await executor.execute(
+              'SET CONSTRAINTS ${waiting.map((c) => c.name).join(', ')} '
+              'IMMEDIATE',
+            );
+          }
           for (final (table, constraint) in deferred) {
             await executor.execute(
               'ALTER TABLE ${_pgQuote(table)} ALTER CONSTRAINT '
               '${_pgQuote(constraint)} NOT DEFERRABLE',
             );
           }
-          if (ofCaller) {
-            await _deferAgain(executor);
-          }
+          await _deferAgain([
+            for (final c in waiting)
+              if (c.deferred && !deferred.contains((c.table, c.key))) c.name,
+          ], report.notes);
           for (final table in order) {
             await _resetSequences(
               executor,
@@ -530,17 +558,86 @@ final class DatabaseTransfer {
     return report;
   }
 
-  /// Has MySQL go on after the ids [given] in the source. It ends a transaction
-  /// for that, so it comes last, and is left to a caller who has one open.
+  /// An error where the [tables] of the target may not be written: they have
+  /// rows, or to empty them would change those of others.
+  Future<void> _refuseUnlessFree(List<String> tables) async {
+    if (!truncate) {
+      final filled = [
+        for (final table in tables)
+          if (await target.table(table).count() > 0) table,
+      ];
+      if (filled.isNotEmpty) {
+        throw StateError(
+          'The target already has rows in ${filled.join(', ')}; pass '
+          '--truncate to replace them.',
+        );
+      }
+      return;
+    }
+    final others = await _changedByDelete(tables.toSet());
+    if (others.isNotEmpty) {
+      throw StateError(
+        'Emptying the target tables would also delete or change rows of '
+        '${others.join(', ')}, which would not be copied (ON DELETE '
+        'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
+        'empty them yourself. No row was changed.',
+      );
+    }
+  }
+
+  /// Has MySQL go on after the last ids of the source ([counters]) before a row
+  /// is copied. It takes the id of an insert before that waits for the copy: a
+  /// row that comes as it ends had the id of a deleted one otherwise.
+  Future<void> _countBefore(
+    List<String> tables,
+    Map<String, Map<String, _LastGiven>> counters,
+    Map<String, List<ColumnInfo>> columns,
+  ) async {
+    for (final table in tables) {
+      for (final column in columns[table]!.where((c) => c.autoIncrement)) {
+        final last = counters[table]![column.name];
+        if (last == null ||
+            last.down ||
+            last.id < await _nextOfMySql(target, table)) {
+          continue;
+        }
+        try {
+          await target.statement(_countFrom(table, last.id + BigInt.one));
+        } on QueryException {
+          // It is tried once more after the copy, and is a note then.
+        }
+      }
+    }
+  }
+
+  String _countFrom(String table, BigInt next) =>
+      'ALTER TABLE ${target.grammarFor(null).wrap(table)} '
+      'AUTO_INCREMENT = $next';
+
+  /// The id that the next row of [table] gets in the MySQL of [db]; 1 without a
+  /// column for it.
+  static Future<BigInt> _nextOfMySql(DatabaseManager db, String table) async {
+    // Not from information_schema, which MySQL 8 remembers for a day.
+    final made = await db.select(
+      'SHOW CREATE TABLE ${db.grammarFor(null).wrap(table)}',
+    );
+    final next = RegExp(
+      r'^\).*?\bAUTO_INCREMENT=(\d+)',
+      multiLine: true,
+    ).firstMatch('${made.first.values.last}');
+    return next == null ? BigInt.one : BigInt.parse(next[1]!);
+  }
+
+  /// Has MySQL go on after the ids [given] in the source where it does not yet:
+  /// it counts from further, as with the rows that were deleted for the copy,
+  /// or [_countBefore] could not. It ends a transaction for that, so it comes
+  /// last, and is left to a caller who has one open.
   Future<void> _countOn(
     Map<String, BigInt> given,
     TransferReport report,
   ) async {
-    final grammar = target.grammarFor(null);
     for (final MapEntry(key: table, value: last) in given.entries) {
-      final sql =
-          'ALTER TABLE ${grammar.wrap(table)} '
-          'AUTO_INCREMENT = ${last + BigInt.one}';
+      final sql = _countFrom(table, last + BigInt.one);
       Object? error;
       if (!target.inTransaction) {
         try {
@@ -592,26 +689,22 @@ final class DatabaseTransfer {
         );
         id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
       case SqlDialect.postgres:
-        // NULL for a role that may not read the sequence.
+        // NULL for a role that may not read the sequence. The names of others
+        // are only compared: one in a schema that is closed to the role is an
+        // error as a `regclass`.
         final rows = await _reader.select(
           'SELECT s.last_value::text AS seq, s.increment_by < 0 AS down '
-          'FROM pg_sequences s '
-          "WHERE format('%I.%I', s.schemaname, s.sequencename)::regclass = "
-          'pg_get_serial_sequence(?, ?)::regclass',
+          'FROM pg_sequences s WHERE (s.schemaname, s.sequencename) = '
+          '(SELECT n.nspname, c.relname FROM pg_class c '
+          'JOIN pg_namespace n ON n.oid = c.relnamespace '
+          'WHERE c.oid = pg_get_serial_sequence(?, ?)::regclass)',
           [_pgQuote(table), column],
         );
         id = rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
         down = rows.isNotEmpty && rows.first['down'] == true;
       case SqlDialect.mysql || SqlDialect.mariadb:
-        // Not from information_schema, which MySQL 8 remembers for a day.
-        final made = await _reader.select(
-          'SHOW CREATE TABLE ${_reader.grammarFor(null).wrap(table)}',
-        );
-        final next = RegExp(
-          r'^\).*?\bAUTO_INCREMENT=(\d+)',
-          multiLine: true,
-        ).firstMatch('${made.first.values.last}');
-        id = next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
+        final next = await _nextOfMySql(_reader, table);
+        id = next == BigInt.one ? null : next - BigInt.one;
     }
     return id == null ? null : (id: id, down: down);
   }
@@ -628,11 +721,15 @@ final class DatabaseTransfer {
   );
 
   /// Runs [body], after which a transaction of the caller on [db] has the
-  /// settings again that [_usePlainTexts] changes in it.
+  /// settings again that [_usePlainTexts] changes in it. Where that fails after
+  /// [body] has ended well, the transaction of [db] is lost: an error, unless
+  /// what [body] did [isOver] and stays. Then the caller hears of it with the
+  /// next statement there.
   static Future<T> _keepingSettings<T>(
     DatabaseManager db,
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    bool isOver = false,
+  }) async {
     if (!db.inTransaction || db.dialectOf() != SqlDialect.postgres) {
       return body();
     }
@@ -662,22 +759,76 @@ final class DatabaseTransfer {
       }
       rethrow;
     }
-    await putBack();
+    try {
+      await putBack();
+    } on Object {
+      if (!isOver) {
+        rethrow;
+      }
+    }
     return result;
   }
 
-  /// Has PostgreSQL check at the end of the transaction again what is defined
-  /// so, after all of it was checked at once.
-  static Future<void> _deferAgain(QueryExecutor executor) async {
-    final rows = await executor.select(
-      "SELECT DISTINCT format('%I.%I', n.nspname, c.conname) AS name "
-      'FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace '
-      "WHERE c.condeferred AND has_schema_privilege(n.oid, 'USAGE')",
-    );
-    if (rows.isNotEmpty) {
-      await executor.execute(
-        'SET CONSTRAINTS ${rows.map((row) => row['name']).join(', ')} DEFERRED',
-      );
+  /// The constraints of [tables] in PostgreSQL that can wait for the end of a
+  /// transaction, and with [truncate] the foreign keys of others to them: a
+  /// deleted row is looked for there.
+  Future<List<_Constraint>> _deferrable(
+    QueryExecutor executor,
+    List<String> tables,
+  ) async {
+    if (tables.isEmpty) {
+      return const [];
+    }
+    final of = [for (var i = 1; i <= tables.length; i++) 'to_regclass(\$$i)']
+        .join(', ');
+    return [
+      for (final row in await executor.select(
+        "SELECT format('%I.%I', n.nspname, c.conname) AS name, "
+        'c.conname::text AS key, t.relname::text AS of, '
+        'c.condeferred AS deferred FROM pg_constraint c '
+        'JOIN pg_namespace n ON n.oid = c.connamespace '
+        'JOIN pg_class t ON t.oid = c.conrelid '
+        'WHERE c.condeferrable AND (c.conrelid IN ($of)'
+        '${truncate ? ' OR c.confrelid IN ($of)' : ''})',
+        [for (final table in tables) _pgQuote(table)],
+      ))
+        (
+          name: row['name']! as String,
+          table: row['of']! as String,
+          key: row['key']! as String,
+          deferred: row['deferred']! as bool,
+        ),
+    ];
+  }
+
+  /// Has PostgreSQL check the constraints [names] at the end of the caller's
+  /// transaction again, as they are defined. A name may stand for one of another
+  /// table too, which cannot wait: that is one of the [notes], and no reason to
+  /// undo the copy.
+  Future<void> _deferAgain(List<String> names, List<String> notes) async {
+    Future<Object?> defer(List<String> names) async {
+      try {
+        // A savepoint, or the transaction would be lost with an error.
+        await target.transaction(
+          () =>
+              target.statement('SET CONSTRAINTS ${names.join(', ')} DEFERRED'),
+        );
+        return null;
+      } on QueryException catch (error) {
+        return error.previous;
+      }
+    }
+
+    if (names.isEmpty || await defer(names) == null) {
+      return;
+    }
+    for (final name in names) {
+      if (await defer([name]) case final error?) {
+        notes.add(
+          '$name is checked with each statement until the transaction ends, '
+          'and no longer at its end ($error)',
+        );
+      }
     }
   }
 
@@ -753,8 +904,13 @@ final class DatabaseTransfer {
       for (final c in from)
         if (written.contains(c.name))
           c.name: _whole('${_pgQuote(c.name)}::text', c.type)
-        else if ((types.containsKey(c.name) || key.contains(c.name)) &&
-            _mayBeText(c.type))
+        else if (_mayBeText(c.type)
+            ? types.containsKey(c.name) || key.contains(c.name)
+            // SQLite keeps a text in a column of numbers too, but not in the
+            // one that is the rowid.
+            : _reader.dialectOf() == SqlDialect.sqlite &&
+                  key.contains(c.name) &&
+                  (key.length > 1 || c.type.toLowerCase() != 'integer'))
           // Behind a key that was read as another kind of value there would be
           // other rows.
           c.name: key.contains(c.name)
@@ -795,7 +951,7 @@ final class DatabaseTransfer {
       }
     }
 
-    Future<int> done(int copied) async {
+    int done(int copied) {
       for (final MapEntry(:key, :value) in rounded.entries) {
         notes.add(
           '$table: $value number(s) in $key have more digits than SQLite keeps '
@@ -805,12 +961,18 @@ final class DatabaseTransfer {
       for (final MapEntry(:key, :value) in noNumbers.entries) {
         notes.add('$table: $value NaN in $key, which SQLite holds as NULL');
       }
-      await _tellZeroDates(table, shared, notes);
       return copied;
     }
 
+    // Those of a key are read as SQLite holds them, and get their kind here.
+    final ofKey = !hasBits && dialect != SqlDialect.sqlite
+        ? key.toSet()
+        : const <String>{};
     Object? adapted(ColumnInfo column, Object? value) {
       final into = types[column.name]!;
+      if (ofKey.contains(column.name)) {
+        value = _ofKind(into, value, '$table: "${column.name}"');
+      }
       Object? sent;
       try {
         sent = adaptValue(
@@ -838,9 +1000,16 @@ final class DatabaseTransfer {
       };
     }
 
+    // Before the rows: once these are copied, the source may be lost.
+    await _tellZeroDates(table, shared, notes);
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
+    // The key of a page is beyond that of each one before it. It is compared
+    // with the key of page 1, then 2, 4, 8 and so on: pages that go round meet
+    // it again, however many they are.
+    List<Object?>? seen;
+    var page = 0;
     while (true) {
       var query = rowsOf().select([
         for (final name in {...names, ...key})
@@ -894,7 +1063,31 @@ final class DatabaseTransfer {
       if (rows.length < chunk) {
         return done(copied);
       }
+      if (key.isNotEmpty) {
+        if (seen != null && _isSameKey(seen, last)) {
+          throw StateError(
+            '$table: the source gives the rows up to the key '
+            '${last.join(', ')} again and again. Nothing was copied.',
+          );
+        }
+        page++;
+        if (page & (page - 1) == 0) {
+          seen = last;
+        }
+      }
     }
+  }
+
+  static bool _isSameKey(List<Object?> one, List<Object?> other) {
+    for (final (i, value) in one.indexed) {
+      final beside = other[i];
+      if (value is Uint8List && beside is Uint8List
+          ? base64.encode(value) != base64.encode(beside)
+          : value != beside) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Notes the dates of MySQL in [columns] of [table] that are none, such as
@@ -959,6 +1152,27 @@ final class DatabaseTransfer {
                 'ELSE $value END'
           : value,
     );
+  }
+
+  /// [value] of SQLite as [_kindFor] would read it for a column of [into]; an
+  /// error that names [where] for bytes that are no text.
+  static Object? _ofKind(String into, Object? value, String where) {
+    final type = into.toLowerCase();
+    if (value is String && _byteType.hasMatch(type)) {
+      return utf8.encode(value);
+    }
+    if (value is Uint8List && _textTypes.hasMatch(type)) {
+      try {
+        // It drops one byte order mark: not that of the value.
+        return utf8.decode([0xEF, 0xBB, 0xBF, ...value]);
+      } on FormatException {
+        throw StateError(
+          '$where has bytes in the source that are no text, and the target has '
+          'a column of $into. Nothing was copied.',
+        );
+      }
+    }
+    return value;
   }
 
   /// The SQL [text] of a column of the source of [type], so that the driver
@@ -1164,7 +1378,7 @@ final class DatabaseTransfer {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
         'SELECT seqrelid::regclass::text AS seq, seqstart, seqincrement, '
-        'seqmin, seqmax FROM pg_sequence '
+        'seqmin, seqmax, seqcycle FROM pg_sequence '
         'WHERE seqrelid = pg_get_serial_sequence(\$1, \$2)::regclass',
         [_pgQuote(table), column.name],
       );
@@ -1192,15 +1406,16 @@ final class DatabaseTransfer {
       if (given != null &&
           given >= min &&
           given <= max &&
-          given + step >= min &&
-          given + step <= max &&
+          // At its end it stays used up, unless it begins again there.
+          (own['seqcycle'] != true ||
+              (given + step >= min && given + step <= max)) &&
           (last == null || (descending ? given < last : given > last))) {
         last = given;
       }
       final next = last == null ? _bigint(own['seqstart']) : last + step;
       if (next < min || next > max) {
         throw StateError(
-          'The ids copied into $table reach the end of its sequence '
+          'The ids given in $table reach the end of its sequence '
           '$sequence (${descending ? 'MINVALUE $min' : 'MAXVALUE $max'}): '
           'no next id is left. Nothing was changed.',
         );
@@ -1386,6 +1601,10 @@ final class DatabaseTransfer {
   }
 }
 
+/// A constraint of PostgreSQL that can be [deferred], and is by its definition:
+/// its quoted [name] with the schema, its [table], and its [key] alone.
+typedef _Constraint = ({String name, String table, String key, bool deferred});
+
 /// The last id that a counter gave, and whether it counts downwards.
 typedef _LastGiven = ({BigInt id, bool down});
 
@@ -1468,10 +1687,14 @@ bool _isOtherNumber(Object? value, String type) {
     String() => double.tryParse(value),
     _ => null,
   };
-  return number != null &&
-      (number.isFinite
-          ? number != number.truncateToDouble() && _wholeType.hasMatch(type)
-          : _numberType.hasMatch(type));
+  if (number == null || !number.isFinite) {
+    return number != null && _numberType.hasMatch(type);
+  }
+  // Of a text its digits tell it: as a double `1.00000000000000001` is 1.
+  final whole = value is String
+      ? (_digitsOf(value)?.$2 ?? 0) >= 0
+      : number == number.truncateToDouble();
+  return !whole && _wholeType.hasMatch(type);
 }
 
 final RegExp _wholeType = RegExp('^((tiny|small|medium|big)?int|bit|year)');
@@ -1510,7 +1733,8 @@ bool _isOfTexts(String type) {
       ? ('', 0)
       : (
           digits,
-          int.parse(parts[3] ?? '0') -
+          // As a double: one with twenty digits is no `int`.
+          double.parse(parts[3] ?? '0').clamp(-1e9, 1e9).toInt() -
               parts[2]!.length +
               all.length -
               digits.length,
@@ -1519,17 +1743,41 @@ bool _isOfTexts(String type) {
 
 /// The moment that [value] tells with its offset (`+07:00`), for a column of
 /// [type] without a zone, where PostgreSQL leaves the offset out; null without
-/// one.
+/// one, and for a day or a time that does not exist, which it refuses.
 DateTime? _momentOf(String value, String type) =>
     type.startsWith('timestamp') &&
         type.endsWith('without time zone') &&
         // Most have none, which is seen sooner than an expression finds it.
         (value.contains('+') || value.lastIndexOf('-') > 9) &&
-        _offset.hasMatch(value)
+        _offset.hasMatch(value) &&
+        _exists(value)
     ? DateTime.tryParse(value)?.toUtc()
     : null;
 
 final RegExp _offset = RegExp(r':\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$');
+
+/// Whether the clock shows the moment [value]: `DateTime.parse` makes March 2
+/// of February 30. As for PostgreSQL, a day may end at 24:00:00 and a minute
+/// with a second 60.
+bool _exists(String value) {
+  final parts = _dateAndTime.firstMatch(value);
+  if (parts == null) {
+    return false;
+  }
+  final [year, month, day, hour, minute, second] = [
+    for (var i = 1; i <= 6; i++) int.parse(parts[i] ?? '0'),
+  ];
+  final date = DateTime.utc(year, month, day);
+  return date.month == month &&
+      date.day == day &&
+      (hour < 24 || (hour == 24 && minute == 0 && second == 0)) &&
+      minute < 60 &&
+      second <= 60;
+}
+
+final RegExp _dateAndTime = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)[ T](\d\d):?(\d\d)(?::?(\d\d))?',
+);
 
 /// [value] with no more digits behind a second than a column of [type] keeps:
 /// the server would round more of them, up to the next year.
@@ -1709,8 +1957,8 @@ final class DbTransferCommand extends DaravelCommand {
       return 1;
     }
     final db = app.container.make<DatabaseManager>();
-    final source = db.forConnection('source', _asSource(from));
-    final target = db.forConnection('target', to);
+    final source = db.forConnection('source', _atRepeatableRead(from));
+    final target = db.forConnection('target', _atRepeatableRead(to));
     final only = (r['tables'] as List<String>).toSet();
     try {
       stdout.writeln(

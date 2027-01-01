@@ -293,6 +293,7 @@ void main() {
           "INSERT INTO xfer_values VALUES (1, '[2024-02-01,2024-03-05)', 1)",
         ]);
         await target.statement('CREATE TABLE xfer_target.$made');
+        await target.statement('ALTER TABLE xfer_values ADD CHECK (id < 9)');
         Future<Object?> settings(DatabaseManager db) => db.select(
           'SELECT name, setting FROM pg_settings WHERE name IN '
           "('DateStyle', 'IntervalStyle', 'extra_float_digits', 'lc_monetary') "
@@ -313,12 +314,24 @@ void main() {
               'INSERT INTO xfer_values (id, parent) VALUES (2, 3)',
             );
             await target.statement('INSERT INTO xfer_values (id) VALUES (3)');
-            // The target has rows now.
+            // The target has rows now: refused before its settings are changed.
             await expectLater(copy(source, target), throwsStateError);
             expect([await settings(source), await settings(target)], before);
+            // And a copy that fails with its rows, when they are.
+            await target.table('xfer_values').delete();
+            await source.statement('INSERT INTO xfer_values (id) VALUES (9)');
+            await expectLater(
+              copy(source, target),
+              throwsA(isA<QueryException>()),
+            );
+            expect([await settings(source), await settings(target)], before);
+            await target.statement(
+              'INSERT INTO xfer_values (id, parent) VALUES (2, 3)',
+            );
+            await target.statement('INSERT INTO xfer_values (id) VALUES (3)');
           }),
         );
-        expect(await target.table('xfer_values').count(), 3);
+        expect(await target.table('xfer_values').count(), 2);
       },
     );
 

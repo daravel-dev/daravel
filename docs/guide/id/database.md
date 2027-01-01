@@ -1016,8 +1016,11 @@ database.
   kini sudah tidak ada tidak diberikan lagi (sejak 1.38.0), sejauh source
   mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
   untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
-  `ALTER TABLE ... AUTO_INCREMENT` setelah penyalinan; sebuah catatan
-  menampilkan pernyataannya bila tidak dapat dijalankan. Sequence PostgreSQL (dari
+  `ALTER TABLE ... AUTO_INCREMENT`, yang tidak dikembalikan oleh transaksi mana
+  pun: ia dijalankan sebelum baris pertama, jadi penyalinan yang gagal setelahnya
+  meninggalkan tabel kosong dengan angka yang lebih tinggi, dan setelah
+  penyalinan bila angkanya harus turun. Sebuah catatan menampilkan pernyataannya
+  bila tidak dapat dijalankan. Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
@@ -1026,8 +1029,9 @@ database.
   start-nya. Sequence dipindahkan dengan `ALTER SEQUENCE ... RESTART`,
   yang ikut di-rollback bersama baris-barisnya bila transfer gagal; role di
   `--to` harus memilikinya ([di bawah](#sequence-postgresql-saat-cutover)). Id
-  yang disalin sampai ke ujung sebuah sequence (`MAXVALUE`-nya) tidak
-  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun. Satu
+  yang sampai ke ujung sebuah sequence (`MAXVALUE`-nya), juga bila barisnya sudah
+  tidak ada, tidak menyisakan id berikutnya: transfer berhenti dan tidak mengubah
+  apa pun. Satu
   hal tidak dikembalikan oleh transfer yang gagal: nomor yang diambil kolom
   `serial` atau identity untuk baris salinan karena source tidak punya kolom
   itu. PostgreSQL tidak pernah menarik kembali sebuah nomor, jadi baris

@@ -948,8 +948,11 @@ databases.
   would have had in the source: one that was given to a row that is gone now is
   not given again (since 1.38.0), where the source remembers it, as SQLite does
   for `AUTOINCREMENT` (`id()`) and PostgreSQL for a role that may read the
-  sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT` after the
-  copy; a note gives the statement where it could not be run. PostgreSQL sequences (of
+  sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT`, which no
+  transaction gives back: it runs before the first row, so a copy that fails
+  later leaves the tables empty with the higher number, and after the copy where
+  the number has to come down. A note gives the statement where it could not be
+  run. PostgreSQL sequences (of
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
@@ -957,9 +960,9 @@ databases.
   `MINVALUE`) leave it at its start too. The sequences move with
   `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
   the rows; the role of `--to` must own them
-  ([below](#postgresql-sequences-at-a-cutover)). Copied ids that reach the end
-  of a sequence (its `MAXVALUE`) leave it no next id: the transfer stops and
-  changes nothing. One thing a failed transfer does not give back: the numbers
+  ([below](#postgresql-sequences-at-a-cutover)). Ids that reach the end of a
+  sequence (its `MAXVALUE`), also one whose row is gone, leave it no next id: the
+  transfer stops and changes nothing. One thing a failed transfer does not give back: the numbers
   that a `serial` or identity column took for the copied rows because the
   source has no such column. PostgreSQL never takes a number back, so the next
   row gets a higher one.

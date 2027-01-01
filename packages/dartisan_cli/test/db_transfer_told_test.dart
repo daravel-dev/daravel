@@ -168,6 +168,22 @@ void main() {
     expect(await held(target), [null, '2024-05-06 07:08:09', null]);
   }, skip: noMysql);
 
+  test('and is counted before the rows are read: nothing is asked of MySQL '
+      'after them', () async {
+    final source = open(mysql);
+    final asked = <String>[];
+    source.listen((query) => asked.add(query.sql));
+    await send(
+      source,
+      'DATETIME',
+      const ["'2024-05-06 07:08:09'"],
+      open('sqlite::memory:'),
+      'DATETIME',
+    );
+    expect(asked.where((sql) => sql.contains('MONTH(')), hasLength(1));
+    expect(asked.last, contains('LIMIT'), reason: asked.join('\n'));
+  }, skip: noMysql);
+
   test(
     'MySQL makes no other number of one that its column cannot hold',
     () async {
@@ -175,6 +191,9 @@ void main() {
       for (final (into, value) in const [
         ('INT', '1.5'),
         ('BIGINT', "'2.5'"),
+        // Whole for a double, which is nearest to them.
+        ('INT', "'1.00000000000000001'"),
+        ('BIGINT', "'9007199254740993.5'"),
         ('DECIMAL(8, 2)', '9e999'),
         ('DECIMAL(8, 2)', '-9e999'),
       ]) {
@@ -287,7 +306,78 @@ void main() {
         '2024-01-02 00:00:00',
       ]);
     });
+
+    test('and in a primary key they are the same', () async {
+      final source = open('sqlite::memory:');
+      final target = open(postgres);
+      for (final (type, into, values, sql, arrived) in const [
+        (
+          'BLOB',
+          'BYTEA',
+          [r"'\x41'", "x'ff'", "'\ufeffa'"],
+          "encode(v, 'hex')",
+          ['5c783431', 'efbbbf61', 'ff'],
+        ),
+        ('TEXT', 'TEXT', ["'a'", "x'6263'"], 'v', ['a', 'bc']),
+      ]) {
+        for (final (db, type) in [(source, type), (target, into)]) {
+          addTearDown(() => db.statement('DROP TABLE IF EXISTS xfer_told'));
+          await db.statement('DROP TABLE IF EXISTS xfer_told');
+          await db.statement(
+            'CREATE TABLE xfer_told (v $type NOT NULL PRIMARY KEY)',
+          );
+        }
+        for (final value in values) {
+          await source.statement('INSERT INTO xfer_told VALUES ($value)');
+        }
+        final transfer = DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          truncate: true,
+          tables: const {'xfer_told'},
+          chunk: 1,
+        );
+        await transfer.run();
+        final rows = await target.select(
+          'SELECT $sql AS v FROM xfer_told ORDER BY v',
+        );
+        expect([for (final row in rows) row['v']], arrived, reason: into);
+        if (type == 'TEXT') {
+          await source.statement("INSERT INTO xfer_told VALUES (x'ff')");
+          await expectLater(
+            transfer.run(),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('xfer_told: "v" has bytes'),
+              ),
+            ),
+          );
+        }
+      }
+    });
   }, skip: noPostgres);
+
+  test('a day that does not exist stays one, which PostgreSQL refuses', () {
+    Object? sent(String value) => adaptValue(
+      value,
+      'timestamp(0) without time zone',
+      SqlDialect.postgres,
+    );
+    for (final none in const [
+      '2024-02-31T12:00:00+02:00',
+      '2023-02-29 12:00:00+00',
+      '2024-13-01 12:00:00-05:00',
+      '2024-01-02 25:00:00+02:00',
+      '2024-01-02 24:30:00+02:00',
+    ]) {
+      expect(sent(none), none);
+    }
+    expect(sent('2024-02-29 24:00:00+02:00'), DateTime.utc(2024, 2, 29, 22));
+  });
 
   test('a year before the first one is written as ISO 8601 has it', () {
     final ides = DateTime.utc(-43, 3, 15);
