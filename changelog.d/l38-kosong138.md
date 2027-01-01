@@ -9,3 +9,4 @@
 - `APP_ENV=` left empty in `.env` is `production`. With `APP_DEBUG=true` the application started, and `migrate:fresh` ran.
 - `APP_ENV="production"` handed over with its quotes, as `docker run --env-file` does, is `production`; so is every other value read without them.
 - An empty directory, host, table or name in `.env` is the default one. Disks, cache and logs went to the application's own directory, `APP_HOST=` listened on an address of the network, and an empty table or guard failed at the first request. With `APP_PORT=` empty the `PORT` of the platform counts.
+- `PUSHER_HOST=`, `PUSHER_SCHEME=` and `PUSHER_APP_CLUSTER=` left empty, the first as in the `.env.example` of Laravel 9 and 10, are their defaults; every broadcast failed. Servers with an empty `REVERB_SERVER_ID` have a name each again and pass events on to one another.
