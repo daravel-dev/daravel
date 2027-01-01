@@ -450,14 +450,17 @@ impl Https {
         if e.is_writable() {
             self.write(k, cx);
         }
-        // Both sides are closed, or the peer reset it: nobody reads an
-        // answer. A read does not always say so once the peer closed its
-        // side.
+        // Both sides are closed, or the peer reset it. A read does not always
+        // say so once the peer closed its side.
         let broken = e.is_error() || e.is_write_closed() && !is_ours;
         if e.is_readable() || e.is_read_closed() || broken {
             self.read(k, e.is_read_closed() || broken, cx);
         }
-        if broken {
+        // Who closed its side may still read what the system has of the last
+        // answer. To close with something unread would reset the connection
+        // and lose that: its turn reads on first, to the end.
+        let reads_on = !e.is_error() && self.conn(k).is_some_and(|c| c.unread && c.is_said());
+        if broken && !reads_on {
             self.left(k, cx);
         }
     }

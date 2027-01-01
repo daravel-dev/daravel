@@ -2409,6 +2409,38 @@ fn who_still_sends_its_body_reads_the_end_of_its_answer() {
     assert_eq!(lab.core.open_connections(), 0);
 }
 
+/// It says that it sends no more, and reads on. Some of what it sent is not read
+/// yet when both sides have ended: a connection that is closed with something
+/// unread is reset, and the rest of the answer is lost with it.
+#[test]
+fn who_ends_behind_a_long_body_reads_the_end_of_its_answer() {
+    // The body it announced, and one that it breaks off.
+    for length in [3 << 20, 9 << 20] {
+        let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_secs(30)));
+        // It takes little ahead: most of the answer waits in the system.
+        let c = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        c.set_recv_buffer_size(16 << 10).unwrap();
+        c.connect(&lab.addr.into()).unwrap();
+        let mut c = TcpStream::from(c);
+        c.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        write!(c, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n").unwrap();
+        let mut sends = c.try_clone().unwrap();
+        let sender = std::thread::spawn(move || {
+            sends.write_all(&vec![b'x'; 3 << 20]).unwrap();
+            sends.shutdown(Shutdown::Write).unwrap();
+        });
+        // Dart does not read the body, and answers.
+        let id = lab.until(1).id;
+        pause(&mut lab, Duration::from_millis(200));
+        let body = vec![b'y'; 1 << 20];
+        lab.say = answer(id, 0, body.len() as u64, &body);
+        pause(&mut lab, Duration::from_millis(500));
+        let got = lab.rest(&mut c);
+        sender.join().unwrap();
+        assert!(is_whole(&got, body.len()), "of {length}: {} {:?}", got.len(), &got[got.len() - 30..]);
+    }
+}
+
 /// It has sent on in time, and only the turn of the others came first.
 #[test]
 fn who_still_sends_is_not_cut_because_others_are_read_first() {
