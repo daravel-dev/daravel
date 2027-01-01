@@ -679,8 +679,11 @@ final class JobProcessor {
               // Only this timer is the job's timeout: a TimeoutException of
               // the handler's own (an HTTP client's) is an ordinary failure,
               // retried with backoff.
-              ctx.cancellation.expireIn(limit, ctx.givenUp);
-              alarm = Timer(limit, giveUp);
+              // None for 0 or less, as Laravel's `pcntl_alarm(max($timeout, 0))`.
+              if (limit > Duration.zero) {
+                ctx.cancellation.expireIn(limit, ctx.givenUp);
+                alarm = Timer(limit, giveUp);
+              }
               final chain = _runWithMiddleware(ctx, job, () async {
                 if (timedOut) {
                   // The middleware went on too late: the job was released or
@@ -3013,16 +3016,17 @@ final class WorkerOptions {
   /// The waits between attempts, overriding the jobs' own.
   final List<Duration>? backoff;
 
-  /// How long one job may run.
+  /// How long one job may run, overriding the jobs' own; [Duration.zero] is
+  /// no limit.
   final Duration? timeout;
 
   /// How long to wait when the queue is empty.
   final Duration sleep;
 
-  /// Stop after this many jobs (`--max-jobs`).
+  /// Stop after this many jobs (`--max-jobs`); 0 is no limit, as in Laravel.
   final int? maxJobs;
 
-  /// Stop after this long (`--max-time`).
+  /// Stop after this long (`--max-time`); [Duration.zero] is no limit.
   final Duration? maxTime;
 
   /// Stop when the queue is empty (`--stop-when-empty`).
@@ -3226,6 +3230,7 @@ final class QueueWorker {
     final maxTime = options.maxTime;
     bool isOver() =>
         maxTime != null &&
+        maxTime != Duration.zero &&
         DateTime.now().toUtc().difference(started) >= maxTime;
     // Jobs in a row that could not reach what they need.
     var away = 0;
@@ -3239,7 +3244,8 @@ final class QueueWorker {
           processed++;
         }
         final maxJobs = options.maxJobs;
-        if (maxJobs != null && processed >= maxJobs || isOver()) {
+        if (maxJobs != null && maxJobs != 0 && processed >= maxJobs ||
+            isOver()) {
           break;
         }
         // Waits first, as the worker of Laravel does, and looks then whether it

@@ -264,6 +264,23 @@ void main() {
       },
     );
 
+    // A timer counts whole milliseconds, so 500 µs are 0 to it.
+    for (final none in const [Duration.zero, Duration(microseconds: 500)]) {
+      test('a heartbeat of $none is none, not one without a pause', () async {
+        final source = StreamController<Object?>();
+        addTearDown(source.close);
+        final lines = <String>[];
+        final reading = sseStream(
+          source.stream,
+          heartbeat: none,
+        ).listen((chunk) => lines.add(utf8.decode(chunk)));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await reading.cancel();
+        expect(lines, isNot(contains(contains('keep-alive'))));
+        expect(lines.length, lessThan(2), reason: 'what opens the stream');
+      });
+    }
+
     test('an idle stream sends heartbeats', () async {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));

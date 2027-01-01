@@ -853,16 +853,47 @@ final class Application {
   bool get servesBroadcastingOnly => _broadcastingOnly != null;
 
   /// The configuration checks [boot] runs besides `ConfigValidator`'s
-  /// defaults: the database's, the mail's, the queue's, that of the drivers'
-  /// names and those packages registered with
+  /// defaults: the database's, the mail's, the cache's, the queue's, that of
+  /// the drivers' names and those packages registered with
   /// [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
     MailConfig.check,
+    _checkCacheLimits,
     _checkQueueConfig,
     _checkDriverNames,
     ..._builder._configChecks,
   ]);
+
+  /// Of the [CacheConfig] in force, from `.env` or written in Dart: a store
+  /// below 0 fails every write, and a denylist of 0 entries keeps no revoked
+  /// token.
+  static Iterable<ConfigIssue> _checkCacheLimits(
+    Env env,
+    ConfigRepository config,
+  ) {
+    final cache = config.section<CacheConfig>();
+    return [
+      for (final (name, value, least) in [
+        ('CACHE_MAX_ENTRIES (maxEntries)', cache.maxEntries, 0),
+        (
+          'CACHE_PROCESS_MAX_ENTRIES (processMaxEntries)',
+          cache.processMaxEntries,
+          0,
+        ),
+        (
+          'JWT_DENYLIST_MAX_ENTRIES (jwtDenylistMaxEntries)',
+          cache.jwtDenylistMaxEntries,
+          1,
+        ),
+      ])
+        if (value < least)
+          ConfigIssue(
+            ConfigIssueLevel.error,
+            '$name must be $least or more, got $value.',
+          ),
+    ];
+  }
 
   /// Warns of a cache store, a queue connection or a mail transport that
   /// nothing has registered: only the first request that uses it would tell.
@@ -1217,6 +1248,7 @@ final class Application {
         HashConfig.check,
         DatabaseConfig.check,
         MailConfig.check,
+        _checkCacheLimits,
         ..._builder._configChecks,
       ],
     );

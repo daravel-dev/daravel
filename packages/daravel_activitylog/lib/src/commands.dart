@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
@@ -55,9 +56,21 @@ final class ActivitylogCleanCommand extends DaravelCommand {
       stderr.writeln('The days option must be an integer.');
       return 1;
     }
+    // Before tomorrow is everything.
+    if (days < 0) {
+      stderr.writeln(
+        'The days ('
+        '${daysOption == null ? 'ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS' : '--days'}) '
+        'must be 0 or more, got $days: nothing was deleted.',
+      );
+      return 1;
+    }
     stdout.writeln('Cleaning activity log...');
     // Laravel's format, the one both frameworks write in this table.
-    final cutoff = formatDateTime(Clock.now().subtract(Duration(days: days)));
+    // A thousand years are as good as any more, which a date may not hold.
+    final cutoff = formatDateTime(
+      Clock.now().subtract(Duration(days: math.min(days, 365000))),
+    );
     var query = Activity.query().where('created_at', '<', cutoff);
     if (log != null) {
       query = query.inLog(log);
