@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/in_time.dart';
+import '../support/side_by_side.dart';
 import 'support/raw_ws_client.dart';
 import 'support/websocket_counts.dart';
 
@@ -13,9 +15,12 @@ import 'support/websocket_counts.dart';
 /// in the server's list until the server stopped. Nothing of it is logged
 /// as an error.
 void main() {
-  // First, so it runs last: after every tear-down of the tests.
   tearDown(expectWebSocketCountsReleased);
+  sideBySide('a client that closes or goes away', atOnce: 16, ends);
+}
 
+void ends(Cases cases) {
+  final Cases(:test, :timed, :group, :setUp, :tearDown) = cases;
   late Application app;
   late ServerEngine engine;
   late MemoryHandler log;
@@ -268,7 +273,7 @@ void main() {
   });
 
   group('a handler that returned and never listens', () {
-    test('the client closes after 1 s: the session ends when the server '
+    timed('the client closes after 1 s: the session ends when the server '
         'reads for it, 5 s after the handler returned', () async {
       final watch = Stopwatch()..start();
       final client = await RawWsClient.connect(engine.port!, '/greet');
@@ -278,16 +283,24 @@ void main() {
       await expectSessionEnded();
       printOnFailure('ended ${watch.elapsedMilliseconds} ms after connect');
       expect(watch.elapsed, greaterThan(const Duration(milliseconds: 4500)));
-      expect(watch.elapsed, lessThan(const Duration(milliseconds: 6500)));
+      return late(
+        watch.elapsed,
+        const Duration(milliseconds: 6500),
+        'the end of the session',
+      );
     });
 
-    test('the client closes after 7 s: the session ends at once', () async {
+    timed('the client closes after 7 s: the session ends at once', () async {
       final client = await RawWsClient.connect(engine.port!, '/greet');
       await client.next(); // hello
       await Future<void>.delayed(const Duration(seconds: 7));
       await client.close();
       final ms = await expectSessionEnded(within: const Duration(seconds: 2));
-      expect(ms, lessThan(1000));
+      return late(
+        Duration(milliseconds: ms),
+        const Duration(seconds: 1),
+        'the end of the session',
+      );
     });
   });
 
