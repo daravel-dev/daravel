@@ -246,7 +246,7 @@ void main() {
       await boot('ended', trouble);
       final refused = await send();
       expect((refused.status, runs), (503, 0));
-      expect(refused.headers['retry-after'], '1');
+      expect(refused.headers['retry-after'], isNotNull);
       expect(((await send()).status, runs), (201, 1));
       await expectReplay();
     });

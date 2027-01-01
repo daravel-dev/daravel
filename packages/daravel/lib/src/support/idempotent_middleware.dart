@@ -214,18 +214,17 @@ final class IdempotentMiddleware implements Middleware {
     /// around it may fail when it ends, with an error of any driver or
     /// client; one that was lost before has an error of its own. What the
     /// application throws, in the transaction or after it, is its own.
-    HttpException refusal([
+    HttpException refusal({
       int status = 503,
       String message = 'Service Unavailable',
-    ]) {
+      Object? cause,
+    }) {
       request.lostWithRefusal = (error) =>
           error is LostTransaction ||
           (around?.isEndOfTransaction(error) ?? false);
-      return HttpException(
-        status,
-        message,
-        headers: const {'retry-after': '1'},
-      );
+      return cause == null
+          ? HttpException(status, message, headers: const {'retry-after': '1'})
+          : ServiceUnavailableHttpException(message, cause);
     }
 
     Future<T> reach<T>(Future<T> Function() call) async {
@@ -234,6 +233,12 @@ final class IdempotentMiddleware implements Middleware {
       } on OperationCancelledException {
         rethrow; // The request ran past its timeout: not the store's fault.
       } on Object catch (error, stackTrace) {
+        // The exception handler logs the cause: once a second, for every
+        // request of an outage has it.
+        if (!DatabaseManager.isUnknownCommit(error)) {
+          Error.throwWithStackTrace(refusal(cause: error), stackTrace);
+        }
+        // It would take that for a write of this request, which has not run.
         logger?.error(
           'Idempotency: the cache store could not be reached; the request '
           'was refused before it ran.',
@@ -280,8 +285,8 @@ final class IdempotentMiddleware implements Middleware {
     final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
       throw refusal(
-        409,
-        'A request with this Idempotency-Key is still running.',
+        status: 409,
+        message: 'A request with this Idempotency-Key is still running.',
       );
     }
     var settled = false;
