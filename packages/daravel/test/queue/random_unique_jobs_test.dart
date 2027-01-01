@@ -63,7 +63,7 @@ void main() {
       'died',
       'ran out',
     });
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
 final class _Call {

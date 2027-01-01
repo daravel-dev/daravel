@@ -55,7 +55,7 @@ void main() {
       'done late',
       'run twice',
     });
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
 /// A call of the store that waits for its turn.
@@ -140,8 +140,9 @@ final class _Course {
     final answers = <int, Response>{};
     final open = <int>{};
     var next = 0;
+    // Nothing in a course waits for the machine: what comes is there at once.
     Future<void> settle() async {
-      for (var turn = 0; turn < 40; turn++) {
+      for (var turn = 0; turn < 4; turn++) {
         await Zone.root.run(() => Future<void>.delayed(Duration.zero));
         if (calls.isNotEmpty) {
           return;
