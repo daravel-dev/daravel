@@ -264,6 +264,12 @@ void main() {
           (level: 'info', text: 'GET /up $i', trace: false),
         (level: 'error', text: 'boom', trace: true),
         (level: 'error', text: 'Cannot connect to redis', trace: true),
+        for (var i = 0; i < 60; i++)
+          (
+            level: 'error',
+            text: 'refused RedisConnectionException: Connection closed.',
+            trace: true,
+          ),
       ]);
       expect(
         [
@@ -274,6 +280,7 @@ void main() {
           'no: no line a hundred times',
           'no: no stack trace',
           'may: no stack trace',
+          'no: no stack trace',
         ],
       );
     },

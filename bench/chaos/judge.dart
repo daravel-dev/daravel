@@ -542,7 +542,8 @@ List<Finding> judgeLog(
 
 final RegExp _away = RegExp(
   'Unreachable|Cannot connect to|Connection (failed|lost|refused|was lost)|'
-  'connection was lost|Service Unavailable|No space left',
+  'connection was lost|RedisConnectionException|Service Unavailable|'
+  'No space left',
 );
 
 /// [text] without what differs from one line to the next.
