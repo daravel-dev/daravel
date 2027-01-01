@@ -124,6 +124,9 @@ pun.
   `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
   dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
   terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
+- **Tulis `--snapshot-hours` dan `--interval` dari `db:replicate` di atas 0.** Dengan 0 perintah itu kini berakhir
+  dengan exit code 64 dan tidak mereplikasi apa pun. Periksa perintah start service-nya sebelum upgrade. Dulu
+  `--snapshot-hours=0` membuat satu generasi pada setiap sync dan menghapus generasi yang lama.
 - **Tulis jumlah hari `activitylog:clean` sebagai 0 atau lebih** (`daravel_activitylog`): `--days`, dan
   `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. Nilai di bawah 0 tidak menghapus apa pun dan berakhir
   dengan 1. Dulu seluruh log terhapus.

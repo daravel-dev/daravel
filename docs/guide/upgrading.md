@@ -107,6 +107,9 @@ Look at these first. No compiler and no start reports them:
   crontab): `--keep=14`. With `--keep=14d` the backup is made as before and no old one is deleted, but
   the command says so now and ends with exit code 64, so a scheduled one counts as failed. It ended
   with 0, and the backups piled up.
+- **Write `--snapshot-hours` and `--interval` of `db:replicate` as more than 0.** With 0 it ends with exit code 64
+  now and replicates nothing. Look at the start command of its service before you upgrade. `--snapshot-hours=0` made
+  a generation with each sync and deleted the older ones.
 - **Write the days of `activitylog:clean` as 0 or more** (`daravel_activitylog`): `--days`, and
   `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. One below 0 deletes nothing and ends with 1. It deleted the
   whole log.
