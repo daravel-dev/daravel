@@ -3362,7 +3362,7 @@ final class QueueWorker {
       // The wake-up connection (a LISTEN) could not be opened: sleep.
       _failed('Could not wait for jobs', error, stackTrace);
       if (!idle.isCompleted) {
-        await _idleFor(options.sleep);
+        await _idleFor(options.sleep, isOutage: true);
       }
     } finally {
       _idle = null;
