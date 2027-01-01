@@ -3727,7 +3727,10 @@ final class ServerEngine {
   /// the smallest handlers a fifth slower, where a few hundred connections had
   /// the next request ready at any moment. For less than this nobody else needs
   /// a turn so soon.
-  static const int _behindUs = 50000;
+  ///
+  /// Nor later than the limit, where that is less: only by those in line is a
+  /// lag that stays told from one that passes ([LoopPatience]).
+  late final int _behindUs = min(50000, _patience?.limitUs ?? 50000);
 
   /// Refuses [httpRequest] if its headers are too large, and tells whether they
   /// are. Before it waits for its turn: all of them would be kept until then.
