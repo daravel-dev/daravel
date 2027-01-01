@@ -56,46 +56,73 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   @internal
   @override
   Response after(Request request, Response response) {
-    // Changed in place in a response of the framework's own; any other gets
-    // a copy, once for all that is missing.
-    final headers = response.isOwn ? response.headers : response.headers.copy();
-    var isChanged = headers.setOwnIfAbsent('x-content-type-options', 'nosniff');
-    isChanged |= identical(referrerPolicy, _referrerPolicy)
-        ? headers.setOwnIfAbsent('referrer-policy', _referrerPolicy)
-        : _setIfAbsent(headers, 'referrer-policy', referrerPolicy);
+    final given = response.headers;
+    var headers = _add(response, given, 'x-content-type-options', 'nosniff');
+    headers = _add(
+      response,
+      headers,
+      'referrer-policy',
+      referrerPolicy,
+      isOurs: identical(referrerPolicy, _referrerPolicy),
+    );
     final contentType = headers.contentType;
     if (contentType != null &&
         contentType != 'application/json' &&
         contentType.toLowerCase().contains('text/html')) {
-      isChanged |= _setIfAbsent(headers, 'x-frame-options', frameOptions);
+      headers = _add(
+        response,
+        headers,
+        'x-frame-options',
+        frameOptions,
+        isOurs: false,
+      );
       final csp = contentSecurityPolicy;
       if (csp != null && headers.valuesOfLower(csp.headerName) == null) {
-        headers.set(
+        headers = _add(
+          response,
+          headers,
           csp.headerName,
           csp.render(nonce: csp.usesNonce ? request.cspNonce : null),
+          isOurs: false,
         );
-        isChanged = true;
       }
     }
     if (request.isSecure) {
-      isChanged |= headers.setOwnIfAbsent(
+      headers = _add(
+        response,
+        headers,
         'strict-transport-security',
         'max-age=${hstsMaxAge.inSeconds}; includeSubDomains',
       );
     }
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
-      isChanged |= headers.setOwnIfAbsent('cache-control', 'no-store');
+      headers = _add(response, headers, 'cache-control', 'no-store');
     }
-    return response.isOwn || !isChanged
+    return identical(headers, given)
         ? response
         : response.withOwnHeaders(headers);
   }
 
-  static bool _setIfAbsent(Headers headers, String name, String value) {
-    if (headers.valuesOfLower(name) != null) {
-      return false;
+  /// [headers] with [name] where it is not there yet: changed in place in a
+  /// [response] of the framework's own. Any other gets a copy, once, for the
+  /// first that is missing. The [value] is checked unless it [isOurs].
+  static Headers _add(
+    Response response,
+    Headers headers,
+    String name,
+    String value, {
+    bool isOurs = true,
+  }) {
+    final isShared = !response.isOwn && identical(headers, response.headers);
+    if (isOurs && !isShared) {
+      return headers..setOwnIfAbsent(name, value);
     }
-    headers.set(name, value);
-    return true;
+    if (headers.valuesOfLower(name) != null) {
+      return headers;
+    }
+    final changed = isShared ? headers.copy() : headers;
+    return isOurs
+        ? (changed..setOwn(name, value))
+        : (changed..set(name, value));
   }
 }
