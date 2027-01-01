@@ -66,5 +66,10 @@ exception that the guide names, with its place. `--plant=FAULTS` breaks the
 application on purpose, to see that the judge sees it. `test/chaos_judge_test.dart`
 holds each rule on a small history.
 
+A machine that stands still for some seconds, as a busy laptop does, shows as a
+slow act; when it is longer than the timeout of a job, that job runs twice and is
+a `NO` without an act. All requests in flight then end within the same
+milliseconds, and the log of the worker says `timed out and can run again`.
+
 It does not see a power failure (PostgreSQL runs without `fsync` here), a
 network that loses packets in one direction, or a clock that is set.
