@@ -518,6 +518,46 @@ yang hilang yang terputus. Di kedua engine, proxy yang mencoba ulang `GET` ke
 proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
+### Akibat sebuah gangguan
+
+Bukan hanya isolate yang bisa berakhir. Inilah lamanya klien merasakannya ketika
+satu bagian dari sistem yang utuh dimatikan, dihentikan, atau dibekukan: dua
+proses dengan masing-masing dua isolate, satu queue worker, dua scheduler,
+PostgreSQL, dan Redis yang menyimpan datanya, di satu laptop dengan kira-kira 180
+request per detik, setiap bagian beberapa kali. Untuk bagian dari aplikasi,
+waktunya dihitung dari kejadian itu sampai request terakhir yang gagal:
+
+| | Median | Terburuk | Yang dilihat klien |
+|---|---|---|---|
+| satu proses server dimatikan | 0,1 detik | 0,1 detik | request-nya terputus, kira-kira 6; proses yang lain terus melayani |
+| swap ke rilis baru | 0 | 0 | tidak ada |
+| server di-restart dengan `SIGTERM` | 3,5 detik | 4,0 detik | koneksi baru ditolak sampai server mendengarkan lagi |
+| seluruh server dimatikan | 2,3 detik | 2,3 detik | sama, dan request-nya terputus, kira-kira 10 |
+| supervisor dari `APP_PROCESSES` dimatikan | 2,7 detik | 6,6 detik | sama seperti restart: proses-prosesnya menyelesaikan request yang ada, lalu berakhir |
+| queue worker atau scheduler dimatikan atau di-restart | 0 | 0 | tidak ada; job berikutnya berjalan setelah kira-kira 2,5 detik, job yang sedang dikerjakan setelah [`retry_after`](background.md#percobaan-timeout-dan-retry_after) |
+| disk untuk log penuh | 0 | 0 | tidak ada; baris log hilang, dan log mengatakannya satu kali |
+
+Sebagian besar dari detik-detik itu adalah `RestartSec=2` pada
+[unit-nya](#vps-dengan-systemd-dan-caddy). Laptop itu sendiri kadang
+berhenti sejenak, dan itu ikut terhitung di kolom terburuk. Untuk sebuah store,
+waktunya dihitung sejak store itu kembali:
+
+| | Median | Terburuk | Yang dilihat klien selama store itu tidak ada |
+|---|---|---|---|
+| PostgreSQL dimatikan atau di-restart | 0,3 detik | 1,6 detik | `503` dengan `Retry-After` |
+| koneksi PostgreSQL diakhiri | 0 | 0,5 detik | paling banyak 2 request dengan `503`; pool membuka koneksi baru |
+| PostgreSQL membeku 1 sampai 8 detik | 0 | 3,2 detik | request menunggu, lalu dijawab |
+| Redis dimatikan | 0 | 0,7 detik | `503` untuk penulisan dengan key dan untuk yang mengirim job; pembacaan tetap jalan |
+| Redis membeku 1 sampai 8 detik | 0 | 0,9 detik | sama, setelah timeout perintahnya |
+
+Dalam semua percobaan ini tidak ada penulisan yang sudah dijawab sukses yang
+hilang, dan tidak ada job yang hilang. Penulisan dengan key berjalan dua kali di
+tempat [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) mengatakannya bisa
+terjadi, yaitu ketika prosesnya dimatikan di antara commit dan penyimpanan
+jawaban; bila tabelnya punya index unik pada key itu, yang kedua ditolak. Redis
+yang tidak menyimpan berkas melupakan job dan key
+([Konfigurasi](redis.md#konfigurasi)).
+
 ### Berganti ke rilis baru
 
 Dengan `APP_PROCESSES` di atas 1, atau dengan

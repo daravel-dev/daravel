@@ -160,7 +160,7 @@ Redis yang tidak menyimpan berkas (`appendonly no` tanpa `save`, seperti sering
 dipakai untuk cache) kembali dalam keadaan kosong setelah crash atau restart, dan
 juga tidak memberi tahu siapa pun: job yang menunggu hilang, termasuk milik
 request yang sudah dijawab, session dan jawaban
-[`.idempotent()`](routing.md#safe-retries) terlupakan, dan lock bebas sementara
+[`.idempotent()`](routing.md#percobaan-ulang-yang-aman) terlupakan, dan lock bebas sementara
 pemegangnya masih bekerja. Pasang `appendonly yes` untuk Redis yang menyimpan
 lebih dari sekadar cache: bila prosesnya dimatikan, semua yang sudah dijawabnya
 tetap ada, dan setelah listrik padam semuanya kecuali kira-kira detik terakhir
