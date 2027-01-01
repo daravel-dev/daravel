@@ -517,8 +517,10 @@ final class SchemaBuilder {
   /// Drops every user table (used by `migrate:fresh`), whatever foreign
   /// keys join them.
   ///
-  /// SQLite turns foreign keys off around the drops and PostgreSQL drops
-  /// with `CASCADE`. MySQL and MariaDB first drop every foreign key of the
+  /// SQLite turns foreign keys off around the drops. PostgreSQL drops all in
+  /// one statement with `CASCADE`, so all or none, but for the
+  /// `spatial_ref_sys` of PostGIS, which cannot be dropped without it, as
+  /// Laravel does. MySQL and MariaDB first drop every foreign key of the
   /// database, then the tables in one `DROP TABLE`. Laravel sets
   /// `FOREIGN_KEY_CHECKS = 0` instead, which holds for one session only: on
   /// a pool the drops can run on another connection, and the connection
@@ -547,14 +549,23 @@ final class SchemaBuilder {
       }
       return;
     }
+    if (grammar.dialect == .postgres) {
+      tables.remove('spatial_ref_sys');
+      if (tables.isNotEmpty) {
+        await _executor.execute(
+          'DROP TABLE IF EXISTS '
+          '${tables.map(grammar.wrapExisting).join(', ')} CASCADE',
+        );
+      }
+      return;
+    }
     if (grammar is SqliteSchemaGrammar) {
       await _executor.execute('PRAGMA foreign_keys = OFF');
     }
     try {
       for (final table in tables) {
         await _executor.execute(
-          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}'
-          '${grammar.dialect == .postgres ? ' CASCADE' : ''}',
+          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}',
         );
       }
     } finally {
