@@ -9,11 +9,20 @@ import 'package:test/test.dart';
 /// A copy that says that it is done has left the rows of the source in the
 /// target and no others, whoever else writes there.
 void main() {
-  DatabaseManager open(String url) {
-    final connection = connectionFromSpec(
+  DatabaseManager open(String url, {String? isolation}) {
+    final named = connectionFromSpec(
       url,
       const DatabaseConfig(defaultConnection: 'sqlite', connections: {}),
       basePath: '.',
+    );
+    final connection = ConnectionConfig(
+      driver: named.driver,
+      database: named.database,
+      host: named.host,
+      port: named.port,
+      username: named.username,
+      password: named.password,
+      options: {...named.options, 'isolation_level': ?isolation},
     );
     final manager = DatabaseManager(
       DatabaseConfig(defaultConnection: 'db', connections: {'db': connection}),
@@ -74,6 +83,54 @@ void main() {
       expect(await target.table('xfer_twice').count(), 50);
     }, skip: skip);
   }
+
+  test('MySQL: nor is one written behind the last look where the connection is '
+      'at READ COMMITTED', () async {
+    final source = open(file('source.sqlite'));
+    final target = open(mysql, isolation: 'READ COMMITTED');
+    final other = open(mysql, isolation: 'READ COMMITTED');
+    const tables = ['xfer_twice', 'xfer_twice_z'];
+    for (final db in [source, target]) {
+      for (final table in tables) {
+        addTearDown(() => db.statement('DROP TABLE IF EXISTS $table'));
+        await db.statement('DROP TABLE IF EXISTS $table');
+        await db.statement(
+          'CREATE TABLE $table (n INTEGER'
+          '${table == tables.last ? ' PRIMARY KEY' : ''})',
+        );
+      }
+    }
+    for (final table in tables) {
+      await source.table(table).insert({'n': 1});
+    }
+    Future<Object>? copied;
+    Object? refused;
+    try {
+      // The copy waits for this one when it looks at its last table once more,
+      // and has looked at the first one.
+      await other.transaction(() async {
+        await other.table('xfer_twice_z').insert({'n': 7});
+        copied = DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+          tables: tables.toSet(),
+        ).run().then<Object>((report) => report, onError: (Object e) => e);
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        await other.table('xfer_twice').insert({'n': 7});
+        await other.table('xfer_twice_z').where('n', 7).delete();
+      });
+    } on Object catch (error) {
+      refused = error; // Each waits for the other, and MySQL ends one.
+    }
+    final end = await copied!;
+    expect(
+      await target.table('xfer_twice').pluck('n'),
+      end is TransferReport ? [1] : [if (refused == null) 7],
+      reason: '$end, $refused',
+    );
+  }, skip: mysql.isEmpty ? 'no DARAVEL_TEST_MYSQL' : null);
 
   test(
     'MySQL: a row that somebody else writes meanwhile ends the copy',
