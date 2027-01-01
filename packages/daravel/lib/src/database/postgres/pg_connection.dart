@@ -1905,11 +1905,13 @@ final class PgWireConnection implements PgConnection {
         !_preparing.contains(statement.sql);
     final keeps =
         _keeps(call, parameters, kept) && !(isFull && _prepared.isEmpty);
-    for (final name in _leftOver) {
-      // Its own is closed below.
-      if (!keeps || name != statement.name) {
-        writer.closeStatement(name);
-        call.closes++;
+    if (_leftOver.isNotEmpty) {
+      for (final name in _leftOver) {
+        // Its own is closed below.
+        if (!keeps || name != statement.name) {
+          writer.closeStatement(name);
+          call.closes++;
+        }
       }
     }
     if (keeps) {
@@ -1979,9 +1981,7 @@ final class PgWireConnection implements PgConnection {
         ..parse('', statement.text, parameters)
         ..bind(_unnamed, parameters);
     }
-    writer
-      ..describe()
-      ..executeAndSync();
+    writer.describeExecuteAndSync();
     _leftOver.clear();
     call
       ..parses = true
@@ -2010,9 +2010,9 @@ final class PgWireConnection implements PgConnection {
   /// which the server skips everything after an error: a statement never runs
   /// without the BEGIN or SAVEPOINT it belongs to.
   static void _pay(PgWriter writer, List<PgStatement> owed) {
-    for (final statement in owed) {
+    for (var i = 0; i < owed.length; i++) {
       writer
-        ..parse('', statement.text, const <Object?>[])
+        ..parse('', owed[i].text, const <Object?>[])
         ..bind(_unnamed, const <Object?>[])
         ..execute();
     }
@@ -2092,8 +2092,8 @@ final class PgWireConnection implements PgConnection {
     }
     // The server tells them as it prepares it for this very run, which takes
     // the columns as they are.
-    for (final value in parameters) {
-      if (PgWriter.isTyped(value)) {
+    for (var i = 0; i < parameters.length; i++) {
+      if (PgWriter.isTyped(parameters[i])) {
         return false;
       }
     }
