@@ -1766,7 +1766,12 @@ barisnya, termasuk `users`. Dua hal tetap ada:
   sana bernama sama dengan migrasi yang membuat `sessions` di Laravel. `migrate`
   berikutnya memakai tabel itu apa adanya.
 
-`migrate:fresh` menghapus semua tabel.
+Di PostgreSQL `Schema.drop` dan `dropIfExists` ditolak selama ada view atau foreign key
+tabel lain yang membutuhkan tabel itu, seperti di Laravel; rollback-nya lalu batal. Hapus
+dulu yang membutuhkannya, atau tulis sendiri `DROP TABLE ... CASCADE`.
+
+`migrate:fresh` menghapus semua tabel, juga milik aplikasi Laravel di database yang sama.
+Di PostgreSQL semuanya terhapus atau tidak satu pun, beserta view yang membutuhkannya.
 
 Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
 dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
