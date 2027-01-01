@@ -172,5 +172,47 @@ void main() {
         }
       });
     }
+
+    test('does not answer one run is asked again by the next, which began '
+        'meanwhile', () async {
+      final working = Completer<void>();
+      final begun = Completer<void>();
+      final tasks = Schedule()
+        ..call(() {
+          if (!begun.isCompleted) begun.complete();
+          return working.future;
+        }).named('one')
+        ..call(() => ran.add('two')).named('two');
+      Future<bool> Function() look = () => Completer<bool>().future;
+      final scheduler = Scheduler(
+        tasks,
+        environment: 'testing',
+        isDownForMaintenance: () => look(),
+      );
+      // The time that the first run gives its look is over when this is called.
+      late void Function() isOver;
+      final first = runZoned(
+        scheduler.run,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            isOver = callback;
+            return parent.createTimer(zone, const Duration(minutes: 5), () {});
+          },
+        ),
+      );
+      await pumpEventQueue();
+      look = () async => false;
+      final second = scheduler.run();
+      await begun.future;
+      isOver();
+      await pumpEventQueue();
+      look = () async => true;
+      working.complete();
+      expect(
+        [for (final result in await second) result.skipped],
+        [null, 'maintenance'],
+      );
+      await first;
+    });
   });
 }

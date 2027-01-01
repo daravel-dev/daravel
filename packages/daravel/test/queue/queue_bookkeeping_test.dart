@@ -678,6 +678,31 @@ void main() {
       });
     }
 
+    test('throws leaves each connection of a worker what it knew of that '
+        'one', () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        const here = WorkerOptions();
+        const there = WorkerOptions(connection: 'there');
+        await Queue.manager.pause('default', connection: 'there');
+        for (final order in [
+          [here, there],
+          [there, here],
+        ]) {
+          final worker = QueueWorker(Queue.manager);
+          final jobs = Queue.connection();
+          for (final options in order) {
+            expect(await worker.runNextJob(jobs, options), isFalse);
+          }
+          flaky.onGet = (_) => throw const FileSystemException('gone');
+          await Queue.push(const Plain('a'));
+          expect(await worker.runNextJob(jobs, there), isFalse);
+          expect(await worker.runNextJob(jobs, here), isTrue);
+          flaky.onGet = null;
+        }
+      });
+    });
+
     test(
       'never answers is asked for one queue of a look, not for each',
       () async {

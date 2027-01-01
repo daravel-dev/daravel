@@ -23,6 +23,9 @@ final class JsonApiQuery {
   final JsonApiRequest _query;
   final Map<String, Set<String>> _fields = {};
 
+  /// This, for a resource, which may outlive the request and must not keep it.
+  late final WeakReference<JsonApiQuery> weak = WeakReference(this);
+
   /// What the relationships of a resource gave below which something was
   /// loaded, by name, until the resource is written: a resolver may make its
   /// models anew each time it is asked. Here and not on the resource, which

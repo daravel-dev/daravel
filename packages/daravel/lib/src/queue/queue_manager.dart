@@ -3068,8 +3068,9 @@ final class QueueWorker {
   /// The queues that the last look for a job left out, as they are paused.
   final Set<String> _pausedQueues = {};
 
-  /// The queues whose flag said so when it was last read.
-  final Set<String> _knownPaused = {};
+  /// The queues, each with its connection, whose flag said so when it was last
+  /// read.
+  final Set<(String, String)> _knownPaused = {};
 
   /// Whether a flag had no answer in the look under way: the store is not
   /// waited for again for each of the other queues.
@@ -3433,18 +3434,19 @@ final class QueueWorker {
   /// was read last holds, and a queue of which none was read is not paused: its
   /// jobs keep running rather than wait for the store.
   Future<bool> _isPaused(String queue, WorkerOptions options) async {
+    final known = (manager._connectionName(options.connection), queue);
     if (_isUnanswered) {
-      return _knownPaused.contains(queue);
+      return _knownPaused.contains(known);
     }
     try {
       final isPaused = await manager
           .isPaused(queue, connection: options.connection)
           .timeout(_patience);
-      isPaused ? _knownPaused.add(queue) : _knownPaused.remove(queue);
+      isPaused ? _knownPaused.add(known) : _knownPaused.remove(known);
       return isPaused;
     } on Object catch (error, stackTrace) {
       _isUnanswered = error is TimeoutException;
-      final wasPaused = _knownPaused.contains(queue);
+      final wasPaused = _knownPaused.contains(known);
       _reportError(
         'Could not read the queue:pause flag of [$queue]; '
         '${wasPaused ? 'it stays paused' : 'working it'}',
