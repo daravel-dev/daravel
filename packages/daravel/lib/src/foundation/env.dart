@@ -48,6 +48,9 @@ final class Env {
   /// `APP_ENV` for the overlay is taken from [overrides], the OS environment
   /// and the base file, in that order of precedence.
   ///
+  /// Quotes around a whole value of the OS environment are not part of it, as
+  /// in `env()` of Laravel: `docker run --env-file` passes them on.
+  ///
   /// Encrypted files (`.env.encrypted`, `.env.{APP_ENV}.encrypted`, written
   /// by `dartisan env:encrypt` or `php artisan env:encrypt`) are decrypted in
   /// memory with [decrypt] when one of [encryptionKeyVariables] is set, and
@@ -102,15 +105,25 @@ final class Env {
     }
 
     await loadLevel(fileName, platform);
+    final fromPlatform = platform['APP_ENV'];
     final appEnv =
-        overrides['APP_ENV'] ?? platform['APP_ENV'] ?? values['APP_ENV'];
+        overrides['APP_ENV'] ??
+        (fromPlatform == null ? null : _unquoted(fromPlatform)) ??
+        values['APP_ENV'];
     if (appEnv != null && appEnv.isNotEmpty) {
       await loadLevel('$fileName.$appEnv', {...values, ...platform});
     }
-    values.addAll(platform);
+    platform.forEach((name, value) => values[name] = _unquoted(value));
     values.addAll(overrides);
     return Env._(values);
   }
+
+  static String _unquoted(String value) =>
+      value.length > 1 &&
+          (value.startsWith('"') || value.startsWith("'")) &&
+          value.endsWith(value[0])
+      ? value.substring(1, value.length - 1)
+      : value;
 
   /// Parses dotenv [contents] as Laravel's phpdotenv does: comments, the
   /// `export` prefix, single and double quotes, the escapes `\n`, `\r`, `\t`,

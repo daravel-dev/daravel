@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -107,6 +109,47 @@ GONE
       env.overriddenBy({'APP_ENV': ''}).string('APP_ENV', 'production'),
       'production',
     );
+  });
+
+  // `docker run --env-file` hands the quotes of a .env over as they are.
+  test('quotes around a value of the process are not part of it', () async {
+    final dir = await Directory.systemTemp.createTemp('daravel_env');
+    addTearDown(() => dir.delete(recursive: true));
+    await File(p.join(dir.path, '.env.local')).writeAsString('OVERLAY=read\n');
+    final script = File(p.join(dir.path, 'main.dart'));
+    await script.writeAsString('''
+import 'dart:convert';
+import 'package:daravel/daravel.dart';
+Future<void> main(List<String> args) async {
+  final env = (await Env.load(basePath: args.single)).toMap();
+  print(jsonEncode({
+    for (final name in const ['APP_ENV', 'OVERLAY', 'QUOTED_A', 'QUOTED_B', 'QUOTED_C'])
+      name: env[name],
+  }));
+}
+''');
+    final result = await Process.run(
+      Platform.resolvedExecutable,
+      [
+        '--packages=${(await Isolate.packageConfig)!.toFilePath()}',
+        script.path,
+        dir.path,
+      ],
+      environment: {
+        'APP_ENV': '"local"',
+        'QUOTED_A': "'a b'",
+        'QUOTED_B': '"',
+        'QUOTED_C': '"half\'',
+      },
+    );
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    expect(jsonDecode('${result.stdout}'), {
+      'APP_ENV': 'local',
+      'OVERLAY': 'read',
+      'QUOTED_A': 'a b',
+      'QUOTED_B': '"',
+      'QUOTED_C': '"half\'',
+    });
   });
 
   test('knows the words that env() of Laravel knows', () {
