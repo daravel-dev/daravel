@@ -10,14 +10,22 @@ import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/crash_window.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import 'support/free_port.dart';
 
 /// `maxCrashesPerMinute` means the same in both supervisors (#994): the
 /// crash that reaches it stops the server with exit code 1, the ones before
 /// it are started again. Each is driven to exactly that crash.
-void main() {
+void main() => sideBySide(
+  'the limit of the crashes',
+  limit: const Duration(minutes: 3),
+  limits,
+);
+
+void limits(Cases cases) {
+  final Cases(:test, :group, :setUp) = cases;
   test('both supervisors have the same default', () {
     final isolates = Supervisor(crashingApp, const ServeOptions());
     final processes = ProcessSupervisor(
