@@ -1,5 +1,6 @@
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:daravel_mysql/src/wire/mysql_dart.dart' show PreparedStmt;
+import 'package:daravel_mysql/src/wire/mysql_dart.dart'
+    show MySQLConnection, PreparedStmt;
 import 'package:test/test.dart';
 
 import 'support/fake_mysql.dart';
@@ -57,5 +58,35 @@ void main() {
     PreparedStmt.debugMaxAge = Duration.zero;
     await run('old');
     expect(prepared('old'), 2);
+  });
+
+  test('what was to go next is forgotten with the statements', () async {
+    final connection = await MySQLConnection.createConnection(
+      host: '127.0.0.1',
+      port: server.port,
+      userName: 'u',
+      password: 'p',
+      secure: false,
+      autoPreparedStatementCacheCapacity: 4,
+    );
+    await connection.connect();
+    addTearDown(() => connection.getSocket().destroy());
+    // More than it keeps: the others that are old are queued to go as well.
+    Future<void> fill(String name, int count) async {
+      for (var i = 0; i < count; i++) {
+        await connection.execute('SELECT ? AS n, "$name $i"', [7]);
+      }
+      expect(connection.autoPreparedCacheQueued, greaterThan(0));
+    }
+
+    await fill('a', 6);
+    server.statementRoom = server.statements.length;
+    await connection.execute('SELECT ? AS n, "one more"', [7]);
+    expect(connection.autoPreparedCacheQueued, 0, reason: 'no room');
+
+    server.statementRoom = 1 << 30;
+    await fill('b', 3);
+    await connection.execute("SET SESSION sql_mode = ''");
+    expect(connection.autoPreparedCacheQueued, 0, reason: 'another mode');
   });
 }

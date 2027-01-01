@@ -81,6 +81,7 @@ final class PostgresDriver
         QueryErrors,
         UnreachableErrors,
         ColumnSelect,
+        EndsQueries,
         MissingTableErrors,
         PoolWaitTeller,
         UnpreparedExecutor {
@@ -272,6 +273,12 @@ final class PostgresDriver
   /// are not done ([_lent] of them have one).
   int _inFlight = 0;
   int _lent = 0;
+
+  /// What comes behind the query that is being asked ([_onReady] takes it).
+  QueryEnding<Object?>? _ending;
+
+  @override
+  set ending(QueryEnding<Object?>? ending) => _ending = ending;
 
   /// Those of [_inFlight] that have a connection together with others.
   int _sharing = 0;
@@ -1502,6 +1509,8 @@ final class PostgresDriver
     bool isScript = false,
     bool isRead = false,
   }) {
+    final ending = _ending;
+    _ending = null;
     final pool = _pool;
     if (pool is! PgWirePool) {
       return _measuredLong(sql, bindings, run, isScript: isScript);
@@ -1519,6 +1528,7 @@ final class PostgresDriver
           bindings,
           run,
           isScript ? null : queryTimeout,
+          ending,
         );
       }
     }
@@ -1543,6 +1553,7 @@ final class PostgresDriver
     List<Object?> bindings,
     _Query<T> run,
     Duration? limit,
+    QueryEnding<Object?>? ending,
   ) {
     void Function({required bool connected})? ended;
     _inFlight++;
@@ -1572,6 +1583,8 @@ final class PostgresDriver
         ),
       );
     }
+    final last = ending is QueryEnding<T> ? ending : null;
+    last?.isTaken = true;
     // Leads a trace taken in a callback on to who awaits the query.
     @pragma('vm:awaiter-link')
     late final Future<T> told;
@@ -1580,40 +1593,50 @@ final class PostgresDriver
         try {
           _checkIdle(connection);
         } catch (error, stack) {
-          return _failedOn(
-            pool,
-            connection,
-            since,
-            ended,
-            sql,
-            bindings,
-            error,
-            stack,
-            told,
+          return _andThen(
+            _failedOn<T>(
+              pool,
+              connection,
+              since,
+              ended,
+              sql,
+              bindings,
+              error,
+              stack,
+              told,
+            ),
+            last,
           );
         }
         _lent--;
         final retiring = pool.giveBack(connection, since, null);
         if (retiring != null) {
-          return _resultAfter(retiring, result);
+          return _andThen(_resultAfter(retiring, result), last);
         }
         _inFlight--;
         _tellWaited(0);
-        return result;
+        return last == null ? result : last.value(result);
       },
-      onError: (Object error, StackTrace stack) => _failedOn<T>(
-        pool,
-        connection,
-        since,
-        ended,
-        sql,
-        bindings,
-        error,
-        stack,
-        told,
+      onError: (Object error, StackTrace stack) => _andThen(
+        _failedOn<T>(
+          pool,
+          connection,
+          since,
+          ended,
+          sql,
+          bindings,
+          error,
+          stack,
+          told,
+        ),
+        last,
       ),
     );
   }
+
+  /// [answer], and what comes behind it.
+  static Future<T> _andThen<T>(Future<T> answer, QueryEnding<T>? last) =>
+      last == null ? answer : answer.then(last.value, onError: last.error);
 
   Future<T> _resultAfter<T>(Future<void> retiring, T result) async {
     try {
@@ -1630,7 +1653,7 @@ final class PostgresDriver
   /// once, unless the connection has to be reset or closed. [told] is the
   /// future of that code: the closure that calls this has to hold it, for the
   /// trace.
-  FutureOr<T> _failedOn<T>(
+  Future<T> _failedOn<T>(
     PgWirePool pool,
     PgWireConnection connection,
     int since,

@@ -64,6 +64,10 @@ final class FakeMySql {
   /// The texts that came.
   final List<String> texts = [];
 
+  /// The statements that were executed, by the number each got when it was
+  /// prepared.
+  final List<int> executed = [];
+
   /// The texts that were prepared.
   final List<String> prepared = [];
 
@@ -310,6 +314,7 @@ final class _Session {
   int _valueOf(Uint8List body) {
     final isTyped = body[11] == 1;
     final id = ByteData.sublistView(body).getUint32(1, Endian.little);
+    _fake.executed.add(id);
     if (isTyped) {
       _types[id] = body[12];
     }

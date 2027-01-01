@@ -440,6 +440,9 @@ class MySQLConnection {
   /// find the ones not used for longest ([_longestUnused]).
   int get autoPreparedCacheLooks => _autoPreparedCacheLooks;
 
+  /// Daravel: how many of those are queued to go next. Each keeps its text.
+  int get autoPreparedCacheQueued => _unused.length;
+
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
         hits: _autoPreparedCacheHits,
@@ -1020,6 +1023,17 @@ class MySQLConnection {
     bytesRead += length;
 
     while (length - offset >= 4) {
+      if (_reply case final _BufferedReply reply
+          when reply._step == _BufferedReply._columns) {
+        final passed = reply.passColumns(buffer, offset);
+        if (_state == _MySQLConnectionState.closed) {
+          return;
+        }
+        if (passed != offset) {
+          offset = passed;
+          continue;
+        }
+      }
       final start = offset + 4;
       final end = start + MySQLPacket.getPayloadLength(buffer, offset);
       if (end > length) {
@@ -1031,11 +1045,6 @@ class MySQLConnection {
         _addLargePacketPart(buffer, start, end);
       } else {
         _handlePacket(buffer, start, end);
-      }
-      if (_reply case final _BufferedReply reply
-          when reply._step == _BufferedReply._columns &&
-              _state != _MySQLConnectionState.closed) {
-        offset = reply.passColumns(buffer, offset);
       }
       if (_state == _MySQLConnectionState.closed) {
         return;
@@ -2578,6 +2587,7 @@ class MySQLConnection {
       _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
     }
     _autoPreparedStmtCache.clear();
+    _unused.clear();
   }
 
   void _deferPreparedStmtClose(int stmtId) {
@@ -2881,6 +2891,7 @@ class MySQLConnection {
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
       }
+      _unused.clear();
       return _prepare(query, iterable);
     }
   }
@@ -4034,7 +4045,7 @@ final class _BufferedReply implements _Reply {
     this.query,
     this.inTransaction = false,
     this.turn,
-  });
+  }) : _result = batch == null ? Completer<IResultSet>() : null;
 
   final MySQLConnection _connection;
 
@@ -4068,8 +4079,9 @@ final class _BufferedReply implements _Reply {
   /// it.
   final _Turn? turn;
 
-  final Completer<IResultSet> _result = Completer<IResultSet>();
-  Future<IResultSet> get future => _result.future;
+  /// Null for a part of a [batch], which has one of its own.
+  final Completer<IResultSet>? _result;
+  Future<IResultSet> get future => _result!.future;
 
   /// Whether the server has answered, or cannot any more.
   bool _isOver = false;
@@ -4101,13 +4113,13 @@ final class _BufferedReply implements _Reply {
           ._stopCommand(answered.future, given, mayKill, query)
           .then<void>((result) {
         _endTurn();
-        _result.complete(result);
+        _result!.complete(result);
       }, onError: (Object error, StackTrace stackTrace) {
         if (inTransaction && turn != null) {
           _connection._noteAfterCallback(error, stackTrace);
         }
         _endTurn();
-        _result.completeError(error, stackTrace);
+        _result!.completeError(error, stackTrace);
       });
     }
 
@@ -4145,7 +4157,7 @@ final class _BufferedReply implements _Reply {
     }
     _endLimit();
     _endTurn();
-    _result.complete(_first);
+    _result!.complete(_first);
   }
 
   @override
@@ -4172,7 +4184,7 @@ final class _BufferedReply implements _Reply {
       }
     }
     _endTurn();
-    _result.completeError(error, stackTrace);
+    _result!.completeError(error, stackTrace);
   }
 
   // The steps of a reply.

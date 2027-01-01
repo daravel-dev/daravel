@@ -352,7 +352,9 @@ final class _Case {
         PoolExhaustedException() => 'no connection',
         QueryException(:final previous)
             when previous is TimeoutException ||
-                '$previous'.contains('TimeoutException') =>
+                '$previous'.contains('TimeoutException') ||
+                // So says `package:postgres`, when it could not stop it either.
+                '$previous'.contains('Query cancellation failed') =>
           'late',
         QueryException(:final previous) =>
           '${error.runtimeType} of ${previous.runtimeType}',
