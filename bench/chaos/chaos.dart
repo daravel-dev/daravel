@@ -138,6 +138,7 @@ final class Run {
       'APP_PORT': '$firstPort',
       'APP_PROCESSES': '2',
       'APP_ISOLATES': '2',
+      'DB_CONNECTION': 'pgsql',
       'DB_URL':
           'postgres://daravel:secret@127.0.0.1:${Stores.postgresPort}/chaos',
       'DB_POOL_SIZE': '5',
@@ -722,6 +723,21 @@ final class Run {
         '  $kind: ${times.length}, noticed for ${span(times)}; '
         'the next job after ${span(jobs)} $times',
       );
+    }
+    final errors = <String, int>{};
+    for (final attempt in history.where((attempt) => attempt.failed)) {
+      final act = acts.where((act) => act.begin <= attempt.end).lastOrNull;
+      errors.update(
+        '${act?.kind}: ${attempt.op} ${attempt.status ?? ''} '
+        '${logShape(attempt.error ?? '')}',
+        (n) => n + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    final often = errors.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    for (final MapEntry(key: error, value: count) in often.take(12)) {
+      out.writeln('  $count x after $error');
     }
     final unexplained = findings.where((f) => f.because == null).toList();
     final perRule = <String, int>{};

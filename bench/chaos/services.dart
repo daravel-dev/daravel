@@ -177,7 +177,14 @@ final class Stores {
           ...['-D', '$folder/pg', '-p', '$postgresPort', '-h', '127.0.0.1'],
           ...['-k', '', '-c', 'dynamic_shared_memory_type=mmap'],
           // Nobody cuts the power here.
-          ...['-c', 'fsync=off', '-c', 'log_line_prefix=%m [%p] '],
+          ...[
+            '-c',
+            'log_connections=on',
+            '-c',
+            'fsync=off',
+            '-c',
+            'log_line_prefix=%m [%p] ',
+          ],
         ]);
       }
       if ((await _run('$_postgres/pg_isready', [

@@ -51,6 +51,7 @@ final class CreateChaosTables extends Migration {
       t.id();
       t.string('key').index();
       t.boolean('booked');
+      t.bigInteger('at_ms');
     });
     for (final table in ['bookings', 'booking_runs', 'mails']) {
       await schema.create(table, (t) {
@@ -187,6 +188,7 @@ Future<void> _sweep() async {
   final late = await DB
       .table('orders')
       .where('booked', false)
+      .where('at_ms', '<', _now() - 5000)
       .orderBy('id')
       .limit(200)
       .get();
@@ -269,7 +271,11 @@ Future<Object?> _order(Request req) async {
   final key = req.header('Idempotency-Key')!;
   final id = await DB.transaction(() async {
     final id =
-        (await DB.table('orders').insertGetId({'key': key, 'booked': false}))!
+        (await DB.table('orders').insertGetId({
+              'key': key,
+              'booked': false,
+              'at_ms': _now(),
+            }))!
             as int;
     // Twice, as from a second click: the job is unique.
     for (final job in [BookOrder(id), CountMail(id), BookOrder(id)]) {

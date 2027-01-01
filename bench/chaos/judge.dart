@@ -531,9 +531,19 @@ List<Finding> judgeLog(
     for (final MapEntry(key: shape, value: count) in counts.entries)
       if (count >= 100) Finding('no line a hundred times', '$count x $shape'),
     for (final MapEntry(key: shape, value: count) in traces.entries)
-      Finding('no stack trace', '$count x $shape'),
+      Finding(
+        'no stack trace',
+        '$count x $shape',
+        // One that says which store is away tells the operator what to do.
+        count < 60 && _away.hasMatch(shape) ? 'it names what is away' : null,
+      ),
   ];
 }
+
+final RegExp _away = RegExp(
+  'Unreachable|Cannot connect to|Connection (failed|lost|refused|was lost)|'
+  'connection was lost|Service Unavailable|No space left',
+);
 
 /// [text] without what differs from one line to the next.
 String logShape(String text) {
@@ -545,13 +555,14 @@ String logShape(String text) {
 }
 
 /// How long the clients noticed [act]: until the end of the last request that
-/// failed or took longer than [slow], before [next] began. Null when none did.
+/// failed or took longer than [slow] and ended before [next] began, which would
+/// be the reason for the others. Null when none did.
 int? noticed(List<Attempt> history, Act act, int next, {int slow = 500}) {
   int? last;
   for (final attempt in history) {
     if ((attempt.failed || attempt.took > slow) &&
         attempt.end >= act.begin &&
-        attempt.begin < next &&
+        attempt.end < next &&
         attempt.end > (last ?? 0)) {
       last = attempt.end;
     }

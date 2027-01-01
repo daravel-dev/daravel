@@ -263,11 +263,19 @@ void main() {
         for (var i = 0; i < 200; i++)
           (level: 'info', text: 'GET /up $i', trace: false),
         (level: 'error', text: 'boom', trace: true),
+        (level: 'error', text: 'Cannot connect to redis', trace: true),
       ]);
-      expect(findings.map((finding) => finding.rule), [
-        'no line a hundred times',
-        'no stack trace',
-      ]);
+      expect(
+        [
+          for (final finding in findings)
+            '${finding.because == null ? 'no' : 'may'}: ${finding.rule}',
+        ],
+        [
+          'no: no line a hundred times',
+          'no: no stack trace',
+          'may: no stack trace',
+        ],
+      );
     },
   );
 
