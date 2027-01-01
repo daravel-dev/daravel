@@ -15,7 +15,13 @@ typedef EnvDecrypter = Future<String> Function(String contents, String key);
 ///
 /// Precedence (highest first): explicit overrides → OS environment → `.env`.
 final class Env {
-  Env._(this._values);
+  Env._(this._values) {
+    // An `APP_ENV=` that was left empty is no other environment than the
+    // default one: what only production refuses would be allowed.
+    if (_values.containsKey('APP_ENV') && filled('APP_ENV') == null) {
+      _values.remove('APP_ENV');
+    }
+  }
 
   /// Creates an [Env] from an in-memory map (tests, CLI).
   factory Env.fromMap(Map<String, String> values) => Env._(Map.of(values));
@@ -317,6 +323,18 @@ final class Env {
 
   /// Whether [key] is defined (possibly with an empty value).
   bool has(String key) => _values.containsKey(key);
+
+  /// The value of [key], or `null` when it says nothing: not set, blank, or
+  /// what `env()` of Laravel reads as null. For a setting whose empty line
+  /// can only mean its default.
+  @internal
+  String? filled(String key) {
+    final value = _values[key];
+    return value == null ||
+            const {'', 'null', '(null)'}.contains(value.trim().toLowerCase())
+        ? null
+        : value;
+  }
 
   /// The raw value of [key], or `null`.
   String? maybeString(String key) => _values[key];
