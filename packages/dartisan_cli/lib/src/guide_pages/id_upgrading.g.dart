@@ -106,6 +106,12 @@ pun.
   `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
   dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
   terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
+- **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
+  (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
+  `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
+  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun. Dulu view dan
+  foreign key itu ikut terhapus tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama.
+  Periksa urutan di `down()` migration Anda.
 - **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
   `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form

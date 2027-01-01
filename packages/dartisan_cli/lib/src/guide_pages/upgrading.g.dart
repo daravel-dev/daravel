@@ -97,6 +97,12 @@ Look at these first. No compiler and no start reports them:
   crontab): `--keep=14`. With `--keep=14d` the backup is made as before and no old one is deleted, but
   the command says so now and ends with exit code 64, so a scheduled one counts as failed. It ended
   with 0, and the backups piled up.
+- **On PostgreSQL, drop first what needs a table** (`git grep -nE "\.(drop|dropIfExists)\("`).
+  `Schema.drop` and `dropIfExists` no longer add `CASCADE`, as Laravel never did: while a view or
+  a foreign key of another table needs the table they are a `QueryException`, and the rollback
+  changes nothing. They dropped the views and the foreign keys too, those of a Laravel application
+  on the same database as well, and did not say so. Look at the order of the `down()` of your
+  migrations.
 - **Send one end of a required range** (`git grep -nE "Filter\.(range|dateRange)\("`,
   `daravel_teorion`): `?views_min=1`, not `?views=1`. The name alone was enough for `.required()`,
   and filtered nothing; it is a `400` now. The `validationRules` of a form request check the two

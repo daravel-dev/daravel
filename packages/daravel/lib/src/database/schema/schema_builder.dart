@@ -240,7 +240,9 @@ final class SchemaBuilder {
     return key.length == 1 && key.single.name == column;
   }
 
-  /// Drops [table]; fails when it does not exist.
+  /// Drops [table]; fails when it does not exist. One that a foreign key of
+  /// another table refers to is refused on PostgreSQL, MySQL and MariaDB, and
+  /// on PostgreSQL one that a view reads, as in Laravel.
   Future<void> drop(String table) =>
       _changing(() => _executor.execute(grammar.compileDrop(table)));
 
@@ -259,7 +261,7 @@ final class SchemaBuilder {
     );
   }
 
-  /// Drops [table] when it exists.
+  /// Drops [table] when it exists; what is refused: as [drop].
   Future<void> dropIfExists(String table) =>
       _changing(() => _executor.execute(grammar.compileDropIfExists(table)));
 

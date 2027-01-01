@@ -250,13 +250,6 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       : super.generatedClause(column, generation);
 
   @override
-  String compileDrop(String table) => 'DROP TABLE ${wrap(table)} CASCADE';
-
-  @override
-  String compileDropIfExists(String table) =>
-      'DROP TABLE IF EXISTS ${wrap(table)} CASCADE';
-
-  @override
   List<String> compileChange(String table, ColumnDefinition column) {
     if (column.generation != null) {
       throw UnsupportedError(

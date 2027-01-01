@@ -1647,7 +1647,12 @@ and goes by name within it, as in Laravel. A table goes with its rows then, also
   new` too, whose `create_users_table` has the name of the one that makes it in
   Laravel. The next `migrate` keeps such a table.
 
-`migrate:fresh` drops every table.
+`Schema.drop` and `dropIfExists` are refused on PostgreSQL while a view or a foreign key
+of another table needs the table, as in Laravel; nothing is rolled back then. Drop that
+first, or write `DROP TABLE ... CASCADE` yourself.
+
+`migrate:fresh` drops every table, those of a Laravel application in the same database
+too. On PostgreSQL it drops all or none, and what needs them (views) with them.
 
 On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
 and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, and no
