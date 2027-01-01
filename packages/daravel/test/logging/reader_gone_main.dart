@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 
 /// Writes to stdout and stderr, as a server does, long after who read them
 /// has gone; for `reader_gone_test.dart`. The file of the first argument says
@@ -26,7 +27,14 @@ Future<void> main(List<String> arguments) async {
     unawaited(supervisor.start());
   } else {
     logger = Logger(
-      handlers: [if (writer == 'json') JsonHandler() else ConsoleHandler()],
+      handlers: [
+        switch (writer) {
+          'json' => JsonHandler(),
+          'console' => ConsoleHandler(),
+          // Its folder is this file: it says on stderr that it cannot write.
+          _ => DailyFileHandler(p.absolute('pubspec.yaml', 'logs')),
+        },
+      ],
     );
   }
   void write(String line) {
@@ -37,7 +45,11 @@ Future<void> main(List<String> arguments) async {
     child.err.add('$line\n'.codeUnits);
   }
 
-  write('ready');
+  if (writer == 'file') {
+    print('ready');
+  } else {
+    write('ready');
+  }
   await stdin.drain<void>();
   for (var i = 0; i < 200; i++) {
     write('line $i');

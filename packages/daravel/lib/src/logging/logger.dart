@@ -298,7 +298,10 @@ final class LogLineQueue {
 
 void _notice(String message) {
   try {
-    stderr.writeln(message);
+    stderr
+      ..writeln(message)
+      // It fails too when nobody reads that any more, and later.
+      ..done.ignore();
   } catch (_) {
     // Nowhere left to say it.
   }
