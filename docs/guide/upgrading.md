@@ -80,8 +80,9 @@ Look at these first. No compiler and no start reports them:
   `--memory=128`, not `128M`, and `--max-time=3600`, not `1h`. A worker with a number that is none ran
   without that limit, and nobody was told; now it says so and ends with exit code 64 before its first job.
   `--sleep` and `--max-time` take a fraction of a second, `--sleep=0.5`.
-- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0, or above
-  4000000000, stops the start: `pruneExpired()` took every token for expired. With `0`, which was refused
+- **Write `AUTH_TOKEN_EXPIRATION` as a number of minutes, or `0` for no lifetime.** One below 0 stops
+  the start: `pruneExpired()` took every token for expired. So does one above 500000000 (about 950 years), the most
+  that is taken. With `0`, which was refused
   to every token and pruned them all, tokens count until their own `expires_at` now, as in Sanctum;
   the same goes for `expiration: Duration.zero` of a guard made in Dart.
 - **Look for a job timeout of `0`** (`--timeout=0`, `Duration.zero` in `Job.timeout` or a Horizon plan). It is no

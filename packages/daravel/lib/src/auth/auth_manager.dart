@@ -59,9 +59,10 @@ final class AuthConfig implements ConfigSection {
 
   /// `AUTH_TOKEN_EXPIRATION`: 0 is no lifetime, as in Sanctum. Anything else
   /// that no token can outlive would let [TokenGuard.pruneExpired] delete them
-  /// all: one below 0, and one past what a date holds.
+  /// all: one below 0, and one past what a date holds. The most is about 950
+  /// years, so that the date it asks for is one of every database.
   static Duration? _tokenExpiration(Env env) {
-    const most = 4000000000;
+    const most = 500000000;
     final minutes = env.integer('AUTH_TOKEN_EXPIRATION', 0);
     if (minutes < 0 || minutes > most) {
       throw ConfigException(
