@@ -422,23 +422,51 @@ Future<void> _copyAndCheck(DatabaseManager db, File part, String target) async {
 
 /// Deletes all but the newest [keep] `*.sqlite` backups in [directory]
 /// (names sort by their timestamp); returns the deleted paths.
-List<String> pruneBackups(String directory, int keep) {
+///
+/// With [made], the backup that was just made of [database], only those count
+/// that are named as it is but for the digits of its time, and it is the first
+/// of those kept: the directory may hold the backups of other databases, and
+/// [database] itself.
+List<String> pruneBackups(
+  String directory,
+  int keep, {
+  String? made,
+  String? database,
+}) {
   final dir = Directory(directory);
   if (!dir.existsSync()) {
     return const [];
   }
-  final backups =
-      dir
-          .listSync()
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.sqlite'))
-          .toList()
-        ..sort((a, b) => b.path.compareTo(a.path));
-  final removed = [for (final old in backups.skip(keep)) old.path];
+  final like = made == null ? null : _namedLike(made, database);
+  bool isBackup(File file) =>
+      file.path.endsWith('.sqlite') &&
+      (like == null || like.hasMatch(p.basename(file.path))) &&
+      (made == null || !p.equals(file.path, made)) &&
+      (database == null || !p.equals(file.path, database));
+  final backups = dir.listSync().whereType<File>().where(isBackup).toList()
+    ..sort((a, b) => b.path.compareTo(a.path));
+  final others = made == null ? keep : keep - 1;
+  final removed = [for (final old in backups.skip(others)) old.path];
   for (final path in removed) {
     File(path).deleteSync();
   }
   return removed;
+}
+
+/// The names of the backups made as [made] was, at other times: each digit
+/// stands for any, but for those in the name of the [database].
+RegExp _namedLike(String made, String? database) {
+  String digits(String text) =>
+      RegExp.escape(text).replaceAll(RegExp(r'\d'), r'\d');
+  final name = p.basename(made);
+  final own = database == null ? '' : p.basenameWithoutExtension(database);
+  final at = name.indexOf(own);
+  return RegExp(
+    at < 0
+        ? '^${digits(name)}\$'
+        : '^${digits(name.substring(0, at))}${RegExp.escape(own)}'
+              '${digits(name.substring(at + own.length))}\$',
+  );
 }
 
 /// `db:backup [--output] [--keep=N]`: a hot backup of the SQLite database
@@ -454,7 +482,8 @@ final class DbBackupCommand extends DaravelCommand {
       )
       ..addOption(
         'keep',
-        help: 'Keep only the newest N backups in the backup directory.',
+        help:
+            'Keep only the newest N backups of this database in the directory.',
       );
   }
 
@@ -521,7 +550,12 @@ final class DbBackupCommand extends DaravelCommand {
     // Not before the backup: a typo here must not cost the one of tonight.
     final keep = wholeNumber('keep');
     if (keep != null && keep > 0) {
-      for (final path in pruneBackups(p.dirname(target), keep)) {
+      for (final path in pruneBackups(
+        p.dirname(target),
+        keep,
+        made: target,
+        database: database,
+      )) {
         stdout.writeln('Removed ${p.relative(path, from: app.basePath)}');
       }
     }

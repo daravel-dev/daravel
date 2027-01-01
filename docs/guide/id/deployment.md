@@ -2814,9 +2814,12 @@ salinannya dengan `PRAGMA integrity_check`, dan tidak pernah menimpa file:
 
 ```bash
 dart run bin/dartisan.dart db:backup                  # storage/backups/database-<waktu>.sqlite
-dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru
+dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru dari database ini
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
+
+`--keep` menghitung file yang bernama seperti backup baru itu, apa pun angka waktu di
+namanya; backup database lain di direktori yang sama tetap ada.
 
 Jadwalkan di `routes/console.dart`, lalu salin `storage/backups` keluar dari
 server (object storage, mesin lain):

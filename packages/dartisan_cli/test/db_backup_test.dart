@@ -133,6 +133,82 @@ void main() {
     });
   });
 
+  group('db:backup --keep', () {
+    Future<int> backup(List<String> args) => DartisanRunner(
+      () => Application.configure(basePath: root.path).withEnv({
+        'APP_ENV': 'local',
+        'DB_CONNECTION': 'sqlite',
+        'DB_DATABASE': 'database.sqlite',
+      }).create(),
+    ).execute(['db:backup', ...args]);
+
+    test('counts the backups of this database alone', () async {
+      final dir = Directory(p.join(root.path, 'storage', 'backups'))
+        ..createSync(recursive: true);
+      // Of other databases, before and after this one by name.
+      const others = {
+        'audit-2026-10-01-020000.sqlite',
+        'database-old-2026-10-01-020000.sqlite',
+        'shop-2026-10-01-020000.sqlite',
+        'shop-2026-10-02-020000.sqlite',
+        'shop.sqlite',
+      };
+      const old = 'database-2026-10-01-020000.sqlite';
+      for (final name in [...others, old]) {
+        File(p.join(dir.path, name)).writeAsStringSync('x');
+      }
+      expect(await backup(['--keep=1']), 0);
+      final left = {for (final file in dir.listSync()) p.basename(file.path)};
+      expect(left, containsAll(others));
+      expect(left, isNot(contains(old)));
+      expect(left.difference(others), hasLength(1), reason: 'the new backup');
+    });
+
+    test('goes by the name of --output, whose digits are its time', () async {
+      final dir = Directory(p.join(root.path, 'mnt'))..createSync();
+      for (final name in ['app1-2026-10-01', 'app1-2026-10-02', 'app2-x']) {
+        File(p.join(dir.path, '$name.sqlite')).writeAsStringSync('x');
+      }
+      final target = p.join(dir.path, 'app1-2026-10-03.sqlite');
+      expect(await backup(['--output=$target', '--keep=2']), 0);
+      expect(
+        {for (final file in dir.listSync()) p.basename(file.path)},
+        {'app1-2026-10-02.sqlite', 'app1-2026-10-03.sqlite', 'app2-x.sqlite'},
+      );
+    });
+
+    test('tells shop1 from shop2', () {
+      final dir = Directory(p.join(root.path, 'two'))..createSync();
+      String file(String name) =>
+          (File(p.join(dir.path, name))..writeAsStringSync('x')).path;
+      file('shop2-2026-10-01-020000.sqlite');
+      final old = file('shop1-2026-10-01-020000.sqlite');
+      final made = file('shop1-2026-10-02-020000.sqlite');
+      expect(
+        pruneBackups(dir.path, 1, made: made, database: 'data/shop1.sqlite'),
+        [old],
+      );
+    });
+
+    test('a database whose name is a number keeps N too', () {
+      final dir = Directory(p.join(root.path, 'number'))..createSync();
+      final [old, made] = [
+        for (final name in ['2-2026-11-30-010000', '2-2026-12-22-020000'])
+          (File(p.join(dir.path, '$name.sqlite'))..writeAsStringSync('x')).path,
+      ];
+      expect(pruneBackups(dir.path, 1, made: made, database: '2.sqlite'), [
+        old,
+      ]);
+    });
+
+    test('with --output beside the database deletes neither', () async {
+      final target = p.join(root.path, 'a.sqlite');
+      expect(await backup(['--output=$target', '--keep=1']), 0);
+      expect(File(path).existsSync(), isTrue, reason: 'the live database');
+      expect(File(target).existsSync(), isTrue, reason: 'the new backup');
+    });
+  });
+
   test(
     'db:backup writes to storage/backups and refuses other drivers',
     () async {
