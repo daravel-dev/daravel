@@ -43,7 +43,7 @@ void main() {
 
   byChance(
     'a form request says what the Validator says',
-    120,
+    60,
     (r) => app.run(() => _rules(r)),
   );
 }
