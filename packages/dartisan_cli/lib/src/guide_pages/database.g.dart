@@ -953,10 +953,11 @@ databases.
   not given again (since 1.38.0), where the source remembers it, as SQLite does
   for `AUTOINCREMENT` (`id()`) and PostgreSQL for a role that may read the
   sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT`, which no
-  transaction gives back: it runs before the first row, so a copy that fails
-  later leaves the tables empty with the higher number, and after the copy where
-  the number has to come down. A note gives the statement where it could not be
-  run. PostgreSQL sequences (of
+  transaction gives back: where the last rows of the source are deleted ones it
+  runs before the first row, so a copy that fails later leaves the tables empty
+  with the higher number, and it runs after the copy where the number has to come
+  down. It waits until nobody reads the table in a transaction. A note says where
+  it could not be run. PostgreSQL sequences (of
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
