@@ -41,6 +41,18 @@ final class Needy extends Job {
   }
 }
 
+/// A queue without jobs, whose driver knows of no new one before it is asked.
+final class _Plain implements QueueDriver {
+  @override
+  String get name => 'plain';
+  @override
+  StateScope get scope => StateScope.isolate;
+  @override
+  Future<QueuedJob?> pop(String queue) async => null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Application app;
   setUp(() async {
@@ -246,6 +258,76 @@ void main() {
       await push(1);
       expect(await running.timeout(const Duration(seconds: 10)), 1);
       expect(begun, 0);
+    });
+  });
+
+  for (final (name, queue, isDown) in [
+    ('the pause of an outage', 'memory', true),
+    ('a wait for work', 'plain', false),
+    ('a wait for work (memory)', 'memory', false),
+    ('a wait for work (database)', 'database', false),
+  ]) {
+    test('a worker that is told to stop leaves no timer of $name', () {
+      return app.run(() async {
+        Queue.manager.extend('plain', _Plain.new);
+        if (isDown) {
+          await push(2);
+          down = unreachable();
+        }
+        final timers = <Timer>[];
+        await runZoned(
+          () async {
+            final worker = QueueWorker(Queue.manager);
+            final running = worker.run(
+              WorkerOptions(
+                connection: queue,
+                sleep: const Duration(minutes: 1),
+              ),
+            );
+            await until(
+              () => isDown
+                  ? begun == 1 && timers.any((timer) => timer.isActive)
+                  : timers.any((timer) => timer.isActive),
+            );
+            // It has come to its wait, which is a minute long.
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            worker.stop();
+            await running;
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              final timer = parent.createTimer(zone, duration, callback);
+              if (duration > const Duration(seconds: 30)) {
+                timers.add(timer);
+              }
+              return timer;
+            },
+          ),
+        );
+        await pumpEventQueue();
+        expect(timers, isNotEmpty);
+        expect(timers.where((timer) => timer.isActive), isEmpty);
+      });
+    });
+  }
+
+  test('a new assignment does not end the pause of an outage', () {
+    return app.run(() async {
+      await push(1);
+      await Queue.push(const Needy(9), queue: 'other');
+      down = unreachable();
+      final worker = QueueWorker(Queue.manager);
+      final running = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 600)),
+      );
+      await until(() async => await failed() == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      worker.reassign(['other']);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(begun, 1);
+      await until(() => begun == 2); // After it, and from the new queue.
+      worker.stop();
+      await running;
     });
   });
 

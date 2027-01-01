@@ -422,6 +422,46 @@ void main() {
       });
     }, timeout: const Timeout(Duration(minutes: 1)));
 
+    test('the list, where a late failure of a try for an older change leaves '
+        'the tries for a newer one', () async {
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      final b = await server(shared: shared, logs: LogLevel.warning);
+      await b.run(() async {
+        final registrar = PermissionRegistrar(
+          PermissionRegistrar.current.config,
+          Cache.store,
+          wallClock: () => wall,
+        );
+        addTearDown(registrar.close);
+        final spy = Log.spy();
+        Future<void> change() => expectLater(
+          registrar.forgetCachedPermissions(),
+          throwsA(isA<SocketException>()),
+        );
+        shared.refuses = list;
+        await change();
+        // Its next try has no answer yet when the newer change fails.
+        shared
+          ..refuses = null
+          ..hangs = list;
+        while (!shared.waits) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        wall = wall.add(const Duration(minutes: 59));
+        shared
+          ..hangs = null
+          ..refuses = list;
+        await change();
+        shared.goesOn.complete();
+        // The hour of the older one is over, that of the newer one is not.
+        wall = wall.add(const Duration(minutes: 2));
+        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        expect(spy.matching(LogLevel.warning, 'Permission: the list'), isEmpty);
+        shared.refuses = null;
+        await gone();
+      });
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
     test('both, of which the version is told', () async {
       final key = await a.run(() async => '${Cache.store().prefix}$versionKey');
       shared.refusesAll = {list, key};

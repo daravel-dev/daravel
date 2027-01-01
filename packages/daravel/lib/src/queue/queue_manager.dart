@@ -1859,7 +1859,9 @@ final class QueueManager {
 
   /// Whether the application is in maintenance mode (`dartisan down`): a
   /// [QueueWorker] asks before each look for a job and waits while it is,
-  /// unless [WorkerOptions.force] is set. It never waits when null.
+  /// unless [WorkerOptions.force] is set. It never waits when null. While this
+  /// fails, or has no answer within ten seconds, what it said last holds, and a
+  /// worker that it never answered waits.
   final Future<bool> Function()? isDownForMaintenance;
 
   final Map<String, QueueDriver Function()> _factories = {};
@@ -3047,8 +3049,10 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
-  /// Whether the application was in maintenance mode at the last look.
+  /// Whether the application was in maintenance mode at the last look, and
+  /// whether any look has had an answer.
   bool _down = false;
+  bool _knowsDown = false;
 
   /// Whether the last look for a job ended before it had seen a whole queue
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
@@ -3101,9 +3105,13 @@ final class QueueWorker {
   /// Completed by [stop] or [reassign] while the worker waits for work.
   Completer<void>? _idle;
 
+  /// Whether that wait is the pause of an outage, which only [stop] ends: what
+  /// is away is so for the jobs of other queues too.
+  bool _isOutage = false;
+
   void _wakeIdle() {
     final idle = _idle;
-    if (idle != null && !idle.isCompleted) {
+    if (idle != null && !idle.isCompleted && (_stop || !_isOutage)) {
       idle.complete();
     }
   }
@@ -3119,8 +3127,9 @@ final class QueueWorker {
   /// Polls [queues] (in priority order) from the next job on, instead of
   /// [WorkerOptions.queues]: for a supervisor moving workers between queues
   /// (`daravel_horizon`'s auto-scaling). The job running finishes first; an
-  /// idle worker polls the new queues at once. Called before [run], it
-  /// replaces the queues that run starts with.
+  /// idle worker polls the new queues at once, one that waits as something is
+  /// away after that wait. Called before [run], it replaces the queues that run
+  /// starts with.
   void reassign(List<String> queues) {
     _queues = List<String>.unmodifiable(queues);
     _logger?.info('Worker reassigned to [${queues.join(', ')}].');
@@ -3247,7 +3256,7 @@ final class QueueWorker {
             'A job could not reach what it needs; the worker takes the next '
             'one in ${wait.inMilliseconds} ms.',
           );
-          await _idleFor(wait);
+          await _idleFor(wait, isOutage: true);
           hasWaited = true;
         }
         if (hasWaited && (_stop || isOver())) {
@@ -3333,22 +3342,19 @@ final class QueueWorker {
         ? const Duration(seconds: 1)
         : options.sleep;
     if (_errors > 0) {
-      return _idleFor(_jittered(options.sleep, _errors));
+      return _idleFor(_jittered(options.sleep, _errors), isOutage: true);
+    }
+    if (driver is! WakeableQueueDriver || queues.isEmpty) {
+      return _idleFor(sleep);
     }
     final idle = _idle = Completer<void>();
     try {
-      try {
-        await Future.any([
-          if (driver is WakeableQueueDriver && queues.isNotEmpty)
-            driver.waitForWork(queues, sleep)
-          else
-            Future<void>.delayed(sleep),
-          idle.future,
-        ]);
-      } on Object catch (error, stackTrace) {
-        // The wake-up connection (a LISTEN) could not be opened: sleep.
-        _failed('Could not wait for jobs', error, stackTrace);
-        await Future.any([Future<void>.delayed(options.sleep), idle.future]);
+      await Future.any([driver.waitForWork(queues, sleep), idle.future]);
+    } on Object catch (error, stackTrace) {
+      // The wake-up connection (a LISTEN) could not be opened: sleep.
+      _failed('Could not wait for jobs', error, stackTrace);
+      if (!idle.isCompleted) {
+        await _idleFor(options.sleep);
       }
     } finally {
       _idle = null;
@@ -3363,11 +3369,19 @@ final class QueueWorker {
     return wait < sleep ? sleep : wait;
   }
 
-  /// Waits for [wait], or until [stop].
-  Future<void> _idleFor(Duration wait) async {
+  /// Waits for [wait], or until [_wakeIdle]: the timer goes either way, which
+  /// would keep the process of a worker that has stopped alive.
+  Future<void> _idleFor(Duration wait, {bool isOutage = false}) async {
     final idle = _idle = Completer<void>();
-    await Future.any([Future<void>.delayed(wait), idle.future]);
-    _idle = null;
+    _isOutage = isOutage;
+    final timer = Timer(wait, idle.complete);
+    try {
+      await idle.future;
+    } finally {
+      timer.cancel();
+      _idle = null;
+      _isOutage = false;
+    }
   }
 
   /// Counts an error of the outage under way and reports it.
@@ -3421,10 +3435,30 @@ final class QueueWorker {
     }
   }
 
-  /// Whether maintenance mode holds this worker, said once each way.
+  /// How long a look at the maintenance mode may take: longer than that of the
+  /// application itself, which has an answer of its own after five seconds.
+  static const Duration _downPatience = Duration(seconds: 10);
+
+  /// Whether maintenance mode holds this worker, said once each way. While that
+  /// cannot be read, what was read last holds, and a worker that never read it
+  /// waits: an outage must not send it into a migration.
   Future<bool> _isDown(WorkerOptions options) async {
     final isDown = manager.isDownForMaintenance;
-    final down = !options.force && isDown != null && await isDown();
+    var down = false;
+    if (!options.force && isDown != null) {
+      try {
+        down = await isDown().timeout(_downPatience);
+        _knowsDown = true;
+      } on Object catch (error, stackTrace) {
+        down = _down = _down || !_knowsDown;
+        _reportError(
+          'Could not read whether the application is in maintenance mode; the '
+          'worker ${down ? 'waits' : 'goes on'}',
+          error,
+          stackTrace,
+        );
+      }
+    }
     if (down != _down) {
       _down = down;
       _logger?.info(
