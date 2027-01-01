@@ -109,6 +109,9 @@ pun.
 - **Tulis nilai di atas 0 untuk** `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
   `REVERB_APP_ACTIVITY_TIMEOUT`, dan `REVERB_PULSE_INGEST_INTERVAL`. Dengan 0, start kini berhenti. Dulu akibatnya
   loop tanpa jeda, rate limit yang mati, dan koneksi yang tertutup setelah dua detik.
+- **Isi `balanceCooldown` sebuah plan Horizon dengan nilai di atas 0, dan `HORIZON_KILL_GRACE` dengan 0 atau lebih**
+  (`git grep -n "balanceCooldown"`). Nilai lain menghentikan start. Dulu akibatnya loop tanpa jeda, dan job yang
+  dihentikan paksa sebelum timeout-nya.
 - **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
   `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
   `dart analyze` menyebutnya.
