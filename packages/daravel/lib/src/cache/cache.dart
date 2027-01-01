@@ -1304,7 +1304,7 @@ final class CacheRepository {
     Duration lockTimeout, {
     bool Function(T value)? usable,
   }) async {
-    final guard = lock('remember:$key', ttl: lockTimeout);
+    final guard = _lock('remember:$key', lockTimeout);
     // Wall time, not `Clock`: a frozen clock must not make waiting endless.
     final waited = Stopwatch()..start();
     var interval = 10;
@@ -1641,12 +1641,20 @@ final class CacheRepository {
     }
   }
 
-  /// An atomic lock named [name].
+  /// An atomic lock named [name], for [ttl]. [Duration.zero] is a lock that is
+  /// held until it is released, as Laravel's of 0 seconds: 365 days here, as
+  /// for a unique job, so that one left behind ends.
   Lock lock(
     String name, {
     Duration ttl = const Duration(seconds: 10),
     String? owner,
-  }) => Lock(
+  }) => _lock(
+    name,
+    ttl == Duration.zero ? const Duration(days: 365) : ttl,
+    owner: owner,
+  );
+
+  Lock _lock(String name, Duration ttl, {String? owner}) => Lock(
     lockStore ?? store,
     '${_lockPrefix ?? prefix}$name',
     ttl: ttl,

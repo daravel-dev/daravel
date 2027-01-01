@@ -191,6 +191,10 @@ Look at these first. No compiler and no start reports them:
 - **Look at an `HttpOverrides` that sets `autoUncompress = false`** (`git grep -n "autoUncompress"`). The body of a
   gzip answer to `Http` comes uncompressed from it now. For the bytes as they were sent, register an
   `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Release a lock whose time is `Duration.zero`** (`git grep -nE "Duration\.zero|0\.(seconds|minutes)"`), in
+  `Cache.lock(ttl:)`, `WithoutOverlapping(expiresAfter:)` and `withoutOverlapping(expiresAfter:)` of a task.
+  As in Laravel it is held until it is released now, or for 365 days where nobody does, after a crash say. It
+  kept nobody out. The last two release it themselves.
 - **Call `await store.pruneExpired()` before you read `MemoryStore.size`**
   (`git grep -nE "MemoryStore|pruneExpired"`). A full `memory` store drops what has expired in small steps
   now, so `size` can count entries that are no longer good, and `pruneExpired()` says a larger number.
