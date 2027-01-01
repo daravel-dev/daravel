@@ -31,7 +31,7 @@ packages/daravel/lib/src/http/rate_limiter.dart
   808e48e4137e ProcessRateLimitStore.flush: Quota.clear
 
 packages/daravel/lib/src/foundation/process_clock.dart
-  66988bd97233 ProcessClock.now: Timing.send Timing.serve Quota.spend
+  d0a1bf13223c ProcessClock.now: Timing.send Timing.serve Quota.spend
   315d8bd4bd5d ProcessClock.sinceEpoch: Quota.acquireSync
   72148d63f21a ProcessClock.fromEpoch: Quota.acquireSync
 
