@@ -1521,14 +1521,16 @@ final class QueryBuilder implements Subquery {
   /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
     final name = columnName(column, 'column');
+    // As it is now, for the second query too.
+    final query = clone().limit(1);
     if (_readsSelected([name])) {
-      final row = await first();
+      final row = (await query._get()).firstOrNull;
       final key = _nameInRow(name);
       if (row == null || row.containsKey(key)) {
         return row?[key] as T?;
       }
     }
-    final row = await clone().select([name]).first();
+    final row = (await query.select([name])._get()).firstOrNull;
     return row?.values.first as T?;
   }
 
@@ -1553,15 +1555,17 @@ final class QueryBuilder implements Subquery {
     }
     final keyName = by == null ? null : _nameInRow(by);
     List<Map<String, Object?>>? rows;
+    // As it is now, for the second query too.
+    final query = clone();
     if (_readsSelected([value, ?by])) {
-      rows = await clone()._get();
+      rows = await query._get();
       if (rows.isNotEmpty &&
           !(rows.first.containsKey(columnName) &&
               (keyName == null || rows.first.containsKey(keyName)))) {
         rows = null;
       }
     }
-    rows ??= await clone().select([value, ?by])._get();
+    rows ??= await query.select([value, ?by])._get();
     if (keyName == null) {
       return [for (final row in rows) row[columnName]];
     }
