@@ -47,12 +47,15 @@ final class RecentTargets {
     }
     final target = String.fromCharCodes(b, at, end);
     final uri = _read(target);
+    if (uri.hasQuery) {
+      return uri;
+    }
     // Of all its bytes: `/users/12/posts` is not the second of
     // `/users/34/posts`.
     final mark = target.hashCode & 0xFFFFFFFF;
     if (_seen[place] != mark) {
       _seen[place] = mark;
-    } else if (!uri.hasQuery) {
+    } else {
       _bytes[place] = ByteData.sublistView(
         Uint8List.fromList(Uint8List.sublistView(b, at, end)),
       );

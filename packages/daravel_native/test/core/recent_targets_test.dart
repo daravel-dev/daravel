@@ -72,6 +72,16 @@ void main() {
     }
   });
 
+  test('one with a query keeps none of its place from being kept', () {
+    // Alike in length and in the bytes that the search looks at.
+    for (var i = 0; i < 4; i++) {
+      expect('${of('/abcde12')}', '/abcde12');
+      expect('${of('/a?cde12')}', '/a?cde12');
+    }
+    expect(read.where((target) => target == '/abcde12'), hasLength(2));
+    expect(read.where((target) => target == '/a?cde12'), hasLength(4));
+  });
+
   test('any order of any targets gives each its own', () {
     final random = Random(38);
     final all = [
