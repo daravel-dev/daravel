@@ -99,6 +99,16 @@ void main() {
                 throw const SocketException('upstream gone');
               }(), contentType: 'text/plain'),
             );
+            // Answers 413, but not at once.
+            router
+                .post('/refused/held', (request) async {
+                  try {
+                    return '${(await request.bytes()).length}';
+                  } finally {
+                    await gate.future;
+                  }
+                })
+                .bodyLimit(4);
             router.get('/block', (request) async {
               await gate.future;
               return 'released';
@@ -426,6 +436,35 @@ void main() {
     expect(
       log.records.single.message,
       endsWith(': SocketException: upstream gone'),
+    );
+  });
+
+  test('a client that leaves in the middle of a body that is refused, before '
+      'its answer, is told of as that', () async {
+    if (dartIoOnly('the library reads the body itself') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
+    final engine = await serve();
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(socket.destroy);
+    socket.write(
+      'POST /refused/held HTTP/1.1\r\nHost: localhost\r\n'
+      'Transfer-Encoding: chunked\r\n\r\n8\r\ntoo much\r\n',
+    );
+    await socket.flush();
+    await waitFor(() => engine.inFlight == 1, 'the handler runs');
+    await socket.close();
+    // dart:io ends such a connection, and only then the handler answers.
+    expect(await readUntilClosed(socket), isEmpty);
+    expect(engine.inFlight, 1);
+    gate.complete();
+    await waitFor(() => engine.inFlight == 0, 'the slot is released');
+    expect(engine.writeFailures, 1);
+    expect(engine.uncaughtErrors, 0);
+    expect(
+      log.records.single.message,
+      endsWith(': SocketException: the client left before its answer'),
     );
   });
 

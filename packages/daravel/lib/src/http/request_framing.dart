@@ -1643,6 +1643,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// Whether [close] or [destroy] was called: nothing is written any more.
   bool _ending = false;
 
+  /// Whether nothing can be written to it any more.
+  bool get isEnded => _ending;
+
   /// Whether [close] was called: it ends once all is sent, and as well when
   /// [destroy] leaves some of that unsent.
   bool _isClosing = false;
