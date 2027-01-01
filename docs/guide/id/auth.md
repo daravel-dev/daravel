@@ -66,7 +66,7 @@ menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
 kelas Laravel milik model (`App\Models\User`). Token yang dibuat Laravel bisa
 dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
-menetapkan masa berlaku global. Tanpa variabel itu, token yang
+menetapkan masa berlaku global. Tanpa variabel itu, atau dengan `0` seperti di Sanctum, token yang
 `expires_at`-nya `NULL` (atau `infinity` di PostgreSQL) tidak pernah
 kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
