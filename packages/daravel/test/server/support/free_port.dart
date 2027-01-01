@@ -51,7 +51,9 @@ Future<int> freePort([
       last = error;
     } finally {
       for (final socket in sockets) {
+        final at = socket.port;
         await socket.close();
+        await untilNobodyListens(at);
       }
       if (!isFree) {
         for (final socket in held) {
@@ -72,4 +74,32 @@ Future<int> freePort([
     'No $count free ports in a row from ${range.from} to ${range.to}, for TCP '
     'and UDP: $last',
   );
+}
+
+/// Waits until nobody listens on [port], whose listener has been closed.
+///
+/// An isolate beside this one (the next file of the run) may have started a
+/// program meanwhile. Until that runs, some milliseconds later, the process
+/// forked for it has a copy of every socket of this one, and the system goes on
+/// to accept for a listener that is closed here.
+Future<void> untilNobodyListens(int port) async {
+  // No process is forked on Windows, where a refusal takes 2 s.
+  if (Platform.isWindows) {
+    return;
+  }
+  final watch = Stopwatch()..start();
+  while (watch.elapsed < const Duration(seconds: 5)) {
+    try {
+      (await Socket.connect(InternetAddress.loopbackIPv4, port)).destroy();
+    } on SocketException catch (error) {
+      // ECONNREFUSED of Linux and of macOS.
+      if (const [111, 61].contains(error.osError?.errorCode)) {
+        return;
+      }
+    } on OSError {
+      // Accepted, and reset as the last copy was closed.
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+  throw StateError('Somebody else listens on port $port.');
 }
