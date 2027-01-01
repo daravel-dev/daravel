@@ -125,6 +125,10 @@ void main() {
     expect(on(answered, [kill]), ['no: one transfer for a key']);
     expect(on(cut, []), ['no: one transfer for a key']);
     expect(on(cut, [kill]), ['may: one transfer for a key']);
+    const gone = Act('supervisor-kill', 991, 991);
+    expect(on(cut, [gone]), ['may: one transfer for a key']);
+    const past = Act('supervisor-kill', -50, -50);
+    expect(on(cut, [past]), ['no: one transfer for a key']);
     expect(
       on(
         cut,
