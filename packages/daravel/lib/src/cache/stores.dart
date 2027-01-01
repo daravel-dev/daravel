@@ -1355,8 +1355,10 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
-  /// The names of the subdirectories that hold entries ([_hashPath]).
-  static final RegExp _entryDirectory = RegExp(r'^[0-9a-f]{2}$');
+  /// The names of the subdirectories that hold entries ([_hashPath]), in upper
+  /// case too: where the file system takes both for one, it may have been there
+  /// before.
+  static final RegExp _entryDirectory = RegExp(r'^[0-9a-fA-F]{2}$');
 
   /// The lock file of [_inTurn], beside the mutexes of the keys.
   static const String _turnsName = 'forget.lock';
@@ -2280,9 +2282,9 @@ final class FileStore
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the
   /// mutex files and whatever this store did not make: [directory] may hold
-  /// more, all of the application when `CACHE_PATH` is empty. Another process
-  /// can write into the directory while it is flushed: what appeared meanwhile
-  /// is deleted in a few more passes.
+  /// more, all of the application when `CACHE_PATH` is empty, and that one a
+  /// `db` or a `fe`. Another process can write into the directory while it is
+  /// flushed: what appeared meanwhile is deleted in a few more passes.
   @override
   Future<void> flush() async {
     final dir = Directory(directory);
@@ -2297,8 +2299,7 @@ final class FileStore
               !_entryDirectory.hasMatch(p.basename(entity.path))) {
             continue;
           }
-          deleted = true;
-          await entity.delete(recursive: true);
+          deleted = await _flushEntries(entity) || deleted;
         }
         if (!deleted) {
           return;
@@ -2309,6 +2310,35 @@ final class FileStore
         }
       }
     }
+  }
+
+  /// Deletes the entries in [dir], a directory of two hexadecimal digits, and
+  /// [dir] itself, in one call, when it holds nothing else; whether it deleted
+  /// any. Only the names are read before: most of the time goes to the deletes.
+  static Future<bool> _flushEntries(Directory dir) async {
+    final digits = p.basename(dir.path).toLowerCase();
+    final entries = <FileSystemEntity>[];
+    var others = false;
+    await for (final entity in listDirectory(dir, followLinks: false)) {
+      final name = p.basename(entity.path);
+      if (name.startsWith(digits) && _entryName.hasMatch(name)) {
+        entries.add(entity);
+      } else {
+        others = true;
+      }
+    }
+    if (!others) {
+      await dir.delete(recursive: true);
+      return true;
+    }
+    for (final entry in entries) {
+      try {
+        await entry.delete(recursive: true);
+      } on PathNotFoundException {
+        // Another process deleted it, or renamed what it was writing.
+      }
+    }
+    return entries.isNotEmpty;
   }
 
   /// Deletes every lock file, and frees the [isolateLocks] layer of each
@@ -2417,6 +2447,12 @@ final class FileStore
   /// it is for.
   static final RegExp _ours = RegExp(
     r'^[0-9a-f]{40}\.(json|lock)(\.\d+_[0-9a-f_]+\.tmp)?$',
+  );
+
+  /// The names in a directory of entries: an entry, one being written, and what
+  /// was moved out of its way ([_removeDirectory]).
+  static final RegExp _entryName = RegExp(
+    r'^[0-9a-f]{40}\.json(\.\d+_[0-9a-f_]+\.(tmp|old))?$',
   );
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of
