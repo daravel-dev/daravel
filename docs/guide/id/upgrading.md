@@ -217,6 +217,10 @@ pun.
 - **Periksa `HttpOverrides` yang mengisi `autoUncompress = false`** (`git grep -n "autoUncompress"`). Body
   jawaban gzip untuk `Http` kini sampai dalam keadaan sudah diurai. Untuk mendapat byte seperti yang dikirim,
   daftarkan `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Lepaskan lock yang waktunya `Duration.zero`** (`git grep -nE "Duration\.zero|0\.(seconds|minutes)"`), di
+  `Cache.lock(ttl:)`, `WithoutOverlapping(expiresAfter:)`, dan `withoutOverlapping(expiresAfter:)` sebuah task.
+  Seperti di Laravel, lock itu kini dipegang sampai dilepaskan, atau 365 hari bila tidak ada yang melepaskannya,
+  misalnya sesudah crash. Dulu lock itu tidak menahan siapa pun. Dua yang terakhir melepaskannya sendiri.
 - **Panggil `await store.pruneExpired()` sebelum membaca `MemoryStore.size`**
   (`git grep -nE "MemoryStore|pruneExpired"`). Store `memory` yang penuh kini membuang entri kedaluwarsa
   sedikit demi sedikit, jadi `size` bisa ikut menghitung entri yang sudah tidak berlaku, dan
