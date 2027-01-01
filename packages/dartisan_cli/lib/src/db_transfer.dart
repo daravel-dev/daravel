@@ -353,6 +353,7 @@ final class DatabaseTransfer {
     }
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
+    Object? mode;
     await target.transaction(() async {
       final executor = await target.executor();
       if (truncate) {
@@ -380,7 +381,15 @@ final class DatabaseTransfer {
         case SqlDialect.sqlite:
           await executor.execute('PRAGMA defer_foreign_keys = ON');
         case SqlDialect.mysql || SqlDialect.mariadb:
-          await executor.execute('SET FOREIGN_KEY_CHECKS = 0');
+          // An id of 0 would be a new number otherwise, and a connection that is
+          // not strict cuts a text that is too long and says nothing.
+          mode = (await executor.select('SELECT @@SESSION.sql_mode AS mode'))
+              .single['mode'];
+          await executor.execute(
+            'SET FOREIGN_KEY_CHECKS = 0, SESSION sql_mode = '
+            "CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), "
+            "'STRICT_ALL_TABLES', 'NO_AUTO_VALUE_ON_ZERO')",
+          );
         case SqlDialect.postgres:
           if (_reader.dialectOf() == SqlDialect.postgres) {
             await _usePlainTexts(executor);
@@ -408,6 +417,7 @@ final class DatabaseTransfer {
       }
 
       if (dialect.isMySqlFamily) {
+        final before = "SET FOREIGN_KEY_CHECKS = 1, SESSION sql_mode = '$mode'";
         // Also after an error: inside a transaction of the caller, which may
         // go on, the checks would stay off for its next writes. Outside one
         // the driver closes the connection with the transaction.
@@ -416,7 +426,7 @@ final class DatabaseTransfer {
         } catch (_) {
           try {
             await CancellationToken.uncancellable(
-              () => executor.execute('SET FOREIGN_KEY_CHECKS = 1'),
+              () => executor.execute(before),
             );
           } on Object {
             // The transaction has ended, or the connection is lost: the
@@ -424,7 +434,7 @@ final class DatabaseTransfer {
           }
           rethrow;
         }
-        await executor.execute('SET FOREIGN_KEY_CHECKS = 1');
+        await executor.execute(before);
       } else {
         await copy();
       }
