@@ -137,6 +137,10 @@ final class Projection {
   /// [table]'s).
   final Set<String> wildcards = {};
 
+  /// Whether a bare `*` is selected, which gives the joined tables' columns
+  /// too.
+  bool isOfAllTables = false;
+
   /// The name in the rows of each listed column, by its qualified source:
   /// `posts.title` → `title`, `role_user.user_id as pivot_user_id` →
   /// `pivot_user_id`.
@@ -171,6 +175,7 @@ final class Projection {
     final text = entry.trim();
     if (text == '*') {
       wildcards.add(table);
+      isOfAllTables = true;
       return;
     }
     if (_wildcard.firstMatch(text) case final match?) {
@@ -264,6 +269,20 @@ final class Projection {
         sources[source] == name ||
         (outputs.contains(name) &&
             !sources.entries.any((e) => e.value == name && e.key != source));
+  }
+
+  /// Whether what the rows have under the name of [column], which is written
+  /// with its table, is that column for certain: nothing else that is selected
+  /// may give that name too. [hasJoins] tells whether the query joins tables.
+  bool holdsAlone(String column, {required bool hasJoins}) {
+    final dot = column.lastIndexOf('.');
+    final of = column.substring(0, dot);
+    final name = column.substring(dot + 1);
+    return (sources[column] == name || wildcards.contains(of)) &&
+        !(isOfAllTables && hasJoins) &&
+        wildcards.every((table) => table == of) &&
+        !aliases.contains(name) &&
+        !sources.entries.any((e) => e.value == name && e.key != column);
   }
 
   /// [sql] split at its commas outside parentheses, quotes and comments

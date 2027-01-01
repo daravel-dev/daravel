@@ -1564,7 +1564,8 @@ final class QueryBuilder implements Subquery {
   /// Whether [select] names one of [columns], and gives the others with it:
   /// then [pluck] and [value] read its rows, as Laravel does, for it may be
   /// the alias of an expression (`count(*) as n`). Otherwise [columns] are
-  /// selected in its place.
+  /// selected in its place. So is one with its table when the rows have its
+  /// name for another column as well, which Laravel would give.
   bool _readsSelected(List<String> columns) {
     if (_ast.columns.isEmpty) {
       return false;
@@ -1572,23 +1573,24 @@ final class QueryBuilder implements Subquery {
     final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
     var isNamed = false;
     for (final column in columns) {
-      final dot = column.lastIndexOf('.');
+      final bool isListed;
       if (column.contains('->') || _as.hasMatch(column)) {
-        if (!_ast.columns.contains(column)) {
+        isListed = _ast.columns.contains(column);
+        if (!isListed) {
           return false;
         }
-        isNamed = true;
-      } else if (dot < 0
-          ? selected.outputs.contains(column)
-          : selected.sources[column] == column.substring(dot + 1)) {
-        isNamed = true;
-      } else if (dot < 0
-          ? selected.wildcards.isEmpty
-          : !selected.wildcards.contains(column.substring(0, dot))) {
-        return false;
-      } else if (!_ast.isRelationsOwn) {
-        isNamed = true;
+      } else if (column.contains('.')) {
+        isListed = selected.sources.containsKey(column);
+        if (!selected.holdsAlone(column, hasJoins: _ast.joins.isNotEmpty)) {
+          return false;
+        }
+      } else {
+        isListed = selected.outputs.contains(column);
+        if (!isListed && selected.wildcards.isEmpty) {
+          return false;
+        }
       }
+      isNamed = isNamed || isListed || !_ast.isRelationsOwn;
     }
     return isNamed;
   }

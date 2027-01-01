@@ -37,6 +37,21 @@ final class Member extends Model with AuthenticatableModel {
   ModelDefinition<Member> get modelDefinition => Member.definition;
 }
 
+/// Whose rows give another column the name that is asked for.
+final class Renamed extends Model with AuthenticatableModel {
+  static final ModelDefinition<Renamed> definition = ModelDefinition<Renamed>(
+    table: 'members',
+    factory: Renamed.new,
+    timestamps: false,
+    globalScopes: [
+      (query) => query.select(['members.*', 'members.nick as name']),
+    ],
+  );
+
+  @override
+  ModelDefinition<Renamed> get modelDefinition => Renamed.definition;
+}
+
 /// A database finds a user by more texts than the one that is stored. A
 /// limiter counts by the text that came, in its plain spelling: a user is
 /// found by the spellings that count as one, and by no others.
@@ -173,6 +188,11 @@ void main() {
     test('one that the query selects under another name', () async {
       expect(await found({'members.name': 'Ana'}), isTrue);
       expect(await found({'members.name': 'Annie'}), isFalse);
+      final renamed = ModelUserProvider<Renamed>(Renamed.definition);
+      await app.run(() async {
+        expect(await renamed.retrieveByCredentials({'name': 'ana'}), isNotNull);
+        expect(await renamed.retrieveByCredentials({'name': 'Annie'}), isNull);
+      });
     });
 
     test('a value inside of a JSON column', () async {

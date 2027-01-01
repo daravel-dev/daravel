@@ -39,6 +39,25 @@ void main() {
     expect(await posts.pluck('posts.id'), [6, 5, 4]);
   });
 
+  test('nor is one whose name the rows have for another', () async {
+    final posts = db
+        .table('posts')
+        .join('users', 'users.id', '=', 'posts.user_id')
+        .orderBy('posts.id', 'desc');
+    for (final columns in [
+      ['posts.*', 'posts.title as id'],
+      ['posts.*', 'users.*'],
+      ['*'],
+      ['posts.id', 'users.*'],
+      ['posts.id', 'users.id'],
+      ['posts.id', const RawExpression("'x' as id")],
+    ]) {
+      posts.select(columns);
+      expect(await posts.pluck('posts.id'), [6, 5, 4], reason: '$columns');
+      expect(await posts.value<int>('posts.id'), 6, reason: '$columns');
+    }
+  });
+
   test('a raw expression may name several', () async {
     final posts = db
         .table('posts')

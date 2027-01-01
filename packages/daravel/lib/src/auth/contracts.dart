@@ -198,6 +198,7 @@ final class ModelUserProvider<T extends Authenticatable>
           .whereKey(user.keyForSaveQuery)
           .prepared()
           .reorder()
+          .select([key])
           .pluck(key);
       if (!(compared as List<Object?>).any(isIt)) {
         return false;
