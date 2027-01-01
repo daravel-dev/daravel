@@ -138,6 +138,7 @@ void swaps(Cases cases) {
     // Nobody listens any more on the port of a process that has exited.
     child.exitCode = child.exitCode.then((code) async {
       await server.close(force: true);
+      await untilNobodyListens(at);
       return code;
     });
     server.listen((request) {

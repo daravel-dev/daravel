@@ -12,6 +12,7 @@ import 'package:test/test.dart' hide addTearDown, printOnFailure;
 import '../support/compiled_program.dart';
 import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
+import 'support/free_port.dart';
 
 /// The embedded workers are asked to stop when the server starts draining,
 /// while its requests finish, so both share one SHUTDOWN_TIMEOUT; serveWith
@@ -53,8 +54,7 @@ void main() {
       throwsA(isA<StateError>()),
     );
     expect(closed, 1);
-    final again = await ServerSocket.bind('127.0.0.1', port);
-    await again.close();
+    await untilNobodyListens(port);
   });
 
   Future<(Application, int Function(), int)> served() async {
