@@ -661,7 +661,14 @@ final class DatabaseTransfer {
           c.name: _whole('${_pgQuote(c.name)}::text', c.type)
         else if ((types.containsKey(c.name) || key.contains(c.name)) &&
             _mayBeText(c.type))
-          c.name: _whole(grammar.wrap(c.name), c.type),
+          c.name: _whole(
+            // Behind a key that was read as another kind of value there would
+            // be other rows.
+            key.contains(c.name)
+                ? grammar.wrap(c.name)
+                : _kindFor(types[c.name]!, grammar.wrap(c.name)),
+            c.type,
+          ),
     };
     // The column itself: what is selected under its name has no index.
     String ofTable(String column) => '$table.$column';
@@ -732,6 +739,25 @@ final class DatabaseTransfer {
     r'^((var)?char|(tiny|medium|long)?text|enum|set\b|name)',
     caseSensitive: false,
   );
+
+  /// The SQL [value] of a column of the source, as a column of [into] needs it.
+  /// SQLite holds a text in a column of bytes, as PHP writes them, and bytes in
+  /// one of text. PostgreSQL reads the first as an escape, `\x41` as one byte,
+  /// and makes `\x6162` of the second; nor need the first be UTF-8.
+  String _kindFor(String into, String value) {
+    if (_reader.dialectOf() != SqlDialect.sqlite ||
+        target.dialectOf() == SqlDialect.sqlite) {
+      return value;
+    }
+    final type = into.toLowerCase();
+    return _byteType.hasMatch(type)
+        ? "CASE typeof($value) WHEN 'text' THEN CAST($value AS BLOB) "
+              'ELSE $value END'
+        : _textTypes.hasMatch(type)
+        ? "CASE typeof($value) WHEN 'blob' THEN CAST($value AS TEXT) "
+              'ELSE $value END'
+        : value;
+  }
 
   /// The SQL [text] of a column of the source of [type], so that the driver
   /// gives all of it. Of a text that begins with a byte order mark (U+FEFF) it
@@ -1186,20 +1212,21 @@ Object? adaptValue(
         bool() => value,
         num() => value != 0,
         BigInt() => value != BigInt.zero,
-        String() => const {
-          '1',
-          't',
-          'true',
-          'y',
-          'yes',
-        }.contains(value.toLowerCase()),
+        String() => switch (value.toLowerCase()) {
+          '1' || 't' || 'true' || 'y' || 'yes' || 'on' => true,
+          '0' || 'f' || 'false' || 'n' || 'no' || 'off' || '' => false,
+          _ => value, // PostgreSQL refuses it.
+        },
         _ => value,
       };
     }
     return switch (value) {
       // Above 2^63, which no whole number of PostgreSQL holds, a `numeric` does.
       BigInt() => '$value',
-      String() => _cutSecond(value, t, dialect),
+      String() => switch (_momentOf(value, t)) {
+        null => _cutSecond(value, t, dialect),
+        final moment => adaptValue(moment, type, dialect),
+      },
       DateTime() => value.subtract(
         Duration(microseconds: _microsBeyond(value, t, dialect)),
       ),
@@ -1210,7 +1237,8 @@ Object? adaptValue(
     final d = value.toUtc();
     String two(int v) => v.toString().padLeft(2, '0');
     final date =
-        '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
+        '${d.year < 0 ? '-' : ''}${d.year.abs().toString().padLeft(4, '0')}'
+        '-${two(d.month)}-${two(d.day)}';
     return t == 'date'
         ? date
         : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
@@ -1220,6 +1248,18 @@ Object? adaptValue(
       ? _cutSecond(value, t, dialect)
       : value;
 }
+
+/// The moment that [value] tells with its offset (`+07:00`), for a column of
+/// [type] without a zone, where PostgreSQL leaves the offset out; null without
+/// one.
+DateTime? _momentOf(String value, String type) =>
+    type.startsWith('timestamp') &&
+        type.endsWith('without time zone') &&
+        _offset.hasMatch(value)
+    ? DateTime.tryParse(value)?.toUtc()
+    : null;
+
+final RegExp _offset = RegExp(r':\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$');
 
 /// [value] with no more digits behind a second than a column of [type] keeps:
 /// the server would round more of them, up to the next year.

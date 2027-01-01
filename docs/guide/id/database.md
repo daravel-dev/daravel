@@ -979,7 +979,8 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, begitu juga teks yang
+  diterimanya sebagai boolean (`on`, `no`); teks lain ditolak. Dokumen JSON, jam,
   interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
   PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
   Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
