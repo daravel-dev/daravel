@@ -2927,7 +2927,7 @@ Begitu juga nilai `having` dan `whereJsonLength`, serta salah satu nilai
 `jsonb`: `DB.raw('to_jsonb(votes + 1)')`.
 
 ## Kolom JSON
-<!-- sha256:36f9beca4bb8 -->
+<!-- sha256:7bd16be7c46c -->
 
 `->` membaca dan menulis di dalam kolom JSON, di semua driver:
 
@@ -3215,7 +3215,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:4e9c69bca067 -->
+<!-- sha256:dbdb50dbc2f7 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -3847,7 +3847,7 @@ time atau timestamp tanpa presisi menyimpan 6 digit), dan untuk kolom
 `time(p)`, yang tidak ditulis cast tanggal mana pun.
 
 ## Paginasi
-<!-- sha256:3ed38ef261ee -->
+<!-- sha256:4fc5aa2c8d56 -->
 
 `paginate()`, `simplePaginate()`, dan `cursorPaginate()` membaca halaman
 (atau cursor) dan path absolut dari request saat ini, seperti Laravel, dan

@@ -98,7 +98,7 @@ satu sisi memiliki skema selama keduanya berjalan:
   dan berhenti menjalankan `php artisan migrate`.
 
 ## 3. Pindahkan satu endpoint
-<!-- sha256:ddd5f07111eb -->
+<!-- sha256:2a9bbc53b958 -->
 
 Mulailah dengan endpoint yang hanya membaca. Pertahankan URI, nama route,
 dan bentuk responsnya:

@@ -166,7 +166,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:6487185e533c -->
+<!-- sha256:ec070047c95c -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -662,7 +662,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:ec77d6f39f4a -->
+<!-- sha256:2ee2cc512121 -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:

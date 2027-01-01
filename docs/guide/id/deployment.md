@@ -530,13 +530,15 @@ proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 
 ### Akibat sebuah gangguan
+<!-- sha256:933ec9047972 -->
 
 Bukan hanya isolate yang bisa berakhir. Inilah lamanya klien merasakannya ketika
 satu bagian dari sistem yang utuh dimatikan, dihentikan, atau dibekukan: dua
 proses dengan masing-masing dua isolate, satu queue worker, dua scheduler,
 PostgreSQL, dan Redis yang menyimpan datanya, di satu laptop dengan kira-kira 180
 request per detik, setiap bagian beberapa kali. Untuk bagian dari aplikasi,
-waktunya dihitung dari kejadian itu sampai request terakhir yang gagal:
+waktunya dihitung dari kejadian itu sampai request terakhir yang gagal
+atau makan waktu lebih dari setengah detik:
 
 | | Median | Terburuk | Yang dilihat klien |
 |---|---|---|---|
@@ -545,7 +547,7 @@ waktunya dihitung dari kejadian itu sampai request terakhir yang gagal:
 | server di-restart dengan `SIGTERM` | 3,5 detik | 4,0 detik | koneksi baru ditolak sampai server mendengarkan lagi |
 | seluruh server dimatikan | 2,3 detik | 2,3 detik | sama, dan request-nya terputus, kira-kira 10 |
 | supervisor dari `APP_PROCESSES` dimatikan | 2,7 detik | 6,6 detik | sama seperti restart: proses-prosesnya menyelesaikan request yang ada, lalu berakhir |
-| queue worker atau scheduler dimatikan atau di-restart | 0 | 0 | tidak ada; job berikutnya berjalan setelah kira-kira 2,5 detik, job yang sedang dikerjakan setelah [`retry_after`](background.md#percobaan-timeout-dan-retry_after) |
+| queue worker atau scheduler dimatikan atau di-restart | 0 | 0 | tidak ada; job berikutnya berjalan setelah kira-kira 2,5 detik. Job yang sedang dikerjakan worker yang dimatikan berjalan lagi setelah [`retry_after`](background.md#percobaan-timeout-dan-retry_after), sedangkan worker yang diminta berhenti menyelesaikannya dulu |
 | disk untuk log penuh | 0 | 0 | tidak ada; baris log hilang, dan log mengatakannya satu kali |
 
 Sebagian besar dari detik-detik itu adalah `RestartSec=2` pada

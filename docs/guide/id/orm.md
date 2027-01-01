@@ -301,7 +301,7 @@ dibaca dengan tipe itu adalah objek milik definisi sendiri, karena tidak ada
 salinan yang bertipe sama: set map baru, jangan mengubah objek itu.
 
 ### Status dirty
-<!-- sha256:b40658e48535 -->
+<!-- sha256:b0aac7fcda51 -->
 
 `isDirty()`, `getDirty()`, dan `isClean()` membandingkan atribut dengan
 nilai yang dibaca seperti `originalIsEquivalent` milik Laravel, sehingga
@@ -622,7 +622,7 @@ diperiksa ulang; eager load di dalam transaksi membacanya lewat koneksi
 transaksi itu.
 
 ### Query keberadaan bersarang
-<!-- sha256:c56804b21d36 -->
+<!-- sha256:548b7403634e -->
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
 `doesntHave`, dan `withWhereHas` menerima relasi bersarang, sedalam apa pun.
@@ -721,7 +721,7 @@ jalur yang disusun saat runtime.
   tipe nilainya: `where(User.cols.age, 'abc')` tetap lolos kompilasi.
 
 ### Agregat relasi
-<!-- sha256:e17df274f0f2 -->
+<!-- sha256:d113ceabb15d -->
 
 `withCount`, `withSum`, `withAvg`, `withMin`, `withMax`, dan `withExists`
 menambahkan satu kolom per relasi, dengan nama seperti di Laravel
@@ -748,7 +748,7 @@ di MySQL dan PostgreSQL, sama seperti PDO di Laravel. `select()` sesudahnya
 mempertahankan kolom-kolom ini; di Laravel kolom itu hilang.
 
 ### Tambahan untuk relasi
-<!-- sha256:551ab7d3be2c -->
+<!-- sha256:f161014e85f7 -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();

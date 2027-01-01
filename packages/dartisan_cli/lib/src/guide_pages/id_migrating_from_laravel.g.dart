@@ -133,6 +133,13 @@ diff laravel.internal.json daravel.internal.json
 Di test Daravel, matcher dari `package:daravel_test/conformance.dart`
 memeriksa bentuk Laravel secara langsung.
 
+Bila sebuah jawaban masih bisa berbeda, referensinya menyebutkannya: untuk
+[rule](validation.md#perbedaan-daravel-dari-laravel), untuk
+[model](orm.md#perbedaan-dari-laravel), dan untuk
+[kolom JSON](database.md#kolom-json). Lihat ke sana lebih dulu untuk endpoint
+yang mengembalikan baris tanpa model, memakai `exclude_if` sebelum rule yang
+menyebut field yang sama, atau memberi eager load batasan dengan `orWhere`.
+
 ## 4. Arahkan di proxy
 
 ### Caddy

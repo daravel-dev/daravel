@@ -497,7 +497,7 @@ one part of a whole system was killed, stopped or frozen: two processes of two
 isolates, a queue worker, two schedulers, PostgreSQL and a Redis that keeps its
 data, on one laptop under about 180 requests a second, each part several times.
 For a part of the application the time runs from the act to the last request
-that failed:
+that failed or took longer than half a second:
 
 | | Median | Worst | What clients saw |
 |---|---|---|---|
@@ -506,7 +506,7 @@ that failed:
 | the server restarted with `SIGTERM` | 3.5 s | 4.0 s | new connections are refused until it listens again |
 | all of the server killed | 2.3 s | 2.3 s | the same, and its requests are cut, about 10 |
 | the supervisor of `APP_PROCESSES` killed | 2.7 s | 6.6 s | the same as a restart: its processes finish what they have and end |
-| the queue worker or a scheduler killed or restarted | 0 | 0 | nothing; the next job runs after about 2.5 s, the job in hand after [`retry_after`](background.md#attempts-timeouts-and-retry_after) |
+| the queue worker or a scheduler killed or restarted | 0 | 0 | nothing; the next job runs after about 2.5 s. A worker that was killed leaves the job in hand for after [`retry_after`](background.md#attempts-timeouts-and-retry_after), one that is asked to end finishes it first |
 | the disk of the log full | 0 | 0 | nothing; the lines are lost, and the log says so once |
 
 Most of these seconds are `RestartSec=2` of the
