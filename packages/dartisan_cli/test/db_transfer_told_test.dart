@@ -168,6 +168,22 @@ void main() {
     expect(await held(target), [null, '2024-05-06 07:08:09', null]);
   }, skip: noMysql);
 
+  test('and is counted before the rows are read: nothing is asked of MySQL '
+      'after them', () async {
+    final source = open(mysql);
+    final asked = <String>[];
+    source.listen((query) => asked.add(query.sql));
+    await send(
+      source,
+      'DATETIME',
+      const ["'2024-05-06 07:08:09'"],
+      open('sqlite::memory:'),
+      'DATETIME',
+    );
+    expect(asked.where((sql) => sql.contains('MONTH(')), hasLength(1));
+    expect(asked.last, contains('LIMIT'), reason: asked.join('\n'));
+  }, skip: noMysql);
+
   test(
     'MySQL makes no other number of one that its column cannot hold',
     () async {

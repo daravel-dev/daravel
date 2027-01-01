@@ -869,7 +869,7 @@ final class DatabaseTransfer {
       }
     }
 
-    Future<int> done(int copied) async {
+    int done(int copied) {
       for (final MapEntry(:key, :value) in rounded.entries) {
         notes.add(
           '$table: $value number(s) in $key have more digits than SQLite keeps '
@@ -879,7 +879,6 @@ final class DatabaseTransfer {
       for (final MapEntry(:key, :value) in noNumbers.entries) {
         notes.add('$table: $value NaN in $key, which SQLite holds as NULL');
       }
-      await _tellZeroDates(table, shared, notes);
       return copied;
     }
 
@@ -912,6 +911,8 @@ final class DatabaseTransfer {
       };
     }
 
+    // Before the rows: once these are copied, the source may be lost.
+    await _tellZeroDates(table, shared, notes);
     var copied = 0;
     List<Object?>? last;
     var offset = 0;
