@@ -3522,6 +3522,11 @@ final class ServerEngine {
     RequestFramingSocket? connection,
   ) async {
     Timer? giveUp;
+    if (httpRequest.protocolVersion == '1.0' &&
+        body.contentLength == null &&
+        httpRequest.method != 'HEAD') {
+      (connection ?? RequestFramingSocket.of(httpRequest))?.endsByClosing();
+    }
     if (body.stream case final SseBody events) {
       // Closed with its connection.
       // ignore: close_sinks

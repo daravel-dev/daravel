@@ -1699,6 +1699,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
         // Still under way unless failed by [_failPending].
         if (_pending.remove(settled)) {
           _isAnswerOut = endsAnswer;
+          if (endsAnswer && _endsByClosing) {
+            _endsByClosing = false;
+            _setReset(false);
+          }
           settled.complete();
         }
       },
@@ -2073,6 +2077,35 @@ final class RequestFramingSocket extends Stream<Uint8List>
       Timer.run(_failPending);
     } else {
       _failPending();
+    }
+  }
+
+  /// An answer begins whose end is that of the connection: to HTTP/1.0, and
+  /// without a length. Until it is out, whole, whatever ends the connection
+  /// resets it: its client would take a part for all there is. Not on Windows,
+  /// where Dart ends every connection in order.
+  void endsByClosing() {
+    if (!Platform.isWindows) {
+      _endsByClosing = true;
+      _setReset(true);
+    }
+  }
+
+  bool _endsByClosing = false;
+
+  /// Whether the system resets the connection when it is closed (`SO_LINGER`
+  /// with no time).
+  void _setReset(bool resets) {
+    try {
+      _inner.setRawOption(
+        RawSocketOption(
+          RawSocketOption.levelSocket,
+          Platform.isLinux || Platform.isAndroid ? 13 : 0x80,
+          Int32List.fromList([if (resets) 1 else 0, 0]).buffer.asUint8List(),
+        ),
+      );
+    } on Object {
+      // No TCP, or the socket is gone.
     }
   }
 

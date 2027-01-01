@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import '../http/support/engine.dart';
+import '../http/support/raw_judge.dart';
 
 /// A request whose body nothing reads (a 404, a 401 from middleware, a
 /// 413 from the declared length, a handler that ignores it) is answered
@@ -370,4 +371,28 @@ void main() {
       endsWith(': SocketException: upstream gone'),
     );
   });
+
+  for (final (path, end) in const [
+    ('/cut', PeerEnd.reset),
+    ('/stream', PeerEnd.closed),
+  ]) {
+    test('the end of the connection is that of an answer without a length to '
+        'HTTP/1.0: $path', () async {
+      if (Platform.isWindows && end == .reset
+              ? 'Dart ends every connection in order on Windows'
+              : dartIoOnly('the library closes the connection in order')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final engine = await serve();
+      final heard = await RawPeer.run(engine.port!, [
+        Send(utf8.encode('POST $path HTTP/1.0\r\nHost: localhost\r\n\r\n')),
+      ], isEnough: (_) => false);
+      expect(heard.end, end);
+      if (end == .closed) {
+        expect(utf8.decode(heard.bytes), endsWith('\r\n\r\nstreamed'));
+      }
+    });
+  }
 }
