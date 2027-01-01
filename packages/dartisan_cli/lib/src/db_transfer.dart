@@ -59,20 +59,22 @@ bool isOneDatabase(ConnectionConfig a, ConnectionConfig b) {
       );
 }
 
-/// [from] as the source of a transfer, whose transaction reads all tables as
-/// they were at one moment: MySQL takes the isolation of a transaction from its
-/// session, and `DB_ISOLATION_LEVEL` or the server may have another.
-ConnectionConfig _asSource(ConnectionConfig from) =>
-    from.driver != 'mysql' && from.driver != 'mariadb'
-    ? from
+/// [config] for a transfer. The transaction on the source reads all tables as
+/// they were at one moment with it, and on the target nobody writes a row
+/// between those that it has counted: MySQL takes the isolation of a
+/// transaction from its session, and `DB_ISOLATION_LEVEL` or the server may have
+/// another.
+ConnectionConfig _atRepeatableRead(ConnectionConfig config) =>
+    config.driver != 'mysql' && config.driver != 'mariadb'
+    ? config
     : ConnectionConfig(
-        driver: from.driver,
-        database: from.database,
-        host: from.host,
-        port: from.port,
-        username: from.username,
-        password: from.password,
-        options: {...from.options, 'isolation_level': 'REPEATABLE READ'},
+        driver: config.driver,
+        database: config.database,
+        host: config.host,
+        port: config.port,
+        username: config.username,
+        password: config.password,
+        options: {...config.options, 'isolation_level': 'REPEATABLE READ'},
       );
 
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
@@ -106,7 +108,9 @@ final class TransferReport {
 /// `TRUNCATE`, a migration that writes it anew) waits until the copy has ended.
 /// On MySQL and MariaDB that takes tables of InnoDB and a connection at
 /// `REPEATABLE READ`, which is the servers' default (`isolation_level` of its
-/// options; `db:transfer` sees to it).
+/// options; `db:transfer` sees to it). The target is written at that level
+/// whatever its options say, but for a transaction of the caller there, which
+/// keeps its own.
 final class DatabaseTransfer {
   /// Copies every table of [source] into [target], [chunk] rows at a time,
   /// running [migrations] on the target first when [migrate].
@@ -155,11 +159,13 @@ final class DatabaseTransfer {
   /// sees what was written before it, and the tables are not of one moment. Nor
   /// are they kept from a `TRUNCATE` there: `LOCK TABLE ... IN ACCESS SHARE
   /// MODE` does that, before the first query of the transaction.
-  Future<TransferReport> run({bool dryRun = false}) =>
+  Future<TransferReport> run({bool dryRun = false}) async {
+    final writer = dryRun ? target : _writer();
+    try {
       // Another for each run: what it reads with is its own.
-      DatabaseTransfer(
+      return await DatabaseTransfer(
         source: source,
-        target: target,
+        target: writer,
         migrations: migrations,
         migrate: migrate,
         truncate: truncate,
@@ -167,6 +173,29 @@ final class DatabaseTransfer {
         chunk: chunk,
         log: log,
       )._run(dryRun: dryRun);
+    } finally {
+      if (!identical(writer, target)) {
+        try {
+          await writer.closeAll();
+        } on Object {
+          // What the run says counts.
+        }
+      }
+    }
+  }
+
+  /// [target], or a connection beside it where its transactions may not be at
+  /// `REPEATABLE READ`: on MySQL a row could be written then behind the last
+  /// look at its table.
+  DatabaseManager _writer() {
+    final config = target.config.connections[target.config.defaultConnection]!;
+    return !target.dialectOf().isMySqlFamily ||
+            target.inTransaction ||
+            config.options['isolation_level'] == 'REPEATABLE READ'
+        ? target
+        // ignore: invalid_use_of_internal_member
+        : target.beside(_atRepeatableRead(config));
+  }
 
   Future<TransferReport> _run({required bool dryRun}) async {
     // What the callback writes is no part of a transaction of the copy.
@@ -1880,8 +1909,8 @@ final class DbTransferCommand extends DaravelCommand {
       return 1;
     }
     final db = app.container.make<DatabaseManager>();
-    final source = db.forConnection('source', _asSource(from));
-    final target = db.forConnection('target', to);
+    final source = db.forConnection('source', _atRepeatableRead(from));
+    final target = db.forConnection('target', _atRepeatableRead(to));
     final only = (r['tables'] as List<String>).toSet();
     try {
       stdout.writeln(
