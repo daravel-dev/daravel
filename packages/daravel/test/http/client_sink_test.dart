@@ -82,6 +82,35 @@ void main() {
       },
     );
 
+    test('a file that somebody else has open goes when they let it', () async {
+      await app.run(() async {
+        Http.fake({
+          '*': (ClientRequest request) =>
+              Http.response(Stream<List<int>>.error(StateError('cut'))),
+        });
+        final file = File('${temp.path}/a.bin');
+        final held = <_Held>[];
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Http.sinkToFile(file).get('https://h.test/a'),
+            throwsA(isNot(isA<FileSystemException>())),
+          ),
+          createFile: (path) {
+            held.add(_Held(Zone.root.run(() => File(path))));
+            return held.last;
+          },
+        );
+        expect(
+          [
+            for (final file in held)
+              if (file._tries > 0) file._tries,
+          ],
+          [5],
+        );
+        expect(leftIn(temp), isEmpty);
+      });
+    });
+
     test('a stream stub is written as it comes', () async {
       await app.run(() async {
         Http.fake({
@@ -537,6 +566,29 @@ final class _ThrowingDisk implements Disk {
     throw const FileSystemException('denied');
   }
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A file that Windows does not delete before the fifth try.
+final class _Held implements File {
+  _Held(this._file);
+
+  final File _file;
+  int _tries = 0;
+
+  @override
+  String get path => _file.path;
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      _file.open(mode: mode);
+  @override
+  Future<bool> exists() => _file.exists();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      ++_tries < 5
+      ? throw PathAccessException(path, const OSError('in use', 32))
+      : _file.delete();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

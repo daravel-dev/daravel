@@ -2459,12 +2459,12 @@ final class _FileSink implements _Sink {
   /// Deletes [temp]; the failure before it is what the caller hears of.
   /// Windows refuses while a virus scanner has the file open.
   static Future<void> _discard(io.File temp) async {
-    for (var pause = 50; pause <= 400; pause *= 2) {
+    for (var pause = 50; ; pause *= 2) {
       try {
         await temp.delete();
         return;
       } on Object {
-        if (!await temp.exists()) {
+        if (pause > 400 || !await temp.exists()) {
           return;
         }
       }
