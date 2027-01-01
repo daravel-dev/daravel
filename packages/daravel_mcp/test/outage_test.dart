@@ -155,6 +155,23 @@ void main() {
     expect(batch.json, [allOf(containsPair('id', 1), contains('error'))]);
   });
 
+  test('nor one with a notification, which has been taken', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final batch = await mcp.post([
+      McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {'level': 'error'}),
+      {
+        'jsonrpc': '2.0',
+        'method': 'notifications/cancelled',
+        'params': {'requestId': 7},
+      },
+    ]);
+    expect(batch.status, 200);
+    expect(batch.json, [allOf(containsPair('id', 1), contains('error'))]);
+  });
+
   test('a damaged session has ended: 404, on which the client starts a new '
       'one, not a 503 for as long as the entry lies there', () async {
     await boot();

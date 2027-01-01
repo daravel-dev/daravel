@@ -476,7 +476,7 @@ final class McpHttpEndpoint {
           switch (message) {
             case {'method': 'initialize' || 'logging/setLevel', 'id': final id}:
               unsaved.add(id);
-            case {'method': _, 'id': _}:
+            case {'method': _}: // A notification too.
               othersRan = true;
           }
         }
