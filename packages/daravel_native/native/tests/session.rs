@@ -2426,8 +2426,10 @@ fn who_ends_behind_a_long_body_reads_the_end_of_its_answer() {
         write!(c, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n").unwrap();
         let mut sends = c.try_clone().unwrap();
         let sender = std::thread::spawn(move || {
-            sends.write_all(&vec![b'x'; 3 << 20]).unwrap();
-            sends.shutdown(Shutdown::Write).unwrap();
+            // Once the answer has been read nobody takes the rest of it.
+            sends.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+            let _ = sends.write_all(&vec![b'x'; 3 << 20]);
+            let _ = sends.shutdown(Shutdown::Write);
         });
         // Dart does not read the body, and answers.
         let id = lab.until(1).id;
