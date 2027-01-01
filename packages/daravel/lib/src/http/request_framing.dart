@@ -2120,7 +2120,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// Whether its end would take an answer from the client. That is out, but
   /// the client has sent more than was read, or is still sending: to close the
   /// connection now makes the system reset it, and a client that is reset
-  /// loses what it has not read yet.
+  /// loses what it has not read yet. So far as it was read here: a further
+  /// request that still lies in the system unseen is not known of, and every
+  /// last answer would have to ask for it.
   bool get _mayReset =>
       _isAnswerOut &&
       !_isLingering &&
