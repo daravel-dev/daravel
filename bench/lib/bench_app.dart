@@ -251,8 +251,7 @@ ApplicationBuilder _benchBuilder() =>
 
 /// Creates the schema and seeds 1 000 users, 200 posts and 2 000 comments.
 Future<void> seedBenchDatabase(Application app) => app.run(() async {
-  await App.make<Migrator>().reset();
-  await App.make<Migrator>().run();
+  await App.make<Migrator>().fresh();
   final password = await Hash.make(benchPassword, driver: .bcrypt);
   await DB.transaction(() async {
     for (var i = 1; i <= 1000; i++) {
