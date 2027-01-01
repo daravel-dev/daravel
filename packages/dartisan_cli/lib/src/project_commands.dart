@@ -19,6 +19,7 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
 import 'bundle_include.dart';
+import 'env_write.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
 import 'pinned_connection.dart';
@@ -76,9 +77,7 @@ final class KeyGenerateCommand extends Command<int> {
     final env = File(p.join(root, '.env'));
     if (!env.existsSync()) {
       final example = File(p.join(root, '.env.example'));
-      env.writeAsStringSync(
-        example.existsSync() ? example.readAsStringSync() : '',
-      );
+      writeEnvFile(env, example.existsSync() ? example.readAsStringSync() : '');
       stdout.writeln('Created .env from .env.example.');
     }
     final content = env.readAsStringSync();
@@ -90,7 +89,7 @@ final class KeyGenerateCommand extends Command<int> {
       );
       return 1;
     }
-    env.writeAsStringSync(setEnvValue(content, 'APP_KEY', key));
+    writeEnvFile(env, setEnvValue(content, 'APP_KEY', key));
     stdout.writeln('Application key set successfully.');
     return 0;
   }
