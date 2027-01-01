@@ -926,7 +926,12 @@ databases.
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+- **Ids.** Rows keep their primary keys, and the next row gets the id that it
+  would have had in the source: one that was given to a row that is gone now is
+  not given again (since 1.38.0), where the source remembers it, as SQLite does
+  for `AUTOINCREMENT` (`id()`) and PostgreSQL for a role that may read the
+  sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT` after the
+  copy; a note gives the statement where it could not be run. PostgreSQL sequences (of
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
@@ -1000,7 +1005,7 @@ must do with it depends on where the rows are:
   ```
 
 - **Copied with `db:transfer`**: it moves each sequence behind the highest
-  copied id. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
+  id that was copied or given in the source. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
   for the owner of the sequence; `UPDATE` on it, enough for `setval`, is not
   enough here ("must be owner of sequence", and nothing is copied). Run the
   transfer as the role that owns the tables, or as a member of it

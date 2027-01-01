@@ -991,7 +991,13 @@ database.
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
   disalin. Kolom generated di sumber dibaca seperti kolom lain, sehingga
   nilainya sampai ke kolom biasa di target.
-- **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL (dari
+- **Id.** Baris mempertahankan primary key-nya, dan baris berikutnya mendapat id
+  yang akan didapatnya di source: id yang pernah diberikan kepada baris yang
+  kini sudah tidak ada tidak diberikan lagi (sejak 1.38.0), sejauh source
+  mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
+  untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
+  `ALTER TABLE ... AUTO_INCREMENT` setelah penyalinan; sebuah catatan
+  menampilkan pernyataannya bila tidak dapat dijalankan. Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
@@ -1068,7 +1074,7 @@ harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
   ```
 
 - **Disalin dengan `db:transfer`**: setiap sequence dipindahkan ke belakang id
-  tertinggi yang disalin. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
+  tertinggi yang disalin atau pernah diberikan di source. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
   PostgreSQL hanya diizinkan bagi pemilik sequence; `UPDATE` padanya, yang
   cukup untuk `setval`, tidak cukup di sini ("must be owner of sequence", dan
   tidak ada yang disalin). Jalankan transfer sebagai role pemilik tabel, atau

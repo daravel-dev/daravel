@@ -354,6 +354,7 @@ final class DatabaseTransfer {
     final dialect = target.dialectOf();
     var deferred = const <(String, String)>[];
     Object? mode;
+    final given = <String, BigInt>{};
     await target.transaction(() async {
       final executor = await target.executor();
       if (truncate) {
@@ -414,6 +415,30 @@ final class DatabaseTransfer {
           );
           _tell?.call('$table: ${report.rows[table]} row(s)');
         }
+        if (dialect != SqlDialect.postgres) {
+          for (final table in order) {
+            final last = await _beyondCopied(
+              table,
+              sourceColumns[table]!,
+              columns[table]!,
+            );
+            if (last != null) {
+              given[table] = last;
+            }
+          }
+        }
+        if (dialect == SqlDialect.sqlite) {
+          for (final MapEntry(key: table, value: last) in given.entries) {
+            await executor.execute(
+              'DELETE FROM sqlite_sequence WHERE name = ?',
+              [table],
+            );
+            await executor.execute(
+              'INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)',
+              [table, last.toInt()],
+            );
+          }
+        }
       }
 
       if (dialect.isMySqlFamily) {
@@ -448,11 +473,108 @@ final class DatabaseTransfer {
           );
         }
         for (final table in order) {
-          await _resetSequences(executor, table, columns[table]!);
+          await _resetSequences(
+            executor,
+            table,
+            columns[table]!,
+            sourceColumns[table]!,
+          );
         }
       }
     });
+    if (dialect.isMySqlFamily) {
+      await _countOn(given, report);
+    }
     return report;
+  }
+
+  /// Has MySQL go on after the ids [given] in the source. It ends a transaction
+  /// for that, so it comes last, and is left to a caller who has one open.
+  Future<void> _countOn(
+    Map<String, BigInt> given,
+    TransferReport report,
+  ) async {
+    final grammar = target.grammarFor(null);
+    for (final MapEntry(key: table, value: last) in given.entries) {
+      final sql =
+          'ALTER TABLE ${grammar.wrap(table)} '
+          'AUTO_INCREMENT = ${last + BigInt.one}';
+      Object? error;
+      if (!target.inTransaction) {
+        try {
+          await target.statement(sql);
+          continue;
+        } on QueryException catch (refused) {
+          error = refused.previous;
+        }
+      }
+      report.notes.add(
+        '$table: the next id was ${last + BigInt.one} in the source, and is '
+        'lower here; run $sql${error == null ? '' : ' ($error)'}',
+      );
+    }
+  }
+
+  /// The last id that the source gave to a row of [table], where it is beyond
+  /// those that were copied: its row is gone, and no other one may have it.
+  /// [from] and [to] are the columns of the source and of the target.
+  Future<BigInt?> _beyondCopied(
+    String table,
+    List<ColumnInfo> from,
+    List<ColumnInfo> to,
+  ) async {
+    for (final column in to.where((c) => c.autoIncrement)) {
+      final last = await _lastGiven(table, column.name, from);
+      final copied = await target.table(table).max(column.name);
+      if (last != null && (copied == null || last > _bigint(copied))) {
+        return last;
+      }
+    }
+    return null;
+  }
+
+  /// The last id that the source gave to [column] of [table], one of [from], as
+  /// its counter has it; null where it has none, has given none, or counts the
+  /// other way than [down] says.
+  Future<BigInt?> _lastGiven(
+    String table,
+    String column,
+    List<ColumnInfo> from, {
+    bool down = false,
+  }) async {
+    final dialect = _reader.dialectOf();
+    if (!from.any((c) => c.name == column && c.autoIncrement) ||
+        down && dialect != SqlDialect.postgres) {
+      return null;
+    }
+    switch (dialect) {
+      case SqlDialect.sqlite:
+        final rows = await _reader.select(
+          'SELECT seq FROM sqlite_sequence WHERE name = ?',
+          [table],
+        );
+        return rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+      case SqlDialect.postgres:
+        // NULL for a role that may not read the sequence.
+        final rows = await _reader.select(
+          'SELECT s.last_value::text AS seq FROM pg_sequences s '
+          "WHERE format('%I.%I', s.schemaname, s.sequencename)::regclass = "
+          'pg_get_serial_sequence(?, ?)::regclass '
+          'AND s.increment_by ${down ? '<' : '>'} 0',
+          [_pgQuote(table), column],
+        );
+        return rows.isEmpty ? null : BigInt.tryParse('${rows.first['seq']}');
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        // Not from information_schema, which MySQL 8 remembers for a day.
+        final made = await _reader.select(
+          'SHOW CREATE TABLE ${_reader.grammarFor(null).wrap(table)}',
+        );
+        final next = RegExp(
+          r'^\).*?\bAUTO_INCREMENT=(\d+)',
+          multiLine: true,
+        ).firstMatch('${made.first.values.last}');
+        return next == null ? null : BigInt.parse(next[1]!) - BigInt.one;
+    }
   }
 
   /// Has PostgreSQL write a value as a text, or read one, in the same form on
@@ -789,8 +911,10 @@ final class DatabaseTransfer {
   ).hasMatch(type);
 
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
-  /// after the copied ids. An empty table or ids entirely before the
-  /// sequence's range leave the next insert at its configured start.
+  /// after the copied ids, and after those that the source gave to rows that
+  /// are gone. Without either, or with ids entirely before the sequence's
+  /// range, the next insert is at its configured start. [from] are the columns
+  /// of the source.
   ///
   /// `ALTER SEQUENCE ... RESTART` and not `setval`: it is rolled back with
   /// the transaction, so a transfer that fails on a later table leaves
@@ -799,6 +923,7 @@ final class DatabaseTransfer {
     QueryExecutor executor,
     String table,
     List<ColumnInfo> columns,
+    List<ColumnInfo> from,
   ) async {
     for (final column in columns.where((c) => c.autoIncrement)) {
       final rows = await executor.select(
@@ -819,15 +944,28 @@ final class DatabaseTransfer {
       final id = _pgQuote(column.name);
       // Ids before the range are left out: they cannot collide with what
       // the sequence gives.
-      final last = (await executor.select(
+      final copied = (await executor.select(
         'SELECT ${descending ? 'MIN' : 'MAX'}($id)::text AS last_id '
         'FROM ${_pgQuote(table)} '
         'WHERE $id ${descending ? '<=' : '>='} \$1::bigint',
         [descending ? own['seqmax'] : own['seqmin']],
       )).single['last_id'];
-      final next = last == null
-          ? _bigint(own['seqstart'])
-          : BigInt.parse('$last') + step;
+      var last = copied == null ? null : _bigint(copied);
+      final given = await _lastGiven(
+        table,
+        column.name,
+        from,
+        down: descending,
+      );
+      if (given != null &&
+          given >= min &&
+          given <= max &&
+          given + step >= min &&
+          given + step <= max &&
+          (last == null || (descending ? given < last : given > last))) {
+        last = given;
+      }
+      final next = last == null ? _bigint(own['seqstart']) : last + step;
       if (next < min || next > max) {
         throw StateError(
           'The ids copied into $table reach the end of its sequence '
