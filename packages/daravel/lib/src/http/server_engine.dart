@@ -316,10 +316,15 @@ final class ServeOptions {
     final mode =
         concurrency ??
         (maxConcurrency == null ? _concurrencyFromEnv(env) : null);
-    final platformPort = env.has('APP_PORT') ? null : env.maybeString('PORT');
+    final platformPort = env.filled('APP_PORT') != null
+        ? null
+        : env.maybeString('PORT');
     final platform = platformPort != null && int.tryParse(platformPort) != null;
     return ServeOptions(
-      host: host ?? env.string('APP_HOST', platform ? '0.0.0.0' : '127.0.0.1'),
+      host:
+          host ??
+          env.filled('APP_HOST') ??
+          (platform ? '0.0.0.0' : '127.0.0.1'),
       port:
           port ??
           (platform ? int.parse(platformPort) : env.integer('APP_PORT', 8000)),

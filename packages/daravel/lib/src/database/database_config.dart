@@ -767,10 +767,10 @@ final class DatabaseConfig implements ConfigSection {
   /// (`sqlite` by default). Relative SQLite paths resolve against [basePath].
   factory DatabaseConfig.fromEnv(Env env, {required String basePath}) {
     final defaultConnection = env.string('DB_CONNECTION', 'sqlite');
-    final database = env.maybeString('DB_DATABASE');
+    final database = env.filled('DB_DATABASE');
 
     final sqlitePath = switch (database) {
-      null || '' => p.join(basePath, 'database', 'database.sqlite'),
+      null => p.join(basePath, 'database', 'database.sqlite'),
       ':memory:' => ':memory:',
       final value when value.startsWith('file:') || p.isAbsolute(value) =>
         value,
@@ -789,7 +789,7 @@ final class DatabaseConfig implements ConfigSection {
       'pgsql': ConnectionConfig(
         driver: 'pgsql',
         database: database ?? 'daravel',
-        host: env.string('DB_HOST', '127.0.0.1'),
+        host: env.filled('DB_HOST') ?? '127.0.0.1',
         port: env.integer('DB_PORT', 5432),
         username: _orNull(env, 'DB_USERNAME'),
         password: _orNull(env, 'DB_PASSWORD'),
@@ -830,7 +830,7 @@ final class DatabaseConfig implements ConfigSection {
         driver: ConnectionConfig(
           driver: driver,
           database: database ?? 'daravel',
-          host: env.string('DB_HOST', '127.0.0.1'),
+          host: env.filled('DB_HOST') ?? '127.0.0.1',
           port: env.integer('DB_PORT', 3306),
           username: _orNull(env, 'DB_USERNAME'),
           password: _orNull(env, 'DB_PASSWORD'),
