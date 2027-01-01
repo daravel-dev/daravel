@@ -91,12 +91,11 @@ Future<void> _closeAndSpeak((int, SendPort, String) at) async {
   var taken = 0;
   // Once is not enough: the buffers of the system grow for a while, and would
   // take what the socket has left.
-  for (var refused = 0; refused < 10; refused++) {
+  for (var refused = 0; ;) {
     final n = socket.write(Uint8List(1 << 18));
-    if (n > 0) {
-      taken += n;
-      refused = -1;
-    }
+    taken += n;
+    refused = n == 0 ? refused + 1 : 0;
+    if (refused == 10) break;
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   told.send(taken);
