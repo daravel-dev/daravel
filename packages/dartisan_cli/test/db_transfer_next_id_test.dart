@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -5,11 +6,13 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/mysql_waiting.dart';
+
 /// The next row of a copied table gets the id that it would have had in the
 /// source: one that was given before, and whose row is gone, is not given to
 /// another row. Who kept it (a log, a token, another system) would mean that.
 void main() {
-  DatabaseManager open(String url, {String? searchPath}) {
+  DatabaseManager open(String url, {String? searchPath, String? first}) {
     final named = connectionFromSpec(
       url,
       const DatabaseConfig(defaultConnection: 'sqlite', connections: {}),
@@ -22,7 +25,11 @@ void main() {
       port: named.port,
       username: named.username,
       password: named.password,
-      options: {...named.options, 'search_path': ?searchPath},
+      options: {
+        ...named.options,
+        'search_path': ?searchPath,
+        'init_commands': ?first,
+      },
     );
     final manager = DatabaseManager(
       DatabaseConfig(defaultConnection: 'db', connections: {'db': connection}),
@@ -227,9 +234,9 @@ void main() {
           migrate: false,
           tables: const {some, 'xfer_ids_z'},
         ).run();
-        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        await mysqlWaiting(late, 'SELECT COUNT%xfer_ids_z%LOCK IN SHARE MODE%');
         waits = late.table(some).insertGetId({'name': 'late'});
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await mysqlWaiting(target, 'INSERT INTO%$some%');
         throw const FormatException('rolled back');
       });
       await expectLater(over, throwsFormatException);
@@ -238,6 +245,67 @@ void main() {
     },
     skip: noMysql,
   );
+
+  test('MySQL: no ALTER TABLE waits for somebody who reads the target where '
+      'the last row of the source is there', () async {
+    final source = open(memory);
+    final target = open(mysql), other = open(mysql);
+    await make(source);
+    await make(target);
+    for (final name in const [some, none]) {
+      await source.table(name).insert([
+        for (var i = 1; i <= 5; i++) {'name': '$i'},
+      ]);
+      // A gap is none for the next id.
+      await source.table(name).where('id', 2).delete();
+    }
+    final asked = <String>[];
+    target.listen((query) => asked.add(query.sql));
+    late Future<TransferReport> copied;
+    Object? error;
+    await other.transaction(() async {
+      await other.table(some).count();
+      copied = copy(source, target);
+      try {
+        await copied.timeout(const Duration(seconds: 15));
+      } on TimeoutException catch (late) {
+        error = late;
+      }
+    });
+    expect((await copied).notes, isEmpty);
+    expect(error, isNull);
+    expect(asked.where((sql) => sql.startsWith('ALTER TABLE')), isEmpty);
+    expect(await next(target), [6, 6, 1]);
+  }, skip: noMysql);
+
+  test('MySQL: a next id that could not be set before the copy is a note, also '
+      'when it is set after it', () async {
+    final source = await used(open(memory));
+    final target = open(mysql, first: 'SET SESSION lock_wait_timeout = 1');
+    final other = open(mysql);
+    await make(target);
+    final read = Completer<void>(), refused = Completer<void>();
+    final reads = other.transaction(() async {
+      await other.table(some).count();
+      read.complete();
+      await refused.future;
+    });
+    await read.future;
+    final report = await DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: const [],
+      migrate: false,
+      tables: const {some},
+      // Its rows are written, and what came before them is over.
+      log: (_) => refused.complete(),
+    ).run();
+    await reads;
+    expect(report.notes, [
+      allOf(contains('$some: '), contains('before the copy')),
+    ]);
+    expect(await target.table(some).insertGetId({'name': 'next'}), 6);
+  }, skip: noMysql);
 
   test('MySQL: a copy that is refused leaves the next id', () async {
     final source = await used(open(memory));
