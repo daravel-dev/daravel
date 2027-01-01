@@ -209,7 +209,7 @@ final class DatabaseTransfer {
     Future<Set<String>> Function()? reads,
   }) async {
     if (source.inTransaction) {
-      return body();
+      return _keepingSettings(source, body);
     }
     final dialect = source.dialectOf();
     final journal = dialect == SqlDialect.sqlite
@@ -363,159 +363,167 @@ final class DatabaseTransfer {
     var deferred = const <(String, String)>[];
     Object? mode;
     final given = <String, BigInt>{};
-    await target.transaction(() async {
-      final executor = await target.executor();
-      // Only now nobody can add a row that would be between the copied ones, or
-      // before the tables are emptied: SQLite has one writer, and on PostgreSQL
-      // a new foreign key value needs a lock on its parent.
-      if (dialect == SqlDialect.postgres && order.isNotEmpty) {
-        await executor.execute(
-          'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
-        );
-      }
-      if (!truncate) {
-        final filled = [
-          for (final table in order)
-            if (await target.table(table).count() > 0) table,
-        ];
-        if (filled.isNotEmpty) {
-          throw StateError(
-            'The target already has rows in ${filled.join(', ')}; pass '
-            '--truncate to replace them.',
-          );
-        }
-      } else {
-        final others = await _changedByDelete(order.toSet());
-        if (others.isNotEmpty) {
-          throw StateError(
-            'Emptying the target tables would also delete or change rows of '
-            '${others.join(', ')}, which would not be copied (ON DELETE '
-            'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
-            'empty them yourself. No row was changed.',
-          );
-        }
-      }
-      // Order already respects foreign keys; on SQLite and MySQL checks
-      // are also relaxed for cycles and self-references.
-      switch (dialect) {
-        case SqlDialect.sqlite:
-          await executor.execute('PRAGMA defer_foreign_keys = ON');
-        case SqlDialect.mysql || SqlDialect.mariadb:
-          // An id of 0 would be a new number otherwise, and a connection that is
-          // not strict cuts a text that is too long and says nothing.
-          mode = (await executor.select('SELECT @@SESSION.sql_mode AS mode'))
-              .single['mode'];
+    final ofCaller = target.inTransaction;
+    await _keepingSettings(
+      target,
+      () => target.transaction(() async {
+        final executor = await target.executor();
+        // Only now nobody can add a row that would be between the copied ones, or
+        // before the tables are emptied: SQLite has one writer, and on PostgreSQL
+        // a new foreign key value needs a lock on its parent.
+        if (dialect == SqlDialect.postgres && order.isNotEmpty) {
           await executor.execute(
-            'SET FOREIGN_KEY_CHECKS = 0, SESSION sql_mode = '
-            "CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), "
-            "'STRICT_ALL_TABLES', 'NO_AUTO_VALUE_ON_ZERO')",
+            'LOCK TABLE ${order.map(_pgQuote).join(', ')} IN EXCLUSIVE MODE',
           );
-        case SqlDialect.postgres:
-          if (_reader.dialectOf() == SqlDialect.postgres) {
-            await _usePlainTexts(executor);
+        }
+        if (!truncate) {
+          final filled = [
+            for (final table in order)
+              if (await target.table(table).count() > 0) table,
+          ];
+          if (filled.isNotEmpty) {
+            throw StateError(
+              'The target already has rows in ${filled.join(', ')}; pass '
+              '--truncate to replace them.',
+            );
           }
-          // Checked per statement otherwise: a self-reference to a later
-          // row (or a cycle) would fail between chunks.
-          deferred = await _deferForeignKeys(executor, order.toSet());
-      }
-      Future<void> copy() async {
-        if (truncate) {
-          for (final table in order.reversed) {
-            await target.table(table).delete();
+        } else {
+          final others = await _changedByDelete(order.toSet());
+          if (others.isNotEmpty) {
+            throw StateError(
+              'Emptying the target tables would also delete or change rows of '
+              '${others.join(', ')}, which would not be copied (ON DELETE '
+              'CASCADE, SET NULL or SET DEFAULT). Copy these tables too, or '
+              'empty them yourself. No row was changed.',
+            );
           }
         }
-        for (final table in order) {
-          report.rows[table] = await _copy(
-            await _rowsOf(table, order.toSet()),
-            table,
-            sourceColumns[table]!,
-            columns[table]!,
-            dialect,
-            report.notes,
-          );
-          _tell?.call('$table: ${report.rows[table]} row(s)');
+        // Order already respects foreign keys; on SQLite and MySQL checks
+        // are also relaxed for cycles and self-references.
+        switch (dialect) {
+          case SqlDialect.sqlite:
+            await executor.execute('PRAGMA defer_foreign_keys = ON');
+          case SqlDialect.mysql || SqlDialect.mariadb:
+            // An id of 0 would be a new number otherwise, and a connection that is
+            // not strict cuts a text that is too long and says nothing.
+            mode = (await executor.select('SELECT @@SESSION.sql_mode AS mode'))
+                .single['mode'];
+            await executor.execute(
+              'SET FOREIGN_KEY_CHECKS = 0, SESSION sql_mode = '
+              "CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), "
+              "'STRICT_ALL_TABLES', 'NO_AUTO_VALUE_ON_ZERO')",
+            );
+          case SqlDialect.postgres:
+            if (_reader.dialectOf() == SqlDialect.postgres) {
+              await _usePlainTexts(executor);
+            }
+            // Checked per statement otherwise: a self-reference to a later
+            // row (or a cycle) would fail between chunks.
+            deferred = await _deferForeignKeys(executor, order.toSet());
         }
-        if (dialect.isMySqlFamily) {
-          // It has no lock for a table inside a transaction: whoever wrote to
-          // one meanwhile is found now, and nobody does before the end.
+        Future<void> copy() async {
+          if (truncate) {
+            for (final table in order.reversed) {
+              await target.table(table).delete();
+            }
+          }
           for (final table in order) {
-            final rows = await target.table(table).sharedLock().count();
-            if (rows != report.rows[table]) {
-              throw StateError(
-                '$table of the target has $rows row(s) after '
-                '${report.rows[table]} were copied: somebody else writes to '
-                'it. Nothing was copied.',
+            report.rows[table] = await _copy(
+              await _rowsOf(table, order.toSet()),
+              table,
+              sourceColumns[table]!,
+              columns[table]!,
+              dialect,
+              report.notes,
+            );
+            _tell?.call('$table: ${report.rows[table]} row(s)');
+          }
+          if (dialect.isMySqlFamily) {
+            // It has no lock for a table inside a transaction: whoever wrote to
+            // one meanwhile is found now, and nobody does before the end.
+            for (final table in order) {
+              final rows = await target.table(table).sharedLock().count();
+              if (rows != report.rows[table]) {
+                throw StateError(
+                  '$table of the target has $rows row(s) after '
+                  '${report.rows[table]} were copied: somebody else writes to '
+                  'it. Nothing was copied.',
+                );
+              }
+            }
+          }
+          if (dialect != SqlDialect.postgres) {
+            for (final table in order) {
+              final last = await _beyondCopied(
+                table,
+                counters[table]!,
+                columns[table]!,
+              );
+              if (last != null) {
+                given[table] = last;
+              }
+            }
+          }
+          if (dialect == SqlDialect.sqlite) {
+            for (final MapEntry(key: table, value: last) in given.entries) {
+              await executor.execute(
+                'DELETE FROM sqlite_sequence WHERE name = ?',
+                [table],
+              );
+              await executor.execute(
+                'INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)',
+                [table, last.toInt()],
               );
             }
           }
         }
-        if (dialect != SqlDialect.postgres) {
-          for (final table in order) {
-            final last = await _beyondCopied(
-              table,
-              counters[table]!,
-              columns[table]!,
-            );
-            if (last != null) {
-              given[table] = last;
-            }
-          }
-        }
-        if (dialect == SqlDialect.sqlite) {
-          for (final MapEntry(key: table, value: last) in given.entries) {
-            await executor.execute(
-              'DELETE FROM sqlite_sequence WHERE name = ?',
-              [table],
-            );
-            await executor.execute(
-              'INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)',
-              [table, last.toInt()],
-            );
-          }
-        }
-      }
 
-      if (dialect.isMySqlFamily) {
-        final before = "SET FOREIGN_KEY_CHECKS = 1, SESSION sql_mode = '$mode'";
-        // Also after an error: inside a transaction of the caller, which may
-        // go on, the checks would stay off for its next writes. Outside one
-        // the driver closes the connection with the transaction.
-        try {
-          await copy();
-        } catch (_) {
+        if (dialect.isMySqlFamily) {
+          final before =
+              "SET FOREIGN_KEY_CHECKS = 1, SESSION sql_mode = '$mode'";
+          // Also after an error: inside a transaction of the caller, which may
+          // go on, the checks would stay off for its next writes. Outside one
+          // the driver closes the connection with the transaction.
           try {
-            await CancellationToken.uncancellable(
-              () => executor.execute(before),
-            );
-          } on Object {
-            // The transaction has ended, or the connection is lost: the
-            // first error says why.
+            await copy();
+          } catch (_) {
+            try {
+              await CancellationToken.uncancellable(
+                () => executor.execute(before),
+              );
+            } on Object {
+              // The transaction has ended, or the connection is lost: the
+              // first error says why.
+            }
+            rethrow;
           }
-          rethrow;
+          await executor.execute(before);
+        } else {
+          await copy();
         }
-        await executor.execute(before);
-      } else {
-        await copy();
-      }
-      if (dialect == SqlDialect.postgres) {
-        // Check every deferred key now, then restore the definitions.
-        await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
-        for (final (table, constraint) in deferred) {
-          await executor.execute(
-            'ALTER TABLE ${_pgQuote(table)} ALTER CONSTRAINT '
-            '${_pgQuote(constraint)} NOT DEFERRABLE',
-          );
+        if (dialect == SqlDialect.postgres) {
+          // Check every deferred key now, then restore the definitions.
+          await executor.execute('SET CONSTRAINTS ALL IMMEDIATE');
+          for (final (table, constraint) in deferred) {
+            await executor.execute(
+              'ALTER TABLE ${_pgQuote(table)} ALTER CONSTRAINT '
+              '${_pgQuote(constraint)} NOT DEFERRABLE',
+            );
+          }
+          if (ofCaller) {
+            await _deferAgain(executor);
+          }
+          for (final table in order) {
+            await _resetSequences(
+              executor,
+              table,
+              columns[table]!,
+              counters[table]!,
+            );
+          }
         }
-        for (final table in order) {
-          await _resetSequences(
-            executor,
-            table,
-            columns[table]!,
-            counters[table]!,
-          );
-        }
-      }
-    });
+      }),
+    );
     if (dialect.isMySqlFamily) {
       await _countOn(given, report);
     }
@@ -618,6 +626,60 @@ final class DatabaseTransfer {
     "set_config('extra_float_digits', '3', true) AS digits, "
     "set_config('lc_monetary', 'C', true) AS amounts",
   );
+
+  /// Runs [body], after which a transaction of the caller on [db] has the
+  /// settings again that [_usePlainTexts] changes in it.
+  static Future<T> _keepingSettings<T>(
+    DatabaseManager db,
+    Future<T> Function() body,
+  ) async {
+    if (!db.inTransaction || db.dialectOf() != SqlDialect.postgres) {
+      return body();
+    }
+    const names = [
+      'DateStyle',
+      'IntervalStyle',
+      'extra_float_digits',
+      'lc_monetary',
+    ];
+    final executor = await db.executor();
+    final before = (await executor.select(
+      "SELECT ${names.map((name) => "current_setting('$name') AS \"$name\"").join(', ')}",
+    )).single;
+    Future<void> putBack() => executor.select(
+      "SELECT ${[for (final (i, name) in names.indexed) "set_config('$name', \$${i + 1}, true) AS \"$name\""].join(', ')}",
+      [for (final name in names) before[name]],
+    );
+    final T result;
+    try {
+      result = await body();
+    } on Object {
+      try {
+        await CancellationToken.uncancellable(putBack);
+      } on Object {
+        // The transaction has failed, or the connection is lost: the first
+        // error says why.
+      }
+      rethrow;
+    }
+    await putBack();
+    return result;
+  }
+
+  /// Has PostgreSQL check at the end of the transaction again what is defined
+  /// so, after all of it was checked at once.
+  static Future<void> _deferAgain(QueryExecutor executor) async {
+    final rows = await executor.select(
+      "SELECT DISTINCT format('%I.%I', n.nspname, c.conname) AS name "
+      'FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace '
+      "WHERE c.condeferred AND has_schema_privilege(n.oid, 'USAGE')",
+    );
+    if (rows.isNotEmpty) {
+      await executor.execute(
+        'SET CONSTRAINTS ${rows.map((row) => row['name']).join(', ')} DEFERRED',
+      );
+    }
+  }
 
   /// The rows of [table] of the source, without those of the tables of
   /// [copied] that inherit from it or are its partitions: PostgreSQL gives
