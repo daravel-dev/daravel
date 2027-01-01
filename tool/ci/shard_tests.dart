@@ -55,17 +55,11 @@ void main(List<String> args) {
   final packages = names.isEmpty
       ? members(File('pubspec.yaml').readAsStringSync())
       : names;
-  final dealt = deal(
-    {
-      for (final package in packages)
-        package: [
-          for (final file in testFiles(package))
-            if (!options.containsKey('socket') || makesClient('$package/$file'))
-              file,
-        ],
-    },
+  final dealt = shardsOf(
+    packages,
     of: of,
-    seconds: secondsOf(Platform.operatingSystem),
+    isSocket: options.containsKey('socket'),
+    system: Platform.operatingSystem,
   )[shard - 1];
   for (final package in packages) {
     for (final (_, file) in dealt.where((it) => it.$1 == package)) {
@@ -73,6 +67,27 @@ void main(List<String> args) {
     }
   }
 }
+
+/// The test files of [packages] for each shard of [system], with [isSocket]
+/// those that make a client: as much for each, for that step is part of what
+/// every shard does besides.
+List<List<(String, String)>> shardsOf(
+  List<String> packages, {
+  required int of,
+  required bool isSocket,
+  required String system,
+}) => deal(
+  {
+    for (final package in packages)
+      package: [
+        for (final file in testFiles(package))
+          if (!isSocket || makesClient('$package/$file')) file,
+      ],
+  },
+  of: of,
+  seconds: {...secondsOf(system)}
+    ..removeWhere((what, _) => isSocket && what.startsWith('shard ')),
+);
 
 /// The packages of the workspace by its [pubspec], but for `bench`, whose
 /// tests run in bench-public.yml.

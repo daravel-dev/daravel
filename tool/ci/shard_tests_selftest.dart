@@ -238,6 +238,24 @@ void _measuring() {
 
 /// Every test file that git knows runs in one shard, on every system.
 void _thisRepository() {
+  for (final system in ['linux', 'macos', 'windows']) {
+    for (final (what, isSocket) in [('the tests', false), ('a socket', true)]) {
+      final shards = [
+        for (final shard in shardsOf(
+          members(File('pubspec.yaml').readAsStringSync()),
+          of: 4,
+          isSocket: isSocket,
+          system: system,
+        ))
+          shard.length,
+      ];
+      check(
+        'on $system no shard is without a file for $what: $shards',
+        shards.contains(0),
+        false,
+      );
+    }
+  }
   final git = Process.runSync('git', [
     'ls-files',
     '-z',
