@@ -1487,7 +1487,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:3499a5d22d8e -->
+<!-- sha256:b7f042df8ffa -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1586,26 +1586,23 @@ diterima, jadi tidak masuk ke angka mana pun.
 
 Di [engine native](#engine-http-native-eksperimental) isinya bergantung pada
 library-nya, dan baris itu menulis `"unknown"` alih-alih menebak. Core milik
-Daravel memberi semuanya sejak versi 0.2.0-nya, dan memeriksa tiap koneksi saat
-menutupnya: di sana hanya koneksi yang masih berisi sesuatu yang menjadi
-`dropped_unread`, juga pada penghentian paksa. Yang ditolak core itu sendiri
-(`400`, `408`, `431`) masuk ke `answered`, begitu pula `503` dari sebelum
-penghentian yang masih dikirim saat penghentian dimulai. Core 0.1.0 memberi
-`open`, `answered`, `refused`, `upgraded`, `dropped_handling`, dan
-`unresolved`; `relic` memberi `answered`, `refused`, dan `upgraded`, serta
-`dropped_handling` hanya bila nilainya 0 dan penghentiannya selesai sendiri
-tepat waktu. Pada keduanya sebuah jawaban dihitung saat library-nya sudah
-menerima seluruhnya, jadi jawaban yang masih dikirim ketika waktunya habis
-masuk ke `answered` dan juga ke `unresolved`. Yang ditolak library itu sendiri
-tidak masuk ke angka mana pun.
+Daravel memberi semuanya, dan memeriksa tiap koneksi saat menutupnya: di sana
+hanya koneksi yang masih berisi sesuatu yang menjadi `dropped_unread`, juga
+pada penghentian paksa. Yang ditolak core itu sendiri (`400`, `408`, `431`)
+masuk ke `answered`, begitu pula `503` dari sebelum penghentian yang masih
+dikirim saat penghentian dimulai. `relic` memberi `answered`, `refused`, dan
+`upgraded`, serta `dropped_handling` hanya bila nilainya 0 dan penghentiannya
+selesai sendiri tepat waktu. Pada `relic` sebuah jawaban dihitung saat
+library-nya sudah menerima seluruhnya, jadi jawaban yang masih dikirim ketika
+waktunya habis masuk ke `answered` dan juga ke `unresolved`. Yang ditolak
+library itu sendiri tidak masuk ke angka mana pun.
 
-Pada keduanya, baris itu berakhir dengan `lost unknown` bila tidak ada
+Pada `relic`, baris itu berakhir dengan `lost unknown` bila tidak ada
 kehilangan yang diketahui: `info` di sana tidak berarti tidak ada yang hilang.
 `warning` di sana juga berarti mungkin ada request yang terputus dan jumlahnya
 tidak diketahui. Bila core native itu sendiri gagal selama penghentian lalu
-memulai ulang, yang dicatatnya di log, koneksinya sudah hilang: apa pun
-versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
-kecuali mungkin `open`.
+memulai ulang, yang dicatatnya di log, koneksinya sudah hilang: baris itu
+menjadi `warning` dan menulis `unknown` untuk semuanya, kecuali mungkin `open`.
 
 ## Engine HTTP native (eksperimental)
 <!-- sha256:167398ac1455 -->

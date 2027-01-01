@@ -166,20 +166,6 @@ final class _Case {
       side == .closesAtOnce && body != .none ||
       side == .closes && !body.isWhole;
 
-  /// What the native core, as it is published, may cut short by a reset: once
-  /// the client has closed its side and the answer is with the system, it
-  /// closes the connection, though a part of the body lies there unread.
-  bool get isCutByCore =>
-      side == .closes &&
-      const <_Body>{
-        .overDrain,
-        .mega,
-        .chunkedLarge,
-        .expectSent,
-        .pipelinedLarge,
-      }.contains(body) &&
-      const <_Answer>{.large, .streamLarge, .file, .range}.contains(answer);
-
   @override
   String toString() =>
       '$method/$version ${answer.name}, reads ${reads.name}, '
@@ -516,9 +502,6 @@ final class _Server {
           (!one.body.isWhole || one.answer == .headers)) {
         // relic_native closes a request that does not come, and may reset one
         // whose head it refused while the rest is still on its way.
-        return null;
-      }
-      if (onNativeCore && heard.end == .reset && one.isCutByCore) {
         return null;
       }
       // The client broke off its own request, and can see that.
