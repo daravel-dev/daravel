@@ -1713,9 +1713,11 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
 
   /// Ends the calls whose time is over. An isolate that stood still may have
   /// their answers in its queue, behind the timer: they get one more turn of
-  /// the event loop, which takes in what has come, before the second sweep
+  /// the event loop, which takes in what has come, before the second look
   /// ends those that were over at [looked], the time of the first. A call
-  /// whose time has ended since gets such a turn of its own.
+  /// whose time has ended since waits for the next sweep: with a third look
+  /// for it, and a fourth, a busy isolate that nobody answers did nothing
+  /// else.
   void _sweep([int? looked]) {
     final now = ProcessClock.now;
     var over = false;
@@ -1724,7 +1726,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         return false;
       }
       if (looked == null || looked < call.deadline) {
-        over = true;
+        over = looked == null;
         return false;
       }
       call.completer.completeError(
@@ -1745,7 +1747,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
           return false;
         }
         if (looked == null || looked < waiting.deadline) {
-          over = true;
+          over = looked == null;
           return false;
         }
         waiting.completer.completeError(

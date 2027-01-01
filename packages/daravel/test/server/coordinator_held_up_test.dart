@@ -106,6 +106,47 @@ void main() {
     await ended;
   });
 
+  test(
+    'calls that end one after another do not make the sweeps more',
+    () async {
+      // Each look that ended some of them and found another over made a further
+      // one in the next turn, beside those of the sweeps after it: an isolate
+      // with many calls that nobody answered did nothing else.
+      var turn = 0;
+      var ended = 0;
+      final inTurns = <int>{};
+      channel.onCallTimeout = (_) => inTurns.add(turn);
+      final watch = Stopwatch()..start();
+      for (var i = 0; i < 400; i++) {
+        unawaited(
+          channel
+              .call(
+                'test',
+                'none',
+                const {},
+                timeout: timeout + Duration(microseconds: 100 * i),
+              )
+              .then<void>(
+                (_) => fail('nobody answers'),
+                onError: (Object error) {
+                  expect(error, isA<CoordinatorTimeoutException>());
+                  ended++;
+                },
+              ),
+        );
+      }
+      while (ended < 400) {
+        turn++;
+        await Future<void>.delayed(Duration.zero);
+      }
+      final sweeps =
+          watch.elapsedMilliseconds ~/
+          RemoteCoordinatorChannel.sweepInterval.inMilliseconds;
+      expect(inTurns, isNotEmpty);
+      expect(inTurns.length, lessThanOrEqualTo(sweeps + 1));
+    },
+  );
+
   test('a call without an answer still times out', () async {
     await expectLater(
       channel.call('test', 'none', const {}, timeout: timeout),
