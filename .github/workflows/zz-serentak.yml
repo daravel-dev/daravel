@@ -1,0 +1,60 @@
+# Temporary: how long the suites take with more test files at once than half
+# of the processors, and whether they stay green.
+name: Several test files at once (temporary)
+on:
+  push:
+    branches: [zz-serentak-138]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.on }} / ${{ matrix.at }} at once / shard ${{ matrix.shard }} of 4
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-latest, windows-latest, macos-latest]
+        at: [2, 3, 4]
+        shard: [1, 2, 3, 4]
+        exclude:
+          - {on: ubuntu-latest, at: 2}
+          - {on: windows-latest, at: 2}
+          - {on: windows-latest, at: 4}
+          - {on: macos-latest, at: 3}
+          - {on: macos-latest, at: 4}
+    env:
+      DARAVEL_CI_SDK: stable
+      DARAVEL_CI_SHARD: ${{ matrix.shard }}
+      DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: ${{ matrix.at }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - uses: ./.github/actions/sqlite3-prebuilt
+      - name: Test (all packages, this shard's files)
+        env:
+          DARAVEL_E2E: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: tool/ci/run_tests.sh
+      - name: Test (WebSocket memory, alone)
+        if: always() && env.DARAVEL_CI_SHARD == '2'
+        run: (cd packages/daravel && dart test --tags memory --run-skipped --concurrency=1 --reporter=expanded)
+      - name: Test over a real socket
+        if: always()
+        env:
+          DARAVEL_TEST_TRANSPORT: socket
+        run: tool/ci/run_tests.sh --socket
+      - name: Build AOT bundle
+        if: always() && env.DARAVEL_CI_SHARD == '4'
+        working-directory: apps/daravel_starter
+        run: dart build cli -t bin/server.dart -o build/server
+      - name: Smoke test AOT bundle
+        if: always() && env.DARAVEL_CI_SHARD == '4'
+        working-directory: apps/daravel_starter
+        run: dart run tool/smoke.dart
