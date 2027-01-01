@@ -306,6 +306,7 @@ void main() {
   for (final (name, settings) in [
     ('a file', const <String>[]),
     ('a file without WAL', ['journal_mode = DELETE']),
+    ('a file without WAL, by the callback itself', ['journal_mode = DELETE']),
     (
       'a file that no other connection may open',
       ['journal_mode = DELETE', 'locking_mode = EXCLUSIVE'],
@@ -330,7 +331,10 @@ void main() {
       // One copy that fails after the write, and one that ends.
       for (final id in [2, 3]) {
         Future<void>? written;
-        final write = Zone.current.bindCallback(() {
+        final bind = name.endsWith('itself')
+            ? (void Function() write) => write
+            : Zone.current.bindCallback<void>;
+        final write = bind(() {
           written = source
               .table('snap_customers')
               .insert({'id': id, 'name': 'Late'})

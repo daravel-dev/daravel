@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -155,6 +156,9 @@ final class DatabaseTransfer {
   /// are they kept from a `TRUNCATE` there: `LOCK TABLE ... IN ACCESS SHARE
   /// MODE` does that, before the first query of the transaction.
   Future<TransferReport> run({bool dryRun = false}) async {
+    // What the callback writes is no part of a transaction of the copy.
+    final log = this.log;
+    _tell = log == null ? null : Zone.current.bindUnaryCallback(log);
     final report = TransferReport();
     if (migrate && !dryRun) {
       report.migrated.addAll(await Migrator(target, migrations).run());
@@ -202,7 +206,7 @@ final class DatabaseTransfer {
       return _besideWriters(body);
     }
     if (const {'delete', 'truncate', 'persist'}.contains(journal)) {
-      log?.call(
+      _tell?.call(
         'The source file is not in WAL mode: whoever writes to it waits until '
         'the copy has ended, or fails with "database is locked".',
       );
@@ -259,6 +263,9 @@ final class DatabaseTransfer {
       }
     }
   }
+
+  /// [log], as the caller of [run] would call it.
+  void Function(String line)? _tell;
 
   /// The connection that the rows are read on: that of [source], but for a file
   /// of SQLite in WAL mode.
@@ -396,7 +403,7 @@ final class DatabaseTransfer {
             columns[table]!,
             dialect,
           );
-          log?.call('$table: ${report.rows[table]} row(s)');
+          _tell?.call('$table: ${report.rows[table]} row(s)');
         }
       }
 
