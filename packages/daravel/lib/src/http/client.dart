@@ -328,14 +328,15 @@ final class HttpClientFactory {
     breakers.clear();
   }
 
-  /// Remembers the fake in place, its stubs and [preventStrayRequests]; the
-  /// returned function puts them back. A fake that goes takes the failures
-  /// with it that [PendingRequest.breaker] counted (`refreshDatabase` of
-  /// `daravel_test`).
+  /// Remembers the fake in place, its stubs, what it has recorded and
+  /// [preventStrayRequests]; the returned function puts them back. A fake that
+  /// goes takes the failures with it that [PendingRequest.breaker] counted
+  /// (`refreshDatabase` of `daravel_test`).
   @internal
   void Function() hold() {
     final fake = _fake;
     final stubs = {...?fake?._stubs};
+    final recorded = [...?fake?.recorded];
     final preventStray = _preventStray;
     return () {
       if (_fake != null) {
@@ -345,6 +346,9 @@ final class HttpClientFactory {
       fake?._stubs
         ?..clear()
         ..addAll(stubs);
+      fake?.recorded
+        ?..clear()
+        ..addAll(recorded);
       _fake = fake;
       _preventStray = preventStray;
     };
@@ -2459,12 +2463,12 @@ final class _FileSink implements _Sink {
   /// Deletes [temp]; the failure before it is what the caller hears of.
   /// Windows refuses while a virus scanner has the file open.
   static Future<void> _discard(io.File temp) async {
-    for (var pause = 50; pause <= 400; pause *= 2) {
+    for (var pause = 50; ; pause *= 2) {
       try {
         await temp.delete();
         return;
       } on Object {
-        if (!await temp.exists()) {
+        if (pause > 400 || !await temp.exists()) {
           return;
         }
       }

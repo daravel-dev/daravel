@@ -22,6 +22,15 @@ final class _Shared implements CacheStore {
   bool broken = false;
   int looks = 0;
 
+  /// Its server is not there, and it cannot be made without it.
+  bool unmade = false;
+  int tries = 0;
+
+  _Shared make() {
+    tries++;
+    return unmade ? throw const SocketException('no connection') : this;
+  }
+
   /// The next read has its value at once and tells it only after this.
   Completer<void>? late;
 
@@ -110,7 +119,7 @@ void main() {
           'DB_DATABASE': ':memory:',
           ...env,
         })
-        .withCacheStore('shared', (_) => shared)
+        .withCacheStore('shared', (_) => shared.make())
         .withJobs([JobDefinition('ping', (_) => const _Ping())])
         .create();
     apps.add(app);
@@ -323,6 +332,26 @@ void main() {
     expect(_Ping.handled, 0);
 
     shared.broken = false;
+    await until(() => _Ping.handled == 1, 'the job once it is known');
+    worker.stop();
+    await run;
+  });
+
+  test('a worker that starts while the store cannot be made waits', () async {
+    final app = await boot(cacheDriver);
+    shared.unmade = true;
+    final manager = app.container.make<QueueManager>();
+    await manager.push(const _Ping());
+    final worker = QueueWorker(manager);
+    final run = worker.run(quick);
+    final since = Stopwatch()..start();
+    final before = shared.tries;
+    await until(() => shared.tries > before + 1, 'two tries');
+    // As often as it would be read.
+    expect(since.elapsed, greaterThan(const Duration(milliseconds: 900)));
+    expect(_Ping.handled, 0);
+
+    shared.unmade = false;
     await until(() => _Ping.handled == 1, 'the job once it is known');
     worker.stop();
     await run;

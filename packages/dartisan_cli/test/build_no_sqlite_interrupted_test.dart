@@ -7,6 +7,8 @@ import 'package:dartisan_cli/src/project_commands.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Tells each line that a build prints.
 final class _Lines implements Stdout {
   _Lines(this.onLine);
@@ -32,7 +34,7 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
     file = File(p.join(root.path, 'pubspec.yaml'))..writeAsStringSync(pubspec);
   });
-  tearDown(() => root.deleteSync(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   test('a dependency added while it compiles stays', () {
     final restore = useSystemSqlite(root.path);
@@ -269,6 +271,8 @@ Future<void> main() => (CommandRunner<int>('dartisan', 'test')..addCommand(
         expect(await process.exitCode, 128 + signal.signalNumber);
         expect(file.readAsStringSync(), pubspec);
       },
+      // The program is compiled first.
+      timeout: const Timeout(Duration(minutes: 2)),
       skip: Platform.isWindows ? 'Windows sends no signal to a process.' : null,
     );
   }

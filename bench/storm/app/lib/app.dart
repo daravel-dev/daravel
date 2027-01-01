@@ -270,8 +270,7 @@ Map<String, Object?> _me(User? user) => {
 
 /// Creates the tables and the rows the reads need.
 Future<void> seedStorm(Application app) => app.run(() async {
-  await App.make<Migrator>().reset();
-  await App.make<Migrator>().run();
+  await App.make<Migrator>().fresh();
   final password = await Hash.make(stormPassword, driver: .bcrypt);
   await DB.transaction(() async {
     for (var i = 1; i <= userCount; i++) {

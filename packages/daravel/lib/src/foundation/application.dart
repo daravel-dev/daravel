@@ -5968,14 +5968,21 @@ final class _MaintenanceWatch {
   SharedResult<bool>? _reading;
 
   Future<bool> isDown() async {
-    final driver = _driver();
-    if (driver is FileBasedMaintenanceMode) {
-      return driver.file.active;
-    }
+    // Never so for the file, which is no store.
     if (_reading == null &&
         _sinceRead.isRunning &&
         _sinceRead.elapsed < _interval) {
       return _down ?? true;
+    }
+    final MaintenanceModeDriver driver;
+    try {
+      driver = _driver();
+    } on Object catch (error, stackTrace) {
+      // Its cache store cannot be made.
+      return _unread('driver', error, stackTrace);
+    }
+    if (driver is FileBasedMaintenanceMode) {
+      return driver.file.active;
     }
     final reading = _reading ??= SharedResult.detached(() async {
       try {
@@ -5990,6 +5997,7 @@ final class _MaintenanceWatch {
   Future<bool> _read(MaintenanceModeDriver driver) async {
     try {
       final down = _down = await driver.active().timeout(_readTimeout);
+      _startInterval();
       if (_failing) {
         _failing = false;
         _logger().notice(
@@ -5997,21 +6005,28 @@ final class _MaintenanceWatch {
           'application is ${down ? 'down' : 'up'}.',
         );
       }
+      return down;
     } on Object catch (error, stackTrace) {
-      if (!_failing) {
-        _failing = true;
-        _logger().error(
-          'Maintenance mode: the ${driver.runtimeType} could not be read; '
-          'queue workers and scheduled tasks '
-          '${_down == false ? 'go on' : 'wait'} until it can be read.',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-    } finally {
-      _sinceRead
-        ..reset()
-        ..start();
+      return _unread('${driver.runtimeType}', error, stackTrace);
+    }
+  }
+
+  void _startInterval() => _sinceRead
+    ..reset()
+    ..start();
+
+  /// What counts while nobody can say: what was read last.
+  bool _unread(String driver, Object error, StackTrace stackTrace) {
+    _startInterval();
+    if (!_failing) {
+      _failing = true;
+      _logger().error(
+        'Maintenance mode: the $driver could not be read; '
+        'queue workers and scheduled tasks '
+        '${_down == false ? 'go on' : 'wait'} until it can be read.',
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
     return _down ?? true;
   }

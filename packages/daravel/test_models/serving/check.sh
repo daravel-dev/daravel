@@ -18,7 +18,8 @@ fi
 jar=${TLA2TOOLS:-${TLA2TOOLS_JAR:-${XDG_CACHE_HOME:-$HOME/.cache}/daravel/tla2tools-v1.7.4.jar}}
 if [[ ! -f $jar && -z ${TLA2TOOLS:-}${TLA2TOOLS_JAR:-} ]]; then
   mkdir -p -- "$(dirname "$jar")"
-  curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+  curl -fsSL -o "$jar.$$" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+  mv -- "$jar.$$" "$jar"
 fi
 case $(sha256sum < "$jar" | cut -d' ' -f1) in
   936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88|\

@@ -32,12 +32,13 @@ jobs:
   # do besides, so that all end together. The checks that run once: format,
   # analyze, docs and the like on shard 1; WebSocket memory and the browser
   # on 2; API, the example apps' lint, the starter's regions and the pub.dev
-  # dry-run on 3; the AOT bundle on 4. The checks main's rules require keep
-  # their names: "<os> / Dart <sdk>" is a job at the end of this file that
-  # passes when every shard of its OS and SDK passed and left its marker. The
-  # shards of an OS share these steps (&test-steps). Their time limit is for a
-  # test whose isolate never rests: its own limit is a timer, which does not
-  # come then.
+  # dry-run on 3; the AOT bundle on 4. DARAVEL_CI_AT_ONCE test files of a
+  # package run at once in each job: most of them wait more than they work. The
+  # checks main's rules require keep their names: "<os> / Dart <sdk>" is a job
+  # at the end of this file that passes when every shard of its OS and SDK
+  # passed and left its marker. The shards of an OS share these steps
+  # (&test-steps). Their time limit is for a test whose isolate never rests: its
+  # own limit is a timer, which does not come then.
   test-linux:
     name: ubuntu-latest / Dart stable / shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
@@ -52,6 +53,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -247,9 +249,7 @@ jobs:
         if: env.DARAVEL_CI_SDK == 'stable'
         env:
           DARAVEL_TEST_TRANSPORT: socket
-        run: >-
-          tool/ci/run_tests.sh --socket packages/daravel packages/daravel_test
-          packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp
+        run: tool/ci/run_tests.sh --socket
 
       # The same HTTP suites of packages/daravel on the native engine
       # (daravel_native, #762), through sockets. relic_native's hook
@@ -327,6 +327,7 @@ jobs:
       DARAVEL_CI_SDK: "3.14.0"
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -344,6 +345,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -369,6 +371,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 2
     defaults:
       run:
         shell: bash
