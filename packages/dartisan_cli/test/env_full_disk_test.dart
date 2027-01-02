@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:args/command_runner.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
@@ -23,7 +24,14 @@ void main() {
   tearDown(() => root.deleteSync(recursive: true));
 
   /// Runs a command on a disk where no file gets longer than [room] bytes.
-  Future<int?> run(List<String> args, {int room = 1 << 20}) {
+  /// With [failing] no byte of a file can be written over either, but for the
+  /// write after that one.
+  Future<int?> run(
+    List<String> args, {
+    int room = 1 << 20,
+    bool failing = false,
+  }) {
+    _FullHandle.failsOver = failing;
     final runner = CommandRunner<int>('dartisan', 'test')
       ..addCommand(KeyGenerateCommand())
       ..addCommand(EnvEncryptCommand(root: root.path))
@@ -49,6 +57,30 @@ void main() {
       file('.env').readAsStringSync(),
       matches(r'^APP_KEY=base64:\S{44}\nDB_PASSWORD=secret\n$'),
     );
+  });
+
+  test('a failure in the middle of it puts the .env back, and names '
+      'it', () async {
+    const before = 'APP_KEY=\nDB_PASSWORD=secret\n';
+    file('.env').writeAsStringSync(before);
+    await expectLater(
+      run(['key:generate'], failing: true),
+      throwsA(
+        isA<FileSystemException>()
+            .having((e) => e.path, 'path', file('.env').path)
+            .having((e) => e.message, 'message', contains('as it was')),
+      ),
+    );
+    expect(file('.env').readAsStringSync(), before);
+  });
+
+  test('a failure in the middle of it leaves no new file', () async {
+    file('.env').writeAsStringSync('A=1\n');
+    await expectLater(
+      run(['env:encrypt', '--key=$key'], failing: true),
+      isFull,
+    );
+    expect(file('.env.encrypted').existsSync(), isFalse);
   });
 
   test('key:generate makes no .env of a part of the example', () async {
@@ -149,8 +181,14 @@ final class _FullHandle implements RandomAccessFile {
   final RandomAccessFile _handle;
   final int _room;
 
+  /// Whether the next write at the start of a file fails half way.
+  static bool failsOver = false;
+
   @override
   int lengthSync() => _handle.lengthSync();
+
+  @override
+  Uint8List readSync(int count) => _handle.readSync(count);
 
   @override
   void setPositionSync(int position) => _handle.setPositionSync(position);
@@ -166,6 +204,11 @@ final class _FullHandle implements RandomAccessFile {
 
   @override
   void writeFromSync(List<int> buffer, [int start = 0, int? end]) {
+    if (failsOver && _handle.positionSync() == 0 && _handle.lengthSync() > 0) {
+      failsOver = false;
+      _handle.writeFromSync(buffer, 0, buffer.length ~/ 2);
+      throw const FileSystemException('disk full');
+    }
     final free = _room - _handle.positionSync();
     if (buffer.length <= free) {
       _handle.writeFromSync(buffer);
