@@ -158,6 +158,19 @@ Look at these first. No compiler and no start reports them:
 
 ### 1.38: what gives another result, without an error
 
+- **Look for settings without a value**, or with `null`
+  (`grep -niE "^[^#=]*=\s*[\"']?\s*(\(?null\)?)?\s*[\"']?(\s+#.*|\s*)$" .env`).
+  `APP_ENV=` is `production` now: with `APP_DEBUG=true` the start stops, and `migrate:fresh` refuses to run. An empty
+  directory, table, host, disk, guard or queue is its default. Move what an empty `FILESYSTEM_LOCAL_ROOT`,
+  `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES` or `LOG_PATH` left in the application's directory, or write `.` to keep it
+  there. With an empty `DB_DATABASE` PostgreSQL took the database named as the user: write its name.
+  - `QUEUE_DEFAULT=null` was a queue named `null`. Jobs that wait there need a worker with `--queue=null` once.
+  - `REVERB_APP_SECRET=null` and `PUSHER_APP_SECRET=null` are no secret. The text `null` was one: write a real one,
+    on the side of the clients of its API too.
+  - An empty `HORIZON_PATH`, `PULSE_PATH`, `LOG_VIEWER_PATH` or `API_DOCS_PATH` is the default path. It was `/`, in
+    place of the application's own page: write `/` where that is meant.
+- **Look at values in quotes in the process environment**, such as those of `docker run --env-file`. The quotes are no
+  part of the value any more, as in Laravel. `APP_ENV="production"` was not `production` there.
 - **See that a worker takes the queue that a mailable names**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` for one with
   `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
