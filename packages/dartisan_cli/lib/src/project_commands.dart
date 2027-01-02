@@ -78,7 +78,9 @@ final class KeyGenerateCommand extends Command<int> {
     final example = File(p.join(root, '.env.example'));
     final isNew = !env.existsSync();
     final source = isNew ? example : env;
-    final content = source.existsSync() ? source.readAsStringSync() : '';
+    final content = isNew && !example.existsSync()
+        ? ''
+        : source.readAsStringSync();
     // Once, with the key in it: no `.env` without one stays behind when the
     // disk is full.
     void write(String text) {

@@ -82,6 +82,17 @@ void main() {
     expect(await disk.get('log.csv'), '1;one\n2;two \n3;three');
   });
 
+  test('adds nothing to a file that was emptied meanwhile', () async {
+    await disk.put('log.csv', '1;one');
+    await appendOnFullDisk(
+      'log.csv',
+      '2;two and more',
+      meanwhile: () =>
+          File(p.join(directory.path, 'log.csv')).writeAsStringSync(''),
+    );
+    expect(await disk.get('log.csv'), isEmpty);
+  });
+
   test('of a new file leaves nothing of it', () async {
     await appendOnFullDisk('new.csv', '1;one and more');
     await disk.append('new.csv', '1;one and more');

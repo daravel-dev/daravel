@@ -312,7 +312,8 @@ final class LocalDisk implements Utf8Disk {
     try {
       await out.setPosition(end);
       final tail = await out.read(bytes.length + 1);
-      if (tail.length > bytes.length) {
+      // None: it was emptied meanwhile, and a cut would fill it up with zeros.
+      if (tail.isEmpty || tail.length > bytes.length) {
         return;
       }
       for (var i = 0; i < tail.length; i++) {
