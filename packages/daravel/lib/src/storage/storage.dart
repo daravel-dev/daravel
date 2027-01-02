@@ -276,14 +276,53 @@ final class LocalDisk implements Utf8Disk {
     // also with other isolates and processes.
     final turns = await _appendTurn(file);
     try {
-      final needsNewline = await file.exists() && await file.length() > 0;
-      await file.writeAsString(
-        needsNewline ? '\n$contents' : contents,
-        mode: FileMode.append,
-        flush: true,
-      );
+      final out = await file.open(mode: FileMode.append);
+      try {
+        final end = await out.length();
+        final bytes = utf8.encode(end > 0 ? '\n$contents' : contents);
+        try {
+          await out.setPosition(end);
+          await out.writeFrom(bytes);
+          await out.flush();
+        } on FileSystemException {
+          // Without a turn somebody else may have written behind it.
+          if (turns != null) {
+            await _cutBack(out, end, bytes);
+          }
+          rethrow;
+        }
+      } finally {
+        await out.close();
+      }
     } finally {
       await turns?.close();
+    }
+  }
+
+  /// Takes away what a full disk let through of [bytes], written to [out],
+  /// which ended at [end] before. On that handle: a log rotator may have given
+  /// the path to another file. And only if nothing else is there: who waited
+  /// too long for a turn writes without one. Never throws: the caller rethrows
+  /// that failure.
+  static Future<void> _cutBack(
+    RandomAccessFile out,
+    int end,
+    List<int> bytes,
+  ) async {
+    try {
+      await out.setPosition(end);
+      final tail = await out.read(bytes.length + 1);
+      if (tail.length > bytes.length) {
+        return;
+      }
+      for (var i = 0; i < tail.length; i++) {
+        if (tail[i] != bytes[i]) {
+          return;
+        }
+      }
+      await out.truncate(end);
+    } on FileSystemException {
+      // As it is, then.
     }
   }
 

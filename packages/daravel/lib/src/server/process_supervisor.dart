@@ -5,8 +5,10 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/safe_directories.dart';
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import '../logging/std_file.dart';
 import 'crash_window.dart';
 import 'memory_watch.dart';
 import 'ready_timeout.dart';
@@ -733,14 +735,31 @@ final class ProcessSupervisor {
     // When nobody reads those any more the lines are lost, not the server.
     stdout.done.ignore();
     stderr.done.ignore();
-    process.stdout.listen(stdout.add, onError: (Object _) {});
-    process.stderr.listen(stderr.add, onError: (Object _) {});
+    // Another stdout in this zone is given as it is.
+    final (out, err) = overridesIo ? (null, null) : (StdFile.out, StdFile.err);
+    process.stdout.listen(_adder(stdout, out), onError: (Object _) {});
+    process.stderr.listen(_adder(stderr, err), onError: (Object _) {});
     logger.info(
       'Process $index (pid ${process.pid}) on port $port'
       '${generation == 0 ? '' : ', generation $generation'}',
     );
     return process;
   }
+
+  /// Writes to [std], which is [file] if it is one.
+  static void Function(List<int>) _adder(Stdout std, StdFile? file) =>
+      file == null
+      ? std.add
+      : (bytes) {
+          try {
+            file.write(
+              bytes,
+              tell: file == StdFile.out ? LogLineQueue.addToStderr : null,
+            );
+          } on FileSystemException {
+            // Lost; the next ones are written once they can be.
+          }
+        };
 
   /// Completes [done] once stopping and no child runs or is starting.
   void _finishIfStopped() {

@@ -6,6 +6,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
+import 'env_write.dart';
 import 'generator.dart';
 import 'source_text.dart';
 
@@ -98,7 +99,7 @@ final class EnvEncryptCommand extends Command<int> {
       stderr.writeln('No variable to encrypt in ${plain.path}');
       return 1;
     }
-    target.writeAsStringSync(encrypted);
+    writeEnvFile(target, encrypted);
     if (args['prune'] as bool) {
       plain.deleteSync();
     }
@@ -188,7 +189,8 @@ final class EnvDecryptCommand extends Command<int> {
       return 1;
     }
     try {
-      output.writeAsStringSync(
+      writeEnvFile(
+        output,
         await EnvironmentEncrypter(key).decrypt(source.readAsStringSync()),
       );
     } on DaravelException catch (error) {
