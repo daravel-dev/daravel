@@ -75,11 +75,11 @@ final class AuthConfig implements ConfigSection {
 
   /// The settings in `AUTH_*`, `JWT_*` and `SANCTUM_*`.
   factory AuthConfig.fromEnv(Env env) => AuthConfig(
-    defaultGuard: env.string('AUTH_GUARD', 'token'),
+    defaultGuard: env.filled('AUTH_GUARD') ?? 'token',
     tokenExpiration: _tokenExpiration(env),
-    tokenTable: env.string('AUTH_TOKEN_TABLE', 'personal_access_tokens'),
+    tokenTable: env.filled('AUTH_TOKEN_TABLE') ?? 'personal_access_tokens',
     tokenPrefix: env.string('SANCTUM_TOKEN_PREFIX', ''),
-    jwtSecret: env.maybeString('JWT_SECRET'),
+    jwtSecret: env.filled('JWT_SECRET'),
     jwtPreviousSecrets: _splitPreviousSecrets(
       env.maybeString('JWT_PREVIOUS_SECRETS'),
     ),

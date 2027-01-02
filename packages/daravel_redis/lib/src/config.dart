@@ -85,7 +85,10 @@ final class RedisConnectionConfig {
         'REDIS_MODE must be standalone, sentinel or cluster (got $other).',
       ),
     };
-    final host = env.string('REDIS_HOST', '127.0.0.1');
+    final host = switch (_orNull(env, 'REDIS_HOST')?.trim()) {
+      null || '' => '127.0.0.1',
+      final name => name,
+    };
     final port = env.integer('REDIS_PORT', 6379);
     final nodes = switch (env.maybeString('REDIS_NODES')) {
       final String list when list.trim().isNotEmpty => _nodes(

@@ -72,10 +72,10 @@ final class MailConfig implements ConfigSection {
         env.string('APP_ENV', 'production') == 'testing' ? 'array' : 'log',
       ),
       from: MailAddress(
-        env.string('MAIL_FROM_ADDRESS', 'hello@example.com'),
+        env.filled('MAIL_FROM_ADDRESS') ?? 'hello@example.com',
         env.string('MAIL_FROM_NAME', appName),
       ),
-      host: env.string('MAIL_HOST', '127.0.0.1'),
+      host: env.filled('MAIL_HOST') ?? '127.0.0.1',
       port: port,
       username: _orNull(env, 'MAIL_USERNAME'),
       password: _orNull(env, 'MAIL_PASSWORD'),

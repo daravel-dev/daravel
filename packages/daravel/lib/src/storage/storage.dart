@@ -818,9 +818,9 @@ final class StorageConfig implements ConfigSection {
         ? appUrl.substring(0, appUrl.length - 1)
         : appUrl;
     return StorageConfig(
-      defaultDisk: env.string('FILESYSTEM_DISK', 'local'),
-      localRoot: env.string('FILESYSTEM_LOCAL_ROOT', 'storage/app/private'),
-      publicRoot: env.string('FILESYSTEM_PUBLIC_ROOT', 'storage/app/public'),
+      defaultDisk: env.filled('FILESYSTEM_DISK') ?? 'local',
+      localRoot: env.filled('FILESYSTEM_LOCAL_ROOT') ?? 'storage/app/private',
+      publicRoot: env.filled('FILESYSTEM_PUBLIC_ROOT') ?? 'storage/app/public',
       publicUrl: env.string('FILESYSTEM_PUBLIC_URL', '$base/storage'),
       sharedDisks: {
         for (final name

@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
@@ -15,7 +16,13 @@ typedef EnvDecrypter = Future<String> Function(String contents, String key);
 ///
 /// Precedence (highest first): explicit overrides → OS environment → `.env`.
 final class Env {
-  Env._(this._values);
+  Env._(this._values) {
+    // An `APP_ENV=` that was left empty is no other environment than the
+    // default one: what only production refuses would be allowed.
+    if (_values.containsKey('APP_ENV') && filled('APP_ENV') == null) {
+      _values.remove('APP_ENV');
+    }
+  }
 
   /// Creates an [Env] from an in-memory map (tests, CLI).
   factory Env.fromMap(Map<String, String> values) => Env._(Map.of(values));
@@ -42,6 +49,9 @@ final class Env {
   /// `APP_ENV` for the overlay is taken from [overrides], the OS environment
   /// and the base file, in that order of precedence.
   ///
+  /// Quotes around a whole value of the OS environment are not part of it, as
+  /// in `env()` of Laravel: `docker run --env-file` passes them on.
+  ///
   /// Encrypted files (`.env.encrypted`, `.env.{APP_ENV}.encrypted`, written
   /// by `dartisan env:encrypt` or `php artisan env:encrypt`) are decrypted in
   /// memory with [decrypt] when one of [encryptionKeyVariables] is set, and
@@ -57,9 +67,7 @@ final class Env {
       'LARAVEL_ENV_ENCRYPTION_KEY',
     ],
   }) async {
-    final platform = includePlatform
-        ? Platform.environment
-        : const <String, String>{};
+    final platform = includePlatform ? _platform() : const <String, String>{};
     String? found;
     for (final name in encryptionKeyVariables) {
       final value = overrides[name] ?? platform[name];
@@ -98,13 +106,38 @@ final class Env {
     await loadLevel(fileName, platform);
     final appEnv =
         overrides['APP_ENV'] ?? platform['APP_ENV'] ?? values['APP_ENV'];
-    if (appEnv != null && appEnv.isNotEmpty) {
+    if (appEnv != null && !_saysNothing(appEnv)) {
       await loadLevel('$fileName.$appEnv', {...values, ...platform});
     }
     values.addAll(platform);
     values.addAll(overrides);
     return Env._(values);
   }
+
+  /// The environment of the process without the quotes around its values, and
+  /// with names in any case where they are the same, as on Windows.
+  static Map<String, String> _platform() {
+    final values = Platform.isWindows
+        ? LinkedHashMap<String, String>(
+            equals: (a, b) => a.toUpperCase() == b.toUpperCase(),
+            hashCode: (name) => name.toUpperCase().hashCode,
+          )
+        : <String, String>{};
+    Platform.environment.forEach(
+      (name, value) => values[name] = _unquoted(value),
+    );
+    return values;
+  }
+
+  static bool _saysNothing(String value) =>
+      const {'', 'null', '(null)'}.contains(value.trim().toLowerCase());
+
+  static String _unquoted(String value) =>
+      value.length > 1 &&
+          (value.startsWith('"') || value.startsWith("'")) &&
+          value.endsWith(value[0])
+      ? value.substring(1, value.length - 1)
+      : value;
 
   /// Parses dotenv [contents] as Laravel's phpdotenv does: comments, the
   /// `export` prefix, single and double quotes, the escapes `\n`, `\r`, `\t`,
@@ -317,6 +350,15 @@ final class Env {
 
   /// Whether [key] is defined (possibly with an empty value).
   bool has(String key) => _values.containsKey(key);
+
+  /// The value of [key], or `null` when it says nothing: not set, blank, or
+  /// what `env()` of Laravel reads as null. For a setting whose empty line
+  /// can only mean its default.
+  @internal
+  String? filled(String key) {
+    final value = _values[key];
+    return value == null || _saysNothing(value) ? null : value;
+  }
 
   /// The raw value of [key], or `null`.
   String? maybeString(String key) => _values[key];

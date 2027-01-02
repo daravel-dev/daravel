@@ -58,8 +58,8 @@ final class BroadcastConfig implements ConfigSection {
     final connection = env.string('BROADCAST_CONNECTION', 'daravel');
     final pusher = connection == 'pusher';
     String? read(String name) =>
-        env.maybeString(pusher ? 'PUSHER_$name' : 'REVERB_$name');
-    final cluster = env.maybeString('PUSHER_APP_CLUSTER');
+        env.filled(pusher ? 'PUSHER_$name' : 'REVERB_$name');
+    final cluster = env.filled('PUSHER_APP_CLUSTER');
     final scheme = read('SCHEME') ?? 'https';
     // Each of these with 0 is a timer without a pause, or a limit that never
     // applies.
@@ -155,7 +155,7 @@ final class BroadcastConfig implements ConfigSection {
         'REVERB_SCALING_RECONCILE',
         const Duration(seconds: 30),
       ),
-      serverId: env.maybeString('REVERB_SERVER_ID'),
+      serverId: env.filled('REVERB_SERVER_ID'),
     );
   }
 
