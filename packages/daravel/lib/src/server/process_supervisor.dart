@@ -749,7 +749,10 @@ final class ProcessSupervisor {
       ? std.add
       : (bytes) {
           try {
-            file.write(bytes);
+            file.write(
+              bytes,
+              tell: file == StdFile.out ? LogLineQueue.addToStderr : null,
+            );
           } on FileSystemException {
             // Lost; the next ones are written once they can be.
           }

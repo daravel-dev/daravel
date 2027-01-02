@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -40,9 +39,9 @@ final class StdFile {
   bool _hasFailed = false;
 
   /// Writes [bytes] where the output is now, as `print` does, or throws a
-  /// [FileSystemException], which for [out] is told on stderr. At once: that is
-  /// a copy to the memory of the system, as a rule.
-  void write(List<int> bytes) {
+  /// [FileSystemException]. At once: that is a copy to the memory of the system,
+  /// as a rule. [tell] gets a line for the operator, once a minute at most.
+  void write(List<int> bytes, {void Function(String line)? tell}) {
     final end = bytes.length + 1;
     final buffer = malloc<Uint8>(end);
     try {
@@ -54,7 +53,7 @@ final class StdFile {
       while (at < end) {
         final written = _write(_descriptor, buffer + at, end - at);
         if (written <= 0) {
-          _fail();
+          _fail(tell);
         }
         at += written;
         _isInLine = buffer[at - 1] != _newline;
@@ -65,7 +64,7 @@ final class StdFile {
     }
   }
 
-  Never _fail() {
+  Never _fail(void Function(String line)? tell) {
     final isNews =
         !_sinceFailure.isRunning ||
         _sinceFailure.elapsed > const Duration(minutes: 1);
@@ -73,21 +72,11 @@ final class StdFile {
     _sinceFailure
       ..reset()
       ..start();
-    if (isNews && _descriptor == 1) {
-      const message =
-          '[daravel] Cannot write to the file of stdout: is its disk full? '
-          'Log lines are dropped until it can be written.';
-      try {
-        if (err case final file?) {
-          file.write(utf8.encode('$message\n'));
-        } else {
-          stderr
-            ..writeln(message)
-            ..done.ignore();
-        }
-      } on Object {
-        // Nowhere left to say it.
-      }
+    if (isNews) {
+      tell?.call(
+        '[daravel] Cannot write to the file of stdout: is its disk full? '
+        'Log lines are dropped until it can be written.',
+      );
     }
     throw const FileSystemException('The output cannot be written');
   }

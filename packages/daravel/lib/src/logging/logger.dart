@@ -199,6 +199,11 @@ final class LogLineQueue {
   static int get droppedTotal => _droppedTotal;
   static int _droppedTotal = 0;
 
+  /// Adds [line] to those that the loggers of this isolate have for stderr:
+  /// nobody waits for a pipe that is not drained.
+  @internal
+  static void addToStderr(String line) => _stdQueue(true).add(line);
+
   final Future<void> Function(Uint8List bytes, Object? target) _write;
 
   /// The most bytes waiting before lines are dropped.
@@ -321,7 +326,11 @@ final Map<int, LogLineQueue> _stdQueues = <int, LogLineQueue>{};
 LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
   final label = error ? 'stderr' : 'stdout';
   if (error ? StdFile.err : StdFile.out case final file?) {
-    return LogLineQueue((bytes, _) async => file.write(bytes), label: label);
+    return LogLineQueue(
+      (bytes, _) async =>
+          file.write(bytes, tell: error ? null : LogLineQueue.addToStderr),
+      label: label,
+    );
   }
   // What is written there without this queue fails `done` too, when nobody
   // reads it any more: the isolate would end with an uncaught error.
@@ -367,9 +376,9 @@ void Function(String line) _lineWriter(
 }
 
 Future<void> _flushStd() async {
-  for (final queue in _stdQueues.values) {
-    await queue.flush(const Duration(seconds: 5));
-  }
+  // In this order: what fails for stdout is told on stderr.
+  await _stdQueues[1]?.flush(const Duration(seconds: 5));
+  await _stdQueues[2]?.flush(const Duration(seconds: 5));
 }
 
 /// Human-readable lines; warnings and above go to [err].
