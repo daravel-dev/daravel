@@ -80,8 +80,10 @@ void main() {
       if (!ends.contains(end)) {
         expect(await unzip(inPieces(body.sublist(0, end))), isNull);
       }
-      // No byte of it can begin a part.
+      // No byte of it can begin a part. Zeros alone, which fill up a block for
+      // gunzip, may pass behind a part of nothing: nothing of the body is lost.
       final behind = [for (var i = r.nextInt(30); i >= 0; i--) r.nextInt(31)];
+      if (behind.every((byte) => byte == 0)) behind.add(1);
       final read = unzip(inPieces([...body, ...behind]));
       expect(
         await read.onError<FormatException>((_, _) => null),

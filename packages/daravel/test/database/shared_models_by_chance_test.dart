@@ -67,14 +67,26 @@ final class _Twin {
       if (!original.containsKey(key) || original[key] != value) key: value,
   };
 
-  Map<String, Object?> get json => {
-    for (final MapEntry(:key, :value) in attributes.entries)
-      if (!hidden.contains(key))
-        key: key == 'tags' && value != null
-            ? jsonDecode(value as String)
-            : value,
-    if (hasMate) 'mate': mate?.json,
-  };
+  bool _isBeingWritten = false;
+
+  /// A model that is met again within itself, by a circle of mates, is its
+  /// attributes alone, as in Laravel.
+  Map<String, Object?> get json {
+    final isAgain = _isBeingWritten;
+    _isBeingWritten = true;
+    try {
+      return {
+        for (final MapEntry(:key, :value) in attributes.entries)
+          if (!hidden.contains(key))
+            key: key == 'tags' && value != null
+                ? jsonDecode(value as String)
+                : value,
+        if (hasMate && !isAgain) 'mate': mate?.json,
+      };
+    } finally {
+      _isBeingWritten = isAgain;
+    }
+  }
 }
 
 /// Runs [write], unless nobody may write there.
@@ -208,9 +220,8 @@ final class _Program {
           ..hasMate = twin.hasMate
           ..mate = twin.mate;
         add(model.replicate() as _Note, copy);
-      case 10 when at < models.length - 1:
-        // A later one, so that no two of them are each other's.
-        final other = at + 1 + r.nextInt(models.length - at - 1);
+      case 10:
+        final other = r.nextInt(models.length);
         note('has the mate #$other');
         model.setRelation('mate', models[other]);
         twin
