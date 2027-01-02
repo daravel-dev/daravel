@@ -13,6 +13,13 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.37.0. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.38.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses and run `dart pub upgrade`. 1.38 requires Dart 3.14 or later, as 1.37 does.
+
+1.38 costs each request less work, goes on answering in a storm of requests, and no longer fails every waiting job when Redis or the database is away for a moment. What a deployment gets wrong is named at the start: a store or a mailer with a mistyped name, a number that is none, a second server beside the first. `dartisan down` holds the queue workers and the scheduler as well, as in Laravel, with `--force` for a worker that goes on all the same.
+
+Look at these first when you upgrade. A queued mailable that names a `queue` or `connection` of its own goes there now: see that a worker takes it. A `Cast.enumeration` attribute that is set to a value its enum does not have is an error. `dartisan down` in a deploy script holds workers and scheduled tasks too. With `APP_PROCESSES` above 1 or `SERVER_SWAP=true` the old server must stop before the new one starts, unless `serve:swap` does it. Many settings that are empty or `null` in `.env` are their default now, and some values stop the start. On PostgreSQL `Schema.drop` is refused while a view or a foreign key of another table needs the table. Restart the server with the first deploy of 1.38, also where a deploy swaps it otherwise. "Upgrading to 1.38" in the guide goes through all of it, with a search for most.
+
+
 ### Added
 
 ### Changed
