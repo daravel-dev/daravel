@@ -83,6 +83,20 @@ void main() {
     expect(file('.env.encrypted').existsSync(), isFalse);
   });
 
+  test('key:generate leaves no .env without a key where there was '
+      'none', () async {
+    const example = 'APP_KEY=\nDB_CONNECTION=sqlite\n';
+    file('.env.example').writeAsStringSync(example);
+    await expectLater(run(['key:generate'], room: example.length + 9), isFull);
+    expect(file('.env').existsSync(), isFalse);
+
+    expect(await run(['key:generate']), 0);
+    expect(
+      file('.env').readAsStringSync(),
+      matches(r'^APP_KEY=base64:\S{44}\nDB_CONNECTION=sqlite\n$'),
+    );
+  });
+
   test('key:generate makes no .env of a part of the example', () async {
     const example = 'APP_KEY=\nDB_CONNECTION=sqlite\n';
     file('.env.example').writeAsStringSync(example);

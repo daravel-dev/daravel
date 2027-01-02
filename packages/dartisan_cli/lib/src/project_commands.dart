@@ -75,21 +75,31 @@ final class KeyGenerateCommand extends Command<int> {
     }
     final root = ProjectPaths.locate().root;
     final env = File(p.join(root, '.env'));
-    if (!env.existsSync()) {
-      final example = File(p.join(root, '.env.example'));
-      writeEnvFile(env, example.existsSync() ? example.readAsStringSync() : '');
-      stdout.writeln('Created .env from .env.example.');
+    final example = File(p.join(root, '.env.example'));
+    final isNew = !env.existsSync();
+    final source = isNew ? example : env;
+    final content = source.existsSync() ? source.readAsStringSync() : '';
+    // Once, with the key in it: no `.env` without one stays behind when the
+    // disk is full.
+    void write(String text) {
+      writeEnvFile(env, text);
+      if (isNew) {
+        stdout.writeln('Created .env from .env.example.');
+      }
     }
-    final content = env.readAsStringSync();
+
     final current = parseEnvKeys(content)['APP_KEY'] ?? '';
     if (current.isNotEmpty && !(argResults!['force'] as bool)) {
+      if (isNew) {
+        write(content);
+      }
       stderr.writeln(
         'APP_KEY is already set. Rotating it invalidates encrypted values, '
         'JWTs and signed URLs; re-run with --force to replace it.',
       );
       return 1;
     }
-    writeEnvFile(env, setEnvValue(content, 'APP_KEY', key));
+    write(setEnvValue(content, 'APP_KEY', key));
     stdout.writeln('Application key set successfully.');
     return 0;
   }
