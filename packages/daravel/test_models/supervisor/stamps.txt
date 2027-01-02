@@ -6,7 +6,7 @@ packages/daravel/lib/src/server/process_supervisor.dart
   e3559954ea35 ProcessSupervisor._tellTakenOver: Stop.Resolve
   7c0570ccc4b4 ProcessSupervisor._askToHear: Stop.Resolve
   cee6f7ace1a2 ProcessSupervisor._accepts: Stop.Launch Stop.Respawn
-  e006577ae269 ProcessSupervisor._launch: Stop.Launch Stop.Registered Stop.Respawn Stop.Started
+  ffdf1434d603 ProcessSupervisor._launch: Stop.Launch Stop.Registered Stop.Respawn Stop.Started
   025c8ca10650 ProcessSupervisor._retire: Stop.Retire
   433f7946168d ProcessSupervisor._onExit: Stop.Exit Stop.Retire Stop.Drained
   1e3ba885a9ad ProcessSupervisor._crashed: Stop.Exit
