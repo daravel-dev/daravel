@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
@@ -66,9 +67,7 @@ final class Env {
       'LARAVEL_ENV_ENCRYPTION_KEY',
     ],
   }) async {
-    final platform = includePlatform
-        ? Platform.environment
-        : const <String, String>{};
+    final platform = includePlatform ? _platform() : const <String, String>{};
     String? found;
     for (final name in encryptionKeyVariables) {
       final value = overrides[name] ?? platform[name];
@@ -105,18 +104,33 @@ final class Env {
     }
 
     await loadLevel(fileName, platform);
-    final fromPlatform = platform['APP_ENV'];
     final appEnv =
-        overrides['APP_ENV'] ??
-        (fromPlatform == null ? null : _unquoted(fromPlatform)) ??
-        values['APP_ENV'];
-    if (appEnv != null && appEnv.isNotEmpty) {
+        overrides['APP_ENV'] ?? platform['APP_ENV'] ?? values['APP_ENV'];
+    if (appEnv != null && !_saysNothing(appEnv)) {
       await loadLevel('$fileName.$appEnv', {...values, ...platform});
     }
-    platform.forEach((name, value) => values[name] = _unquoted(value));
+    values.addAll(platform);
     values.addAll(overrides);
     return Env._(values);
   }
+
+  /// The environment of the process without the quotes around its values, and
+  /// with names in any case where they are the same, as on Windows.
+  static Map<String, String> _platform() {
+    final values = Platform.isWindows
+        ? LinkedHashMap<String, String>(
+            equals: (a, b) => a.toUpperCase() == b.toUpperCase(),
+            hashCode: (name) => name.toUpperCase().hashCode,
+          )
+        : <String, String>{};
+    Platform.environment.forEach(
+      (name, value) => values[name] = _unquoted(value),
+    );
+    return values;
+  }
+
+  static bool _saysNothing(String value) =>
+      const {'', 'null', '(null)'}.contains(value.trim().toLowerCase());
 
   static String _unquoted(String value) =>
       value.length > 1 &&
@@ -343,10 +357,7 @@ final class Env {
   @internal
   String? filled(String key) {
     final value = _values[key];
-    return value == null ||
-            const {'', 'null', '(null)'}.contains(value.trim().toLowerCase())
-        ? null
-        : value;
+    return value == null || _saysNothing(value) ? null : value;
   }
 
   /// The raw value of [key], or `null`.
