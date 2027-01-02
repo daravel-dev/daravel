@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/safe_directories.dart';
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
 import '../logging/std_file.dart';
@@ -734,8 +735,10 @@ final class ProcessSupervisor {
     // When nobody reads those any more the lines are lost, not the server.
     stdout.done.ignore();
     stderr.done.ignore();
-    process.stdout.listen(_adder(stdout, StdFile.out), onError: (Object _) {});
-    process.stderr.listen(_adder(stderr, StdFile.err), onError: (Object _) {});
+    // Another stdout in this zone is given as it is.
+    final (out, err) = overridesIo ? (null, null) : (StdFile.out, StdFile.err);
+    process.stdout.listen(_adder(stdout, out), onError: (Object _) {});
+    process.stderr.listen(_adder(stderr, err), onError: (Object _) {});
     logger.info(
       'Process $index (pid ${process.pid}) on port $port'
       '${generation == 0 ? '' : ', generation $generation'}',
