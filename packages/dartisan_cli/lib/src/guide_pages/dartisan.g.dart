@@ -181,8 +181,10 @@ whose own CLI is older than the commands. Read the
 before moving to a new minor version.
 
 When it is done, `upgrade` lists what to look at in the project before a
-deploy, such as a file that names an API the new version removed, or for 1.37 one that
-calls `truncate()` and a migration whose key was not made. It knows
+deploy, such as a file that names an API the new version removed, for 1.37 one that
+calls `truncate()` and a migration whose key was not made, or for 1.38 a queued mailable
+that names its queue and a deploy script with `dartisan down` (since 1.38.0 it reads shell
+scripts, CI and container files, units and `.env` files too). It knows
 the notes of its own version: run `dartisan self-update` first to get those
 of the latest release. `dart fix --apply` then makes the changes that are
 mechanical, and `dart analyze` finds the rest.
@@ -224,7 +226,7 @@ mechanical, and `dart analyze` finds the rest.
 
 | Command | What it does |
 | :-- | :-- |
-| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB |
+| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty] [--force]` | Processes jobs; stops after the current job on `SIGTERM`; `--memory=128` stops it (exit code 12) once it uses that many MB; waits while the application is [down](deployment.md#maintenance-mode), unless `--force` |
 | `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Failed jobs; `queue:prune-failed` deletes those that failed more than `--hours` ago ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Deletes old rows of Laravel's `job_batches`: finished batches, and with the options unfinished and cancelled ones ([Queues](background.md#pruning-failed-jobs-and-batches)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Queue control |

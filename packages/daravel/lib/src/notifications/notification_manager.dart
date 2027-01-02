@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
@@ -219,12 +221,21 @@ final class DatabaseNotification {
     : id = '${row['id']}',
       type = '${row['type']}',
       data = switch (row['data']) {
-        final String text => (jsonDecode(text) as Map).cast<String, Object?>(),
-        final Map<Object?, Object?> map => map.cast<String, Object?>(),
-        _ => const <String, Object?>{},
+        final String text => _data(jsonDecode(text)),
+        final value => _data(value),
       },
       readAt = _date(row['read_at']),
       createdAt = _date(row['created_at']);
+
+  /// Laravel writes an array without keys as a list, an empty one as `[]`:
+  /// its numbers are the names here. Anything but these is no data.
+  static Map<String, Object?> _data(Object? value) => switch (value) {
+    final List<Object?> list => {
+      for (final (index, item) in list.indexed) '$index': item,
+    },
+    final Map<Object?, Object?> map => map.cast<String, Object?>(),
+    _ => const {},
+  };
 
   /// The notification's UUID.
   final String id;
@@ -470,6 +481,14 @@ final class NotificationManager {
 
   /// Undoes `fake()`.
   void restore() => _fake = null;
+
+  /// The fake in place, or null.
+  @internal
+  NotificationFake? get faked => _fake;
+
+  /// Puts [fake] in place, one that was there before (`refreshDatabase`).
+  @internal
+  set faked(NotificationFake? fake) => _fake = fake;
 }
 
 /// The job that delivers a queued notification on a queueable channel
@@ -636,5 +655,5 @@ final class CreateNotificationsTable extends Migration {
   /// made, so the notifications in it need not be this application's.
   @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropUnlessFilled(NotificationManager.table);
+      schema.dropUnlessFilled(NotificationManager.table, by: name);
 }

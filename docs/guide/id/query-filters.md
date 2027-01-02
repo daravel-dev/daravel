@@ -140,7 +140,7 @@ Map<String, List<String>> get allowedWithColumns => {
 ```
 
 ## Filter
-<!-- sha256:ab4dedb21cfa -->
+<!-- sha256:86a2fe8aafcb -->
 
 | Filter | SQL |
 | :-- | :-- |
@@ -161,9 +161,14 @@ Map<String, List<String>> get allowedWithColumns => {
 | `Filter.macro('name')` | Tipe yang didaftarkan dengan `FilterMacroRegistry.register` |
 
 Masing-masing menerima `.alias('q')`, `.withDefault(value)`, dan
-`.required()`; dua yang pertama tidak berpengaruh pada `range` dan
-`dateRange`. Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari
-keyword Dart.
+`.required()`. Dengan alias, filter tidak lagi membaca nama yang dideklarasikan;
+`range` dengan alias `v` membaca `v_min` dan `v_max`. `dateRange`
+menamai parameternya sendiri, jadi alias tidak berpengaruh di sana. Default
+keduanya adalah list berisi dua batas, untuk request tanpa satu pun batas, dan
+`null` membiarkan satu batas terbuka:
+`Filter.range().withDefault([100, null])`. Dengan `.required()`, salah satu
+batas harus ada; nama yang dideklarasikan saja (`?views=1`) tidak cukup.
+Nama dengan garis bawah (`enum_`, `in_`, `null_`) menghindari keyword Dart.
 
 Dengan kedua batas, `Filter.dateRange()` membandingkan dengan awal hari
 terakhir, seperti `BETWEEN`: kirim batas akhir beserta jamnya agar hari itu
@@ -216,12 +221,14 @@ melempar error, sedangkan `Filter.scope` tetap melewatinya. `sortScope` yang tid
 didefinisikan model selalu melempar error, pada sort pertama.
 
 ## Validasi, dokumentasi, dan audit
-<!-- sha256:bc6e5bd5d7e4 -->
+<!-- sha256:a3f3b62a33cf -->
 
 `PostQueryFilter().validationRules` memberi form request aturan untuk
 parameter listing dan setiap filter (`HasQueryFilterRules` dari
 laravel-teorion); `openApiParameters` mendeskripsikannya untuk referensi
-API.
+API. Sebuah range tercantum dengan kedua batasnya (`views_min`, `views_max`);
+filter yang Anda deklarasikan dengan nama salah satunya menggantikan
+keterangan untuk parameter itu.
 
 Dengan `TEORION_AUDIT_ENABLED=true`, setiap listing mengirim `QueryAudited`
 berisi fingerprint (SHA-256 dari filter, model, dan parameter request, tanpa

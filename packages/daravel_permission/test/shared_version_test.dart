@@ -47,10 +47,41 @@ final class SwitchedStore implements CacheStore {
   /// While true, a write fails for its caller and is kept in [late], as a
   /// command that timed out but reaches the server afterwards.
   bool timesOut = false;
+
+  /// The key that is neither written nor forgotten: the store fails for one of
+  /// two writes, or for [refusesAll].
+  String? refuses;
+  Set<String> refusesAll = const {};
+
+  /// The key whose write has no answer until [goesOn].
+  String? hangs;
+  bool waits = false;
+  final Completer<void> goesOn = Completer<void>();
+
+  /// Done when that write has its answer, or has failed.
+  final Completer<void> answered = Completer<void>();
+
+  /// The key whose write is done at once, and answered with [goesOn].
+  String? answersLate;
   final List<Future<void> Function()> late = [];
 
-  Future<T> _write<T>(Future<T> Function() run) {
+  Future<T> _write<T>(Future<T> Function() run, [String? key]) {
     writes++;
+    if (key != null && (key == refuses || refusesAll.contains(key))) {
+      throw SocketException('Not $key');
+    }
+    if (key != null && key == hangs) {
+      waits = true;
+      return goesOn.future
+          .then((_) {
+            hangs = null;
+            return _write(run, key);
+          })
+          .whenComplete(answered.complete);
+    }
+    if (key != null && key == answersLate) {
+      return run().then((done) => goesOn.future.then((_) => done));
+    }
     if (down) {
       throw const SocketException('The store is down');
     }
@@ -89,10 +120,10 @@ final class SwitchedStore implements CacheStore {
 
   @override
   Future<void> forever(String key, Object? value) =>
-      _write(() => _store.forever(key, value));
+      _write(() => _store.forever(key, value), key);
 
   @override
-  Future<bool> forget(String key) => _write(() => _store.forget(key));
+  Future<bool> forget(String key) => _write(() => _store.forget(key), key);
 
   @override
   Future<void> flush() => _write(_store.flush);
@@ -118,6 +149,7 @@ void main() {
     String cacheStore = 'database',
     SwitchedStore? shared,
     CoordinatorChannel? coordinator,
+    LogLevel logs = LogLevel.emergency,
     Map<String, String> env = const {},
     void Function(_LosingSqlite driver)? losing,
   }) async {
@@ -167,7 +199,7 @@ void main() {
             ]);
           },
         )
-        .withLogLevel(LogLevel.emergency)
+        .withLogLevel(logs)
         .create();
     if (coordinator != null) {
       app.coordinator = coordinator;
@@ -228,6 +260,256 @@ void main() {
       expect(await admin(b), 403);
     });
   }
+
+  test('a change drops the list that a Laravel application on the same cache '
+      'keeps for a day', () async {
+    final a = await server(cacheStore: 'database');
+    await seed(a);
+    await a.run(() async {
+      final kept = DB
+          .table('cache')
+          .where('key', '${Cache.store().prefix}spatie.permission.cache');
+      Future<void> laravelKeeps() => DB.table('cache').insert({
+        'key': '${Cache.store().prefix}spatie.permission.cache',
+        'value': 'a:0:{}',
+        'expiration': 2000000000,
+      });
+      await laravelKeeps();
+      await Permission.findOrCreate('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'a new permission');
+      await laravelKeeps();
+      await (await Role.findByName('other')).givePermissionTo('posts.edit');
+      expect(await kept.exists(), isFalse, reason: 'one given to a role');
+    });
+  });
+
+  group('of the list that Laravel keeps and the version of the others, one '
+      'that cannot be written does not hold up the other:', () {
+    late SwitchedStore shared;
+    late Application a;
+    late String list;
+
+    setUp(() async {
+      shared = SwitchedStore();
+      a = await server(shared: shared);
+      await seed(a);
+      list = await a.run(
+        () async => '${Cache.store().prefix}spatie.permission.cache',
+      );
+      await shared.forever(list, 'a:0:{}');
+    });
+
+    /// Until the list is gone, however long that takes.
+    Future<void> gone() async {
+      while (await shared.get(list) != null) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    test('the list, which goes later without anybody asking', () async {
+      final b = await server(shared: shared);
+      expect(await admin(b), 200);
+      shared.refuses = list;
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      await nextRead();
+      expect(await admin(b), 403, reason: 'the other server was told');
+      expect(await shared.get(list), isNotNull);
+
+      shared.refuses = null;
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('the list, which is not waited for once the application has shut '
+        'down', () async {
+      const task = "Laravel's list of permissions";
+      final tasks = a.container.make<DetachedTasks>();
+      shared.refuses = list;
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      expect(tasks.names, contains(task));
+      await a.shutdown();
+      expect(tasks.names, isNot(contains(task)));
+    });
+
+    test('the list, which goes too when its isolate has ended before the '
+        'store is back', () async {
+      final channel = LocalCoordinatorChannel(createStandardCoordinator());
+      final one = await server(shared: shared, coordinator: channel);
+      final other = await server(shared: shared, coordinator: channel);
+      expect(await admin(other), 200);
+      shared.down = true;
+      await expectLater(revoke(one), throwsA(isA<SocketException>()));
+      while (await admin(other) != 403) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await one.shutdown();
+      shared.down = false;
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('the list, which Laravel read again between two changes: the late '
+        'answer to the first does not stand for the second', () async {
+      shared.answersLate = list;
+      final first = revoke(a);
+      await gone();
+      shared.answersLate = null;
+      await shared.forever(list, 'a:0:{}');
+      shared.refuses = list;
+      await expectLater(revoke(a, id: 2), throwsA(isA<SocketException>()));
+      shared.goesOn.complete();
+      await first;
+      expect(await shared.get(list), isNotNull);
+
+      shared.refuses = null;
+      await gone();
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    for (final (moment, during) in [
+      ('between two tries', false),
+      ('during one', true),
+    ]) {
+      test('the list, which a registrar closed $moment does not try '
+          'again', () async {
+        await a.run(() async {
+          final registrar = PermissionRegistrar(
+            PermissionRegistrar.current.config,
+            Cache.store,
+          );
+          final tasks = a.container.make<DetachedTasks>();
+          bool triesOn() =>
+              tasks.names.contains("Laravel's list of permissions");
+          during ? shared.hangs = list : shared.refuses = list;
+          final change = expectLater(
+            registrar.forgetCachedPermissions(),
+            throwsA(isA<SocketException>()),
+          );
+          if (during) {
+            while (!shared.waits) {
+              await Future<void>.delayed(Duration.zero);
+            }
+            await registrar.close();
+            shared.refuses = list;
+            shared.goesOn.complete();
+            await change;
+          } else {
+            await change;
+            expect(triesOn(), isTrue);
+            await registrar.close();
+          }
+          expect(triesOn(), isFalse);
+        });
+      });
+    }
+
+    test('the list, which is given up after an hour with a line in the '
+        'log', () async {
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      final b = await server(shared: shared, logs: LogLevel.warning);
+      await b.run(() async {
+        final registrar = PermissionRegistrar(
+          PermissionRegistrar.current.config,
+          Cache.store,
+          wallClock: () => wall,
+        );
+        final spy = Log.spy();
+        List<Object> lines() =>
+            spy.matching(LogLevel.warning, 'Permission: the list');
+        shared.refuses = list;
+        await expectLater(
+          registrar.forgetCachedPermissions(),
+          throwsA(isA<SocketException>()),
+        );
+        expect(lines(), isEmpty);
+        wall = wall.add(const Duration(hours: 1));
+        while (lines().isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(lines(), hasLength(1));
+      });
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('the list, where a late failure of a try for an older change leaves '
+        'the tries for a newer one', () async {
+      var wall = DateTime.utc(2026, 12, 14, 9);
+      final b = await server(shared: shared, logs: LogLevel.warning);
+      await b.run(() async {
+        final registrar = PermissionRegistrar(
+          PermissionRegistrar.current.config,
+          Cache.store,
+          wallClock: () => wall,
+        );
+        addTearDown(registrar.close);
+        final spy = Log.spy();
+        Future<void> change() => expectLater(
+          registrar.forgetCachedPermissions(),
+          throwsA(isA<SocketException>()),
+        );
+        shared.refuses = list;
+        await change();
+        // Its next try has no answer yet when the newer change fails.
+        shared
+          ..refuses = null
+          ..hangs = list;
+        while (!shared.waits) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        wall = wall.add(const Duration(minutes: 59));
+        shared
+          ..hangs = null
+          ..refuses = list;
+        await change();
+        shared.goesOn.complete();
+        // The older one fails while its own hour is not over yet. What the
+        // registrar does about it follows in the same turn of the event loop.
+        await shared.answered.future;
+        await pumpEventQueue();
+        // Now it is, and that of the newer one is not.
+        wall = wall.add(const Duration(minutes: 2));
+        await Future<void>.delayed(const Duration(milliseconds: 2500));
+        expect(spy.matching(LogLevel.warning, 'Permission: the list'), isEmpty);
+        shared.refuses = null;
+        await gone();
+      });
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('both, of which the version is told', () async {
+      final key = await a.run(() async => '${Cache.store().prefix}$versionKey');
+      shared.refusesAll = {list, key};
+      await expectLater(
+        revoke(a),
+        throwsA(
+          isA<SocketException>().having(
+            (error) => error.message,
+            'message',
+            contains(key),
+          ),
+        ),
+      );
+    });
+
+    test('the version, which has no answer', () async {
+      shared.hangs = await a.run(
+        () async => '${Cache.store().prefix}$versionKey',
+      );
+      final revoked = revoke(a);
+      await gone();
+      shared.goesOn.complete();
+      await revoked;
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
+    test('the version', () async {
+      final before = await version(a);
+      shared.refuses = await a.run(
+        () async => '${Cache.store().prefix}$versionKey',
+      );
+      await expectLater(revoke(a), throwsA(isA<SocketException>()));
+      expect(await shared.get(list), isNull);
+
+      shared.refuses = null;
+      await nextRead();
+      expect(await admin(a), 403);
+      expect(await version(a), isNot(before));
+    });
+  });
 
   test('a COMMIT without an answer while the store is down too leaves no '
       'uncaught error, and is told once the store is back', () async {

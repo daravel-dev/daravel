@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -17,6 +18,15 @@ void main() {
         environment: const {},
       ),
       'Error: Bad state: no queue',
+    );
+    expect(
+      commandFailureReport(
+        const SocketException('Failed to create server socket', port: 8000),
+        trace,
+        const [],
+        environment: const {},
+      ),
+      'Error: Failed to create server socket, port = 8000',
     );
     expect(
       commandFailureReport(

@@ -101,6 +101,7 @@ final class ScheduledTask {
   bool _onOneServer = false;
   List<String>? _environments;
   bool _background = false;
+  bool _evenInMaintenanceMode = false;
 
   /// Display name (defaults to a description of the action).
   String get name => _name ?? _describe();
@@ -146,6 +147,9 @@ final class ScheduledTask {
 
   /// Whether the task skips a run while the previous one is running.
   bool get overlapProtected => _withoutOverlapping != null;
+
+  /// Whether the task runs while the application is down.
+  bool get runsInMaintenanceMode => _evenInMaintenanceMode;
 
   /// Whether only one server runs it.
   bool get singleServer => _onOneServer;
@@ -464,6 +468,10 @@ final class ScheduledTask {
   /// Does not await the task (the scheduler loop moves on).
   ScheduledTask runInBackground() => this.._background = true;
 
+  /// Runs in maintenance mode too (`dartisan down`), when every other task
+  /// is skipped.
+  ScheduledTask evenInMaintenanceMode() => this.._evenInMaintenanceMode = true;
+
   /// Calls [hook] before every run.
   ScheduledTask before(FutureOr<void> Function() hook) =>
       this.._before.add(hook);
@@ -698,6 +706,7 @@ final class Scheduler {
     this.container,
     this.signalStore,
     this.onResult,
+    this.isDownForMaintenance,
     DateTime Function()? clock,
   }) : _clock = clock ?? _utcNow,
        _readsClock = clock == null;
@@ -738,6 +747,14 @@ final class Scheduler {
   /// is dispatched ([TaskRunResult.background]). [run] still returns them
   /// all. A callback that throws is logged.
   final void Function(TaskRunResult result)? onResult;
+
+  /// Whether the application is in maintenance mode (`dartisan down`): a
+  /// task that is due then is skipped (`ScheduledTaskSkipped` with reason
+  /// `maintenance`) unless it has [ScheduledTask.evenInMaintenanceMode].
+  /// Every due task runs when null, and [runTask] never asks. While this fails,
+  /// or has no answer within ten seconds, what it said last holds; the
+  /// application counts as down before its first answer.
+  final Future<bool> Function()? isDownForMaintenance;
 
   /// What the last drain gave up on ([work] once stopped, [finish]): the
   /// task executions still running when it ended, with their overlap locks
@@ -950,19 +967,22 @@ final class Scheduler {
   }
 
   /// [run]. With [notes], each minute task is noted there as it begins, and
-  /// one that is noted already is left out. [simulated]: [_isSimulated].
+  /// one that is noted already is skipped. [simulated]: [_isSimulated].
   Future<List<TaskRunResult>> _run(
     DateTime? now, {
     _MinuteNotes? notes,
     bool simulated = false,
   }) async {
+    final look = _MaintenanceLook();
     final at = (now ?? _clock()).toUtc();
     final serverUntil = _serverLockEnd(at, simulated: simulated);
     final repeating = [
       for (final task in schedule.tasks)
         if (task.isRepeatable && task.isDue(at)) task,
     ];
-    final repeats = repeating.isEmpty || _stop ? null : _repeat(repeating, at);
+    final repeats = repeating.isEmpty || _stop
+        ? null
+        : _repeat(repeating, at, look);
     final results = <TaskRunResult>[];
     for (final task in schedule.tasks) {
       if (task.isRepeatable || !task.isDue(at)) {
@@ -972,17 +992,20 @@ final class Scheduler {
         break;
       }
       if (notes != null && await notes.hasBegun(task)) {
+        results.add(_reported(await _skipped(task, _another)));
         continue;
       }
       TaskRunResult result;
       try {
-        result = await _runTask(
-          task,
-          at,
-          serverUntil: serverUntil,
-          hasBegun: () async => await notes?.hasBegun(task) ?? false,
-          starting: () => notes?.begin(task),
-        );
+        result = await _isHeld(task, look)
+            ? await _skipped(task, 'maintenance')
+            : await _runTask(
+                task,
+                at,
+                serverUntil: serverUntil,
+                hasBegun: () async => await notes?.hasBegun(task) ?? false,
+                starting: () => notes?.begin(task),
+              );
       } on Object catch (error, stackTrace) {
         result = await _couldNotStart(task, error, stackTrace);
       }
@@ -995,6 +1018,9 @@ final class Scheduler {
     }
     return results;
   }
+
+  /// Why a task is skipped that another scheduler has begun in this minute.
+  static const String _another = 'another scheduler';
 
   /// [result], once given to [onResult].
   TaskRunResult _reported(TaskRunResult result) {
@@ -1031,6 +1057,7 @@ final class Scheduler {
   Future<List<TaskRunResult>> _repeat(
     List<ScheduledTask> tasks,
     DateTime at,
+    _MaintenanceLook look,
   ) async {
     final start = _minuteStart(at);
     final end = start.add(_minute);
@@ -1080,7 +1107,7 @@ final class Scheduler {
           outcomes.add(_skipped(task, 'overlap').then(_reported));
           continue;
         }
-        outcomes.add(_tick(task, at, start, servers));
+        outcomes.add(_tick(task, at, start, servers, look));
       }
       DateTime? wake;
       for (final task in tasks) {
@@ -1163,6 +1190,7 @@ final class Scheduler {
     DateTime at,
     DateTime minute,
     Map<ScheduledTask, bool> servers,
+    _MaintenanceLook look,
   ) {
     final busy = _Tick(minute);
     _busy[task] = busy;
@@ -1179,6 +1207,10 @@ final class Scheduler {
 
     Future<TaskRunResult> body() async {
       try {
+        if (await _isHeld(task, look)) {
+          release();
+          return await _skipped(task, 'maintenance');
+        }
         final begun = await _begin(
           task,
           at,
@@ -1208,6 +1240,36 @@ final class Scheduler {
 
     return body().then(_reported);
   }
+
+  /// Whether maintenance mode holds [task]: asked before its filters, which
+  /// may read what is being migrated, and before its locks.
+  Future<bool> _isHeld(ScheduledTask task, _MaintenanceLook look) async {
+    final isDown = isDownForMaintenance;
+    if (isDown == null || task.runsInMaintenanceMode) {
+      return false;
+    }
+    if (!look.isUnanswered) {
+      try {
+        return _down = await isDown().timeout(_maintenancePatience);
+      } on Object catch (error, stackTrace) {
+        look.isUnanswered = error is TimeoutException;
+        logger?.error(
+          'Could not read whether the application is in maintenance mode; the '
+          'scheduled tasks ${_down ? 'wait' : 'go on'}',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+    return _down;
+  }
+
+  /// As long as the look of a queue worker.
+  static const Duration _maintenancePatience = Duration(seconds: 10);
+
+  /// What the look at the maintenance mode said last: an outage must not send a
+  /// task into a migration.
+  bool _down = true;
 
   Future<TaskRunResult> _skipped(ScheduledTask task, String reason) async {
     await _announce(ScheduledTaskSkipped(task.name, reason));
@@ -1512,7 +1574,7 @@ final class Scheduler {
     }
     if (await hasBegun?.call() ?? false) {
       await _releaseLogged(task, lock);
-      return (skip: 'another scheduler', execution: null);
+      return (skip: _another, execution: null);
     }
     if (_stop) {
       // Stopped while its locks were awaited: start nothing new.
@@ -2144,6 +2206,14 @@ final class _MinuteNotes {
 
   /// Waits for the notes under way.
   Future<void> written() => Future.wait(_writes);
+}
+
+/// The looks of one run at the maintenance mode. The next may begin while this
+/// one still waits for an answer.
+final class _MaintenanceLook {
+  /// Whether one had no answer: the next tasks of the run do not wait as long
+  /// again.
+  bool isUnanswered = false;
 }
 
 /// A tick of a sub-minute task under way ([Scheduler._busy]).

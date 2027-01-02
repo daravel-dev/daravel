@@ -33,7 +33,10 @@ final class PulseConfig implements ConfigSection {
     },
     storageAllowSqlite: env.boolean('PULSE_STORAGE_ALLOW_SQLITE', false),
     enabled: env.boolean('PULSE_ENABLED', true),
-    path: env.string('PULSE_PATH', '/pulse'),
+    path: switch (env.maybeString('PULSE_PATH')?.trim().toLowerCase()) {
+      null || '' || 'null' || '(null)' => '/pulse',
+      _ => env.string('PULSE_PATH'),
+    },
     slowRequestThreshold: Duration(
       milliseconds: env.integer('PULSE_SLOW_REQUESTS_THRESHOLD', 1000),
     ),

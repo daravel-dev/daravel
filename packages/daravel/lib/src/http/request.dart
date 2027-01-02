@@ -37,6 +37,7 @@ import 'json_body.dart';
 import 'json_nesting.dart';
 import 'json_reader.dart';
 import 'multipart.dart';
+import 'request_framing.dart' show RequestFramingSocket;
 import 'request_uri.dart';
 import 'server_transport.dart';
 import 'uploaded_file.dart';
@@ -260,6 +261,9 @@ final class Request {
   /// any other spelling of it (`head`, `Head`) is a `GET`: routed and
   /// answered as one, with its body.
   static String _methodOf(String wire) {
+    if (wire == 'GET') {
+      return 'GET';
+    }
     final upper = wire.toUpperCase();
     return upper == 'HEAD' && wire != 'HEAD' ? 'GET' : upper;
   }
@@ -1086,6 +1090,7 @@ final class Request {
   Stream<List<int>> _guarded(Stream<List<int>> source) {
     StreamSubscription<List<int>>? subscription;
     var refused = false;
+    var ended = false;
     var total = 0;
     final controller = StreamController<List<int>>(sync: true);
     final held = BodyChunks();
@@ -1171,9 +1176,13 @@ final class Request {
               }
             },
             onDone: () {
+              ended = true;
               _ofBody.abortRead = null;
               if (total == 0) {
-                _ofBody.isStreamedAway = false; // There was none.
+                // There was none.
+                _ofBody
+                  ..isStreamedAway = false
+                  ..isFormSpent = false;
               }
               handOn();
               unawaited(controller.close());
@@ -1198,7 +1207,19 @@ final class Request {
           return null;
         }
         _ofBody.abortRead = null;
-        return subscription!.cancel();
+        // Whoever read it has seen enough. To cancel the rest would end a
+        // connection of the engine, and the answer with it.
+        if (ended ||
+            source is! HttpRequest ||
+            RequestFramingSocket.of(source) == null) {
+          return subscription!.cancel();
+        }
+        refused = true;
+        _refuseRest(subscription!);
+        if (subscription!.isPaused) {
+          subscription!.resume();
+        }
+        return null;
       };
     return controller.stream;
   }
@@ -1241,21 +1262,46 @@ final class Request {
   void _refuseRest(StreamSubscription<List<int>> subscription) {
     var discarded = 0;
     subscription
-      ..onData((chunk) {
-        discarded += chunk.length;
-        if (discarded >= refusedBodyDiscardBytes && !subscription.isPaused) {
-          subscription.pause();
-        }
-      })
+      ..onData(
+        _ofBody.passesRest
+            ? (_) {}
+            : (chunk) {
+                discarded += chunk.length;
+                if (discarded >= refusedBodyDiscardBytes &&
+                    !subscription.isPaused) {
+                  subscription.pause();
+                }
+              },
+      )
       ..onError((Object _) {})
       ..onDone(() {});
     _ofBody.refusedRest = subscription;
   }
 
   /// Whether the body went over [maxBodyBytes] while it was read (a
-  /// chunked body, or one longer than it declared): the rest is still on
-  /// the connection, so the server answers and then closes it.
+  /// chunked body, or one longer than it declared), or whoever read it stopped
+  /// before its end, on a connection of the `dart:io` engine: the rest is still
+  /// on the connection, so the server answers and then closes it.
   bool get bodyRefusedWhileReading => _bodyOrNull?.refusedRest != null;
+
+  /// The answer is being written. From here on the rest of a body that is
+  /// refused, or was, is thrown away however much that is: a client that sends
+  /// all before it reads takes nothing of the answer as long as the body is
+  /// paused.
+  @internal
+  void passRefusedBody() {
+    final body = _bodyOrNull;
+    if (body == null) {
+      return; // Nobody has begun to read one.
+    }
+    body.passesRest = true;
+    // Cancelled by [releaseRefusedBody].
+    // ignore: cancel_subscriptions
+    final rest = body.refusedRest?..onData((_) {});
+    if (rest != null && rest.isPaused) {
+      rest.resume();
+    }
+  }
 
   /// Cancels the body [bodyRefusedWhileReading] kept, which ends the
   /// connection: only once the response has been written and flushed (a
@@ -1334,6 +1380,13 @@ final class Request {
   @internal
   bool get bodyStreamedAway => _bodyOrNull?.isStreamedAway ?? false;
 
+  /// Whether the client sent a body that nothing has as it came any more:
+  /// [bodyStream] gave it away, or a form was parsed as it arrived. After
+  /// [bytes] it is there each time.
+  @internal
+  bool get isBodySpent =>
+      bodyStreamedAway || (_bodyOrNull?.isFormSpent ?? false);
+
   /// The body as a stream that never exceeds [maxBodyBytes] (multipart
   /// bodies are parsed as they arrive instead of being buffered).
   Stream<List<int>> _limitedBody() {
@@ -1375,6 +1428,7 @@ final class Request {
           _bodyBytes = null;
           _ofBody
             ..isStreamedAway = false
+            ..isFormSpent = false
             ..forgetEmpty();
         }
         rethrow;
@@ -1401,7 +1455,9 @@ final class Request {
         (value is List && value.any((item) => item is UploadedFile));
   }
 
-  /// Every file uploaded with this request.
+  /// Every file uploaded with this request, whatever its name, also one that no
+  /// rule has looked at. What a rule has let through stands in the validated
+  /// data.
   Future<List<UploadedFile>> uploadedFiles() async {
     await body();
     return List.unmodifiable(_ofBody.uploads);
@@ -1494,8 +1550,11 @@ final class Request {
   }
 
   Future<Object?> _multipartBody(String boundary) async {
+    final arrives = _bodyBytes == null && _bodyStream != null;
     final form = _limitedBody();
-    final body = _ofBody..isParsing = true;
+    final body = _ofBody
+      ..isParsing = true
+      ..isFormSpent = arrives;
     try {
       final multipart = await parseMultipart(
         form,
@@ -2082,6 +2141,7 @@ final class Request {
     Map<String, String> attributes = const <String, String>{},
   }) async {
     final plan = RulePlan.of(rules);
+    PlanRun? refused;
     if (plan != null) {
       final input = _readInput();
       final fields = input is Future<Map<String, Object?>>
@@ -2090,13 +2150,24 @@ final class Request {
       _checkLocale();
       final data = plan.validated(fields);
       if (data != null) {
-        return data;
+        if (plan.waits) {
+          final run = plan.run(fields, data, Container.currentOrNull);
+          for (var answer = run.next(); answer != null; answer = run.next()) {
+            run.take(await answer);
+          }
+          if (run.refusals != null) {
+            refused = run;
+          }
+        }
+        if (refused == null) {
+          return data;
+        }
       }
     }
-    final input = _all();
+    final input = refused?.checked ?? _all();
     final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
-      rules,
+      refused?.refusals ?? rules,
       messages: messages,
       attributes: attributes,
       container: Container.currentOrNull,
@@ -2275,9 +2346,15 @@ final class _BodyState {
 
   /// See [Request.bodyRefusedWhileReading].
   StreamSubscription<List<int>>? refusedRest;
+
+  /// See [Request.passRefusedBody].
+  bool passesRest = false;
   bool refusalAwaitsRoute = false;
   bool isGone = false;
   bool isStreamedAway = false;
+
+  /// Whether a form was read off the connection as it was parsed.
+  bool isFormSpent = false;
 }
 
 /// What few requests have.

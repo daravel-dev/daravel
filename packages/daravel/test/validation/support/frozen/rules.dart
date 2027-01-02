@@ -1815,7 +1815,8 @@ final class InRule extends Rule {
       return values.any(
         (v) =>
             v == value ||
-            '$v' == '$value' ||
+            // FROZEN: null is not the text `null` (1.38).
+            value != null && '$v' == '$value' ||
             form != null && phpStringForm(v) == form,
       );
     }
@@ -2652,6 +2653,13 @@ final class CompareRule extends Rule {
       'value': switch (compared) {
         null => context.displayName(target),
         final bool compared => compared ? 1 : 0,
+        // FROZEN: no number is compared with it, so its characters count (1.38).
+        final num number when !numeric => phpNumberString(number).length,
+        // FROZEN: a number is shown as it was sent, and as PHP writes it
+        // (1.38).
+        final num number when numeric => phpNumberString(number),
+        final String text when numeric && _decimalOf(text) != null =>
+          _displayedValue(_withoutOuterSpace(text)),
         _ => sizeOf(compared, numeric: numeric),
       },
     };

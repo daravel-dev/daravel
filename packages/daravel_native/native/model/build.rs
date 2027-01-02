@@ -139,9 +139,9 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     // A socket that takes a part of what goes out in one piece.
     (
         "joined",
-        "batch",
-        "return self.send(sock, &[&joined[..n]]) || moves;",
-        "return sock.write(&joined[..n]).is_ok() || moves;",
+        "http",
+        "            c.out.send(&mut c.sock, &[&text]);\n",
+        "            let _ = io::Write::write(&mut c.sock, &text);\n",
     ),
     // An end or an error that was there already when the read came back short:
     // no later event tells of it.

@@ -969,18 +969,50 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, begitu juga teks yang
+  diterimanya sebagai boolean (`on`, `no`); teks lain ditolak. Dokumen JSON, jam,
   interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
   PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
   Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
   kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
-  `DATETIME` biasa.
+  `DATETIME` biasa. Digit selebihnya dipotong, tidak dibulatkan, juga di
+  PostgreSQL (sejak 1.38.0).
+- **Yang tidak dapat disimpan target.** Nilai yang ditolak target menghentikan
+  penyalinan, dan target tetap seperti semula. Bila sebuah database akan
+  mengubah nilai tanpa berkata apa pun, perintah ini yang mengatakannya (sejak
+  1.38.0):
+
+  | Target | Nilai | Yang terjadi |
+  | :-- | :-- | :-- |
+  | SQLite | angka lebih dari sekitar 15 digit di kolom `decimal()` | angka terdekat ditulis, dan sebuah catatan menghitungnya |
+  | SQLite | `NaN` dari PostgreSQL | `NULL`, dan sebuah catatan menghitungnya |
+  | semua | tanggal MySQL tanpa bulan atau hari (`0000-00-00`) | `NULL`, seperti dibaca Daravel, dan sebuah catatan menghitungnya |
+  | MySQL | `1.5` untuk bilangan bulat, nilai tak hingga | ditolak |
+  | PostgreSQL | teks dengan U+0000 | ditolak |
+
+  Yang tidak disebutkan: digit di belakang koma yang tidak dimiliki
+  `decimal(8, 2)` dibulatkan oleh PostgreSQL dan MySQL, dan kolom presisi
+  tunggal menyimpan sekitar 7 digit; kolom `date` hanya mengambil harinya;
+  `-0.0` menjadi `0.0` di SQLite; `jsonb()` dan JSON milik MySQL mengubah urutan
+  key dan menyimpan yang terakhir dari dua key bernama sama, dan MySQL menyimpan
+  angka di dalam JSON sebagai double.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak
   disalin. Kolom generated di sumber dibaca seperti kolom lain, sehingga
   nilainya sampai ke kolom biasa di target.
-- **Id.** Baris mempertahankan primary key-nya. Sequence PostgreSQL (dari
+- **Id.** Baris mempertahankan primary key-nya, dan baris berikutnya mendapat id
+  yang akan didapatnya di source: id yang pernah diberikan kepada baris yang
+  kini sudah tidak ada tidak diberikan lagi (sejak 1.38.0), sejauh source
+  mengingatnya, seperti SQLite untuk `AUTOINCREMENT` (`id()`) dan PostgreSQL
+  untuk role yang boleh membaca sequence-nya. Di MySQL itu memerlukan
+  `ALTER TABLE ... AUTO_INCREMENT`, yang tidak dikembalikan oleh transaksi mana
+  pun: bila baris-baris terakhir di source sudah dihapus, ia dijalankan sebelum
+  baris pertama, jadi penyalinan yang gagal setelahnya meninggalkan tabel kosong
+  dengan angka yang lebih tinggi; bila angkanya harus turun, ia dijalankan setelah
+  penyalinan. Ia menunggu sampai tidak ada yang membaca tabel itu dalam sebuah
+  transaksi. Sebuah catatan memberi tahu bila ia tidak dapat dijalankan.
+  Sequence PostgreSQL (dari
   kolom `serial` dan identity) dilanjutkan setelah id tertinggi yang
   disalin, sehingga insert berikutnya tidak bertabrakan; pada tabel kosong
   mulai dari start sequence itu sendiri (`START WITH 1000`), dan sequence
@@ -989,8 +1021,9 @@ database.
   start-nya. Sequence dipindahkan dengan `ALTER SEQUENCE ... RESTART`,
   yang ikut di-rollback bersama baris-barisnya bila transfer gagal; role di
   `--to` harus memilikinya ([di bawah](#sequence-postgresql-saat-cutover)). Id
-  yang disalin sampai ke ujung sebuah sequence (`MAXVALUE`-nya) tidak
-  menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun. Satu
+  yang sampai ke ujung sebuah sequence (`MAXVALUE`-nya), juga bila barisnya sudah
+  tidak ada, tidak menyisakan id berikutnya: transfer berhenti dan tidak mengubah
+  apa pun. Satu
   hal tidak dikembalikan oleh transfer yang gagal: nomor yang diambil kolom
   `serial` atau identity untuk baris salinan karena source tidak punya kolom
   itu. PostgreSQL tidak pernah menarik kembali sebuah nomor, jadi baris
@@ -1006,16 +1039,36 @@ database.
   membatasi penyalinan. `--truncate` berhenti bila ia akan menghapus atau
   mengubah baris tabel yang tidak ikut disalin, lewat foreign key dengan
   `ON DELETE CASCADE`, `SET NULL`, atau `SET DEFAULT` (sejak 1.37.0): salin
-  tabel itu juga, atau kosongkan sendiri. Di PostgreSQL pihak lain baru bisa
-  menulis ke tabel yang dikosongkan setelah penyalinan selesai. Sumber dan target yang merupakan satu
+  tabel itu juga, atau kosongkan sendiri. Pihak lain baru bisa menulis
+  ke tabel-tabel target setelah penyalinan selesai; di MySQL dan MariaDB, yang
+  tidak punya lock seperti itu, baris yang masuk sementara itu menghentikan
+  penyalinan dengan error (sejak 1.38.0), dan tidak ada yang disalin. Sumber dan target yang merupakan satu
   database ditolak, juga lewat path lain ke file SQLite yang sama atau sebagai
   `localhost` dan `127.0.0.1`; dua nama host milik satu server, atau socket dan
   port-nya, tidak dikenali sebagai satu.
-- **Sumber yang sedang dipakai.** Setiap potongan adalah query tersendiri, bukan
-  satu snapshot: baris yang ditulis ke sumber selama penyalinan bisa tidak ada di
-  target, dan di MySQL sebuah baris bisa tiba tanpa baris yang dirujuknya.
-  Hentikan dulu aplikasi dan worker-nya (`dartisan down` hanya menghentikan
-  request).
+- **Sumber yang sedang dipakai.** Semua tabel dibaca dalam satu transaksi, seperti
+  keadaannya saat penyalinan mulai (sejak 1.38.0), sama dengan `pg_dump` dan
+  `mysqldump --single-transaction`: tidak ada baris yang tiba tanpa baris yang
+  dirujuknya, dan aplikasi tetap bisa menulis. Yang ditulis setelah penyalinan
+  mulai tidak ada di target. Untuk cutover, hentikan dulu aplikasinya:
+  `dartisan down` menghentikan request, worker queue, dan task terjadwal, tetapi
+  bukan yang sudah sedang berjalan. Di MySQL dan MariaDB ini berlaku untuk tabel
+  InnoDB; tabel MyISAM dibaca seperti keadaannya saat itu.
+
+  Penyalinan yang lama membebani sumber sampai selesai. PostgreSQL tidak bisa
+  membersihkan baris yang diubah atau dihapus sejak itu, sehingga tabel yang
+  sibuk membesar; MySQL menyimpan versi lama baris-barisnya, dan SQLite berkas
+  `-wal`-nya, yang membesar sebanyak yang ditulis. (Berkas SQLite memakai mode
+  WAL sejak pertama kali dibuka Daravel. Bila tidak bisa, seperti di beberapa
+  network drive, siapa pun yang menulis ke sana menunggu sampai penyalinan
+  selesai, atau gagal dengan `database is locked`; perintahnya mengatakannya.)
+  Di PostgreSQL, migrasi atau `TRUNCATE` pada tabel yang disalin menunggu
+  sampai penyalinan selesai, dan semua query ke tabel itu ikut menunggu di
+  belakangnya. Di MySQL begitu juga setelah tabelnya dibaca; sebelum itu ia
+  langsung berjalan dan penyalinan berhenti dengan error. Jangan memigrasi
+  sumber selama itu. Koneksi sumber yang putus mengakhiri penyalinan, dan
+  baris target tetap seperti semula; `idle_in_transaction_session_timeout` di
+  PostgreSQL harus lebih lama daripada waktu menulis satu potongan.
 
 ### Sequence PostgreSQL saat cutover
 
@@ -1038,7 +1091,7 @@ harus dilakukan saat cutover bergantung pada tempat baris-barisnya:
   ```
 
 - **Disalin dengan `db:transfer`**: setiap sequence dipindahkan ke belakang id
-  tertinggi yang disalin. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
+  tertinggi yang disalin atau pernah diberikan di source. Itu adalah `ALTER SEQUENCE ... RESTART`, yang oleh
   PostgreSQL hanya diizinkan bagi pemilik sequence; `UPDATE` padanya, yang
   cukup untuk `setval`, tidak cukup di sini ("must be owner of sequence", dan
   tidak ada yang disalin). Jalankan transfer sebagai role pemilik tabel, atau
@@ -1694,6 +1747,34 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `migrations`-nya, kecuali migrasi itu meng-override
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
+
+`migrate:rollback` membatalkan batch terakhir, dengan `--step=N` N migrasi
+terakhir, dan `migrate:reset` semuanya. `--step` mulai dari batch terakhir dan di
+dalamnya mengikuti urutan nama, seperti di Laravel. Tabelnya terhapus bersama
+barisnya, termasuk `users`. Dua hal tetap ada:
+
+- **Migrasi yang tercatat tetapi tidak ada di `withMigrations()`**, misalnya
+  milik aplikasi Laravel di database yang sama. Command menyebutnya di stderr
+  (`Migration not found`) lalu melanjutkan ke migrasi berikutnya.
+- **Tabel yang mungkin milik Laravel**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+  `sessions`, `activity_log`, dan `media`. Tabel ini dihapus hanya bila kosong
+  dan `migrations` tidak mencatat migrasi lain yang, menurut namanya, membuat tabel itu, seperti
+  `..._create_jobs_table` dari Laravel: Laravel tidak akan membuatnya lagi. Bila
+  tidak dihapus, stderr menyebut perintah untuk menghapusnya. `sessions`
+  juga tetap ada di project buatan `dartisan new`, sebab `create_users_table` di
+  sana bernama sama dengan migrasi yang membuat `sessions` di Laravel. `migrate`
+  berikutnya memakai tabel itu apa adanya.
+
+Di PostgreSQL `Schema.drop` dan `dropIfExists` ditolak selama ada view atau foreign key
+tabel lain yang membutuhkan tabel itu, seperti di Laravel. Rollback yang
+menemuinya tidak mengubah apa pun, kecuali bila migrasinya berjalan di luar transaksi
+(`withinTransaction => false`): yang sudah dikerjakan sebelumnya tetap terjadi. Hapus dulu
+yang membutuhkannya, atau tulis sendiri `DROP TABLE ... CASCADE`.
+
+`migrate:fresh` menghapus semua tabel, juga milik aplikasi Laravel di database yang sama.
+Di PostgreSQL semuanya terhapus atau tidak satu pun, beserta view yang membutuhkannya;
+tabel bernama `spatial_ref_sys`, milik PostGIS, tetap ada.
 
 Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
 dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
@@ -2878,6 +2959,12 @@ MySQL, sama seperti Laravel; SQLite membuatnya.
 path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
 (`not: true`).
 
+Tanpa cast, kolom JSON di PostgreSQL terbaca sebagai map atau list yang
+dimuatnya, dan begitu pula yang diterima client; di SQLite, MySQL, dan MariaDB
+isinya teks, seperti di Laravel pada semua database. `Cast.json` pada model
+menjadikannya map atau list di mana saja. `DOUBLE` di PostgreSQL adalah angka di
+sini, dan di Laravel teks (`"1.5"`) sebelum PHP 8.4.
+
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
 sama di SQLite saat test dan di MySQL saat production:
@@ -3216,6 +3303,7 @@ dihentikan ikut membawa namanya.
   saat menyimpan session database dari request selain `GET`.
 - **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
   Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
+  Setelah job seperti itu ia juga menunggu ([Background](background.md#percobaan-timeout-dan-retry_after)).
 
 `on QueryException` juga menangkapnya. Sebutkan lebih dulu bila perlu
 penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
@@ -3794,9 +3882,12 @@ juga membaca baris-baris itu. Pada join tanpa `select()`, nama kolom,
 pun, asalkan hanya ada di satu tabel; SQL mentah lainnya hanya menemukan kolom
 dari tabel query itu sendiri, jadi pilih apa yang dijumlahkan.
 `distinct().count()` adalah jumlah baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
-`paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
-pertama, seperti di Laravel; jumlah grupnya adalah
-`(await query.get()).length`, atau total sebuah halaman.
+`paginate()`. `limit()` atau `offset()` pada query lainnya tidak ikut dalam
+agregat; Laravel mengirimnya, sehingga `offset(5).count()` adalah `0` di sana.
+Setelah `groupBy()` saja, `count()` adalah hitungan grup
+pertama, seperti di Laravel, tetapi tanpa `orderBy()` yang di Laravel tetap
+ikut; jumlah grupnya adalah `(await query.get()).length`, atau total sebuah
+halaman.
 
 Untuk endpoint baca yang menyajikan kolom mentah, kembalikan
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
@@ -3849,10 +3940,12 @@ MariaDB, ascending pada PostgreSQL), dan penelusuran itu tetap berakhir.
 kondisi cursor) setelah kondisi query, dan lebih dulu memberi tanda kurung
 pada kondisi tersebut bila digabung dengan `orWhere` (atau method `or*`
 lain): `(a OR b) AND id > ?`, sehingga setiap halaman berlanjut setelah
-halaman sebelumnya. Laravel menambahkan batas itu setelah kondisinya apa
-adanya. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak dapat
-dikenali: tulis di dalam tanda kurung, atau penelusuran dapat mengulang
-halaman.
+halaman sebelumnya. Laravel 12 menambahkan batas itu setelah kondisinya apa
+adanya, sehingga penelusuran dengan cursor dapat menerima halaman yang sama
+terus-menerus; Laravel 13.50 juga memberi tanda kurung untuk
+`cursorPaginate()`. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak
+dapat dikenali: tulis di dalam tanda kurung, atau penelusuran dapat
+mengulang halaman.
 
 `chunkById()` membaca nilai untuk melanjutkan dari baris terakhir setiap
 halaman. Query yang tidak memilih kolom itu, atau baris terakhir yang berisi

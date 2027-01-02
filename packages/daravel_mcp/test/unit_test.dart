@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -543,5 +544,124 @@ void main() {
       expect(two.commands['mcp:app'], isA<McpAppCommand>());
       expect(two.commands['mcp:serve'], isNotNull, reason: 'both coexist');
     });
+
+    test('--user with an id nobody has ends it, rather than serving a guest; '
+        'one deleted meanwhile is no guest either', () async {
+      final members = _Members({'7'});
+      final runner = DartisanRunner(
+        () =>
+            Application.configure(basePath: Directory.current.path)
+                .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+                .withLogLevel(LogLevel.emergency)
+                .withMcp(servers: [testServer()])
+                .withAuth(
+                  (auth) => auth.register(
+                    'token',
+                    ClosureGuard<Member>(
+                      name: 'token',
+                      resolver: (_) => null,
+                      provider: members,
+                    ),
+                  ),
+                )
+                .create(),
+        commands: mcpAppCommands,
+      );
+      Future<(int?, String, String)> run(
+        String user,
+        Stream<String> lines,
+      ) async {
+        // ignore: close_sinks (in memory)
+        final out = _Output();
+        // ignore: close_sinks (in memory)
+        final err = _Output();
+        final code = await IOOverrides.runZoned(
+          () => runner.run(['mcp:app', '--user=$user']),
+          stdin: () => _Input(lines),
+          stdout: () => out,
+          stderr: () => err,
+        );
+        return (code, '$out', '$err');
+      }
+
+      final (code, out, err) = await run('99', const Stream.empty());
+      expect(err, contains('no user with the id "99"'));
+      expect((code, out), (1, ''));
+
+      String call(int id) =>
+          '{"jsonrpc":"2.0","id":$id,"method":"tools/call",'
+          '"params":{"name":"whoami","arguments":{}}}\n';
+      final (served, answers, _) = await run('7', () async* {
+        yield '{"jsonrpc":"2.0","id":1,"method":"initialize","params":'
+            '{"protocolVersion":"2025-06-18","capabilities":{},'
+            '"clientInfo":{"name":"t","version":"1"}}}\n';
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        members.ids.clear();
+        yield call(2);
+      }());
+      expect(served, 0);
+      expect(answers, contains('"id":1,"result"'));
+      expect(answers, contains('"id":2,"error"'));
+    });
   });
+}
+
+/// Members by the ids that exist now.
+final class _Members implements UserProvider<Member> {
+  _Members(this.ids);
+
+  final Set<String> ids;
+
+  @override
+  Future<Member?> retrieveById(Object id) async =>
+      ids.contains('$id') ? Member(int.parse('$id')) : null;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+final class _Input extends Stream<List<int>> implements Stdin {
+  _Input(this.lines);
+
+  final Stream<String> lines;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => lines
+      .transform(utf8.encoder)
+      .listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+final class _Output implements Stdout {
+  final StringBuffer _written = StringBuffer();
+
+  @override
+  void add(List<int> data) => _written.write(utf8.decode(data));
+
+  @override
+  void writeln([Object? object = '']) => _written.writeln(object);
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  String toString() => '$_written';
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }

@@ -46,9 +46,9 @@ final class QueueConfig implements ConfigSection {
     final connection = env.string('QUEUE_CONNECTION', 'sync');
     return QueueConfig(
       defaultConnection: connection,
-      defaultQueue: env.string('QUEUE_DEFAULT', 'default'),
-      table: env.string('QUEUE_TABLE', 'jobs'),
-      failedTable: env.string('QUEUE_FAILED_TABLE', 'failed_jobs'),
+      defaultQueue: env.filled('QUEUE_DEFAULT') ?? 'default',
+      table: env.filled('QUEUE_TABLE') ?? 'jobs',
+      failedTable: env.filled('QUEUE_FAILED_TABLE') ?? 'failed_jobs',
       retryAfter: env.duration(
         'QUEUE_RETRY_AFTER',
         const Duration(seconds: 90),
@@ -56,14 +56,13 @@ final class QueueConfig implements ConfigSection {
       afterCommit: env.boolean('QUEUE_AFTER_COMMIT', true),
       // `queue:work` processes release the locks that requests take: with
       // the database queue they must live where both see them.
-      uniqueLockStore: env.string(
-        'QUEUE_UNIQUE_LOCK_STORE',
-        switch (connection) {
-          'database' => 'database',
-          'redis' => 'redis',
-          _ => 'process',
-        },
-      ),
+      uniqueLockStore:
+          env.filled('QUEUE_UNIQUE_LOCK_STORE') ??
+          switch (connection) {
+            'database' => 'database',
+            'redis' => 'redis',
+            _ => 'process',
+          },
       signalStore: switch (env.maybeString('QUEUE_SIGNAL_STORE')) {
         null || '' => null,
         final name => name,
@@ -394,6 +393,14 @@ final class JobProcessor {
   @internal
   void Function()? onStillReserved;
 
+  /// Whether an error says that something a job needs is away for now, as the
+  /// application answers it with a 503 (`exceptions.unavailable`).
+  @internal
+  bool Function(Object error) isAway = _isUnreachable;
+
+  static bool _isUnreachable(Object error) =>
+      error is DatabaseUnreachableException;
+
   /// How long a release has while the handler still runs.
   static const Duration _releasePatience = Duration(seconds: 10);
 
@@ -671,8 +678,11 @@ final class JobProcessor {
               // Only this timer is the job's timeout: a TimeoutException of
               // the handler's own (an HTTP client's) is an ordinary failure,
               // retried with backoff.
-              ctx.cancellation.expireIn(limit, ctx.givenUp);
-              alarm = Timer(limit, giveUp);
+              // None for 0 or less, as Laravel's `pcntl_alarm(max($timeout, 0))`.
+              if (limit > Duration.zero) {
+                ctx.cancellation.expireIn(limit, ctx.givenUp);
+                alarm = Timer(limit, giveUp);
+              }
               final chain = _runWithMiddleware(ctx, job, () async {
                 if (timedOut) {
                   // The middleware went on too late: the job was released or
@@ -787,6 +797,7 @@ final class JobProcessor {
       );
       return .processed;
     }
+    reservation.wasAway = !timedOut && isAway(error);
     // `CallQueuedHandler::handleModelNotFound`: another attempt cannot bring
     // the row back.
     final missingModel = !timedOut && error is ModelNotFoundException;
@@ -890,9 +901,15 @@ final class JobProcessor {
     final processEnds = canRunBeside
         ? onHandlerLeft?.call() ?? Duration.zero
         : Duration.zero;
-    var delay = ctx.lockStoreFailed
-        ? _outageWait(payload, backoff, queued.attempts)
-        : _backoffOf(payload, backoff, queued.attempts);
+    // Released by itself already: Laravel's handleJobException leaves that.
+    var delay =
+        ctx.releaseDelay ?? _backoffOf(payload, backoff, queued.attempts);
+    if (ctx.lockStoreFailed) {
+      final outage = _outageWait(payload, backoff, queued.attempts);
+      if (delay < outage) {
+        delay = outage;
+      }
+    }
     if (delay < processEnds) {
       delay = processEnds;
     }
@@ -1299,7 +1316,7 @@ final class JobProcessor {
     try {
       // The job is still reserved: a store that does not answer must not
       // hold it until another worker takes it.
-      await _giveBack(payload).timeout(const Duration(seconds: 5));
+      await _giveBack(payload).timeout(_releaseLimit);
     } on Object catch (error) {
       final later = payload.uniqueOwner != null && _unreleased.length < 1000;
       if (later) {
@@ -1335,23 +1352,20 @@ final class JobProcessor {
       return;
     }
     _releasing = true;
-    try {
-      for (final MapEntry(key: payload, value: since)
-          in _unreleased.entries.toList()) {
-        if (Clock.now().difference(since) < const Duration(hours: 1)) {
-          await _giveBack(payload);
-        }
-        _unreleased.remove(payload);
+    _unreleased.removeWhere((_, since) => _isTriedEnough(since));
+    final areAll = await _tryEach(_unreleased, (payload) async {
+      try {
+        await _giveBack(payload).timeout(_releaseLimit);
+        return true;
+      } on Object {
+        return false;
       }
-      _releasesFailed = 0;
-    } on Object {
-      _releasesFailed++;
-    } finally {
-      _releasing = false;
-      _releaseWait
-        ..reset()
-        ..start();
-    }
+    });
+    _releasesFailed = areAll ? 0 : _releasesFailed + 1;
+    _releasing = false;
+    _releaseWait
+      ..reset()
+      ..start();
   }
 
   /// How often [_recordThenFinish] and [_finish] try their transaction.
@@ -1555,7 +1569,8 @@ final class JobProcessor {
           queued.payload,
           limit,
           'failed()',
-          job.failed(error, stackTrace),
+          // Of a future with a value (an insert) a timeout wants one too.
+          job.failed(error, stackTrace).then<void>((_) {}),
         );
       }
     } catch (hookError, hookTrace) {
@@ -1626,6 +1641,10 @@ final class _Reservation {
   Duration _patience;
   final Stopwatch _held = Stopwatch()..start();
   bool _begun = false;
+
+  /// Whether the job failed for want of something that is away for now
+  /// ([JobProcessor.isAway]).
+  bool wasAway = false;
 
   Timer? _timer;
   bool _inFlight = false;
@@ -1806,6 +1825,7 @@ final class QueueManager {
     this.lockStore,
     this._signalStore,
     this.logger,
+    this.isDownForMaintenance,
   }) {
     processor._nameOf = _nameOf;
   }
@@ -1840,6 +1860,13 @@ final class QueueManager {
   /// Logs dispatches and failures.
   final Logger? logger;
 
+  /// Whether the application is in maintenance mode (`dartisan down`): a
+  /// [QueueWorker] asks before each look for a job and waits while it is,
+  /// unless [WorkerOptions.force] is set. It never waits when null. While this
+  /// fails, or has no answer within ten seconds, what it said last holds, and a
+  /// worker that it never answered waits.
+  final Future<bool> Function()? isDownForMaintenance;
+
   final Map<String, QueueDriver Function()> _factories = {};
   final Map<String, QueueDriver> _connections = <String, QueueDriver>{};
   QueueFake? _fake;
@@ -1857,6 +1884,10 @@ final class QueueManager {
   /// matches. Of two calls at once one pushes the job, and the other answers
   /// null. Throws [JobStillQueuedException], and keeps the record, while the
   /// job has not left a queue that knows it by its uuid (Redis).
+  ///
+  /// A job of a Laravel application that shares `failed_jobs` goes back to the
+  /// `jobs` table as Laravel wrote it, for its workers; one that failed on any
+  /// other connection stays, with a [ForeignJobException].
   Future<FailedJob?> retryFailed(Object id) async {
     final failed = await processor.failedJobs.find(id);
     return failed != null && await _push(failed, _retryPayload(failed))
@@ -1969,6 +2000,8 @@ final class QueueManager {
         }
       } on JobStillQueuedException catch (error) {
         return skip(error);
+      } on ConfigException catch (error) {
+        return skip(error); // Its connection is not one of these.
       }
       retried.add(failed.uuid);
       onRetried?.call(failed);
@@ -2035,6 +2068,17 @@ final class QueueManager {
   /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
   /// window would fail without running. Throws when it cannot be read.
   JobPayload _retryPayload(FailedJob failed) {
+    if (DatabaseQueue.isForeignPayload(
+      failed.payload,
+      isKnownJob: registry.has,
+    )) {
+      final payload = JobPayload.laravelRetry(failed.payload);
+      if (!_factories.containsKey(failed.connection) ||
+          connection(failed.connection) is! DatabaseQueue) {
+        throw ForeignJobException(failed.uuid, failed.connection);
+      }
+      return payload;
+    }
     final payload = JobPayload.decode(failed.payload);
     return JobPayload.fromJson(<String, Object?>{
       ...payload.toJson(),
@@ -2136,9 +2180,7 @@ final class QueueManager {
     if (driver is SyncQueue) {
       driver.processor = (payload, queue) =>
           _processSync(driver, payload, queue);
-    } else if (driver is DatabaseQueue) {
-      driver.onCleared = processor._releaseUnique;
-    } else if (driver is MemoryQueue) {
+    } else if (driver is ClearedLocksQueueDriver) {
       driver.onCleared = processor._releaseUnique;
     }
     return _connections[resolved] = driver;
@@ -2437,18 +2479,17 @@ final class QueueManager {
   /// before.
   Future<void> _giveBack(_DispatchLocks locks) async {
     if (locks._released) {
-      return; // Or passed on: the lock is another push's by now.
+      return; // Maybe by another push of its id ([_giveBackFirst]).
     }
-    final key = locks.uniqueKey;
-    if (key != null) {
-      _waiting.putIfAbsent(key, () => locks);
+    if (locks.uniqueKey != null) {
+      _wait(locks);
     }
     await DatabaseManager.afterwards(
-      () {
-        if (identical(_waiting[key], locks)) {
-          _waiting.remove(key);
+      () async {
+        await CancellationToken.uncancellable(() => _release(locks));
+        if (locks.isLeft) {
+          _giveBackAgain(locks);
         }
-        return CancellationToken.uncancellable(() => _release(locks));
       },
       queries: [
         for (final store in {lockStore?.store, lockStore?.lockStore})
@@ -2463,20 +2504,31 @@ final class QueueManager {
   /// for the other processes ([_releaseAgain]).
   Future<void> _release(_DispatchLocks locks) async {
     await locks.release();
-    final key = locks.uniqueKey;
-    if (locks._released || key == null) {
-      return;
-    }
-    if (_unreleased.length < 1000 || _unreleased.containsKey(locks)) {
-      _waiting.putIfAbsent(key, () => locks);
+    if (locks.uniqueKey != null &&
+        !locks._released &&
+        (_unreleased.length < 1000 || _unreleased.containsKey(locks))) {
+      _wait(locks);
       _unreleased.putIfAbsent(locks, Clock.now);
+    } else {
+      _waitNoMore(locks);
     }
   }
 
   /// The locks of jobs that will never be queued and that are not given back
-  /// yet, by lock key: the next push here takes one over, or it would be
-  /// skipped as a duplicate of such a job.
-  final Map<String, _DispatchLocks> _waiting = {};
+  /// yet, by lock key: the next push here does it first, or it would be
+  /// skipped as a duplicate of such a job. Dispatches of an id that fail at once
+  /// leave one each, and any of these may be the one that the store has.
+  final Map<String, Set<_DispatchLocks>> _waiting = {};
+
+  void _wait(_DispatchLocks locks) =>
+      (_waiting[locks.uniqueKey!] ??= Set.identity()).add(locks);
+
+  void _waitNoMore(_DispatchLocks locks) {
+    final left = _waiting[locks.uniqueKey];
+    if (left != null && left.remove(locks) && left.isEmpty) {
+      _waiting.remove(locks.uniqueKey);
+    }
+  }
 
   /// Those of [_waiting] that the store did not take back, and since when.
   final Map<_DispatchLocks, DateTime> _unreleased = Map.identity();
@@ -2505,27 +2557,24 @@ final class QueueManager {
     unawaited(
       Zone.root.run(() async {
         try {
-          for (final MapEntry(key: locks, value: since)
-              in _unreleased.entries.toList()) {
-            if (!locks._released &&
-                Clock.now().difference(since) < const Duration(hours: 1)) {
-              await _giveBack(locks);
-              if (!locks._released) {
-                _releasesFailed++;
-                _releaseWait
-                  ..reset()
-                  ..start();
-                return;
-              }
-            } else if (identical(_waiting[locks.uniqueKey], locks)) {
-              _waiting.remove(locks.uniqueKey);
+          _unreleased.removeWhere((locks, since) {
+            final isOver = _isTriedEnough(since);
+            if (isOver) {
+              _waitNoMore(locks);
             }
-            _unreleased.remove(locks);
-          }
-          _releasesFailed = 0;
+            return isOver;
+          });
+          final areAll = await _tryEach(_unreleased, (locks) async {
+            await _giveBack(locks);
+            return locks._released;
+          });
+          _releasesFailed = areAll ? 0 : _releasesFailed + 1;
           _releaseWait
             ..stop()
             ..reset();
+          if (!areAll) {
+            _releaseWait.start();
+          }
         } finally {
           _releasing = false;
         }
@@ -2586,17 +2635,14 @@ final class QueueManager {
     final ttl = job.uniqueFor == Duration.zero
         ? const Duration(days: 365)
         : job.uniqueFor;
-    // As the same owner, whom the store lets take it again. What still waits
-    // to give it back then leaves it alone.
-    final left = _waiting.remove(uniqueKey)?..passOn();
-    // Not only when they are tried again: while the store is down, each push
-    // of one id would leave one more there, until no other has a place.
-    _unreleased.remove(left);
-    final unique = store.lock(uniqueKey, ttl: ttl, owner: left?.unique?.owner);
+    while (_waiting[uniqueKey] != null) {
+      await _giveBackFirst(_waiting[uniqueKey]!.first);
+    }
+    final unique = store.lock(uniqueKey, ttl: ttl);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
-        if (store.store case DatabaseStore(:final db, :final connection)) {
+        if (_lockRows case DatabaseStore(:final db, :final connection)?) {
           // Its row may be in another transaction than the push waits for.
           db.afterRollbackAtOnceOn(connection, () {
             locks.isLost = true;
@@ -2607,6 +2653,8 @@ final class QueueManager {
     } catch (_) {
       // The store may have the key, and only its answer is lost.
       if (take == null || take.isOpen) {
+        // First: the next push of the id waits for it then.
+        _wait(locks);
         await _release(locks);
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
@@ -2622,6 +2670,38 @@ final class QueueManager {
     _logSkipped(job, uniqueId, uniqueKey, ttl);
     return null;
   });
+
+  /// Gives back the lock of [left] before another push takes that of its id.
+  /// Not taken over with its owner: the job of a push that failed may be on
+  /// the queue all the same, and gives back the lock of that owner when it
+  /// ends. A store that fails now, or does not answer, fails the push, and
+  /// [left] waits on.
+  Future<void> _giveBackFirst(_DispatchLocks left) async {
+    await left.unique!.release().timeout(_releaseLimit);
+    left._released = left._isBack = true; // Others let it be now.
+    _waitNoMore(left);
+    _unreleased.remove(left);
+    left.isLeft = true;
+    _giveBackAgain(left);
+  }
+
+  /// The store of the unique locks when they are rows of a database.
+  DatabaseStore? get _lockRows {
+    final store = lockStore?.lockStore ?? lockStore?.store;
+    return store is DatabaseStore ? store : null;
+  }
+
+  /// Gives back the lock of [left] once more when the transaction around this
+  /// rolls back, which brings it back in a database store. When that was an
+  /// inner one, this happens in the one around it, which may roll back too.
+  void _giveBackAgain(_DispatchLocks left) {
+    if (_lockRows case DatabaseStore(:final db, :final connection)?) {
+      db.afterRollbackAtOnceOn(connection, () {
+        left._released = left._isBack = false;
+        return _giveBack(left);
+      });
+    }
+  }
 
   /// When a skipped dispatch of a unique lock was last told, by its key.
   final Map<String, DateTime> _skipsTold = {};
@@ -2663,7 +2743,7 @@ final class QueueManager {
     String connection,
     _DispatchLocks locks,
   ) async {
-    _releaseAgain(); // Here: this push has taken over the one of its id.
+    _releaseAgain(); // Here: that of its id is given back.
     try {
       if (locks.isLost) {
         final unique = locks.unique!;
@@ -2874,6 +2954,7 @@ final class WorkerOptions {
     this.maxJobs,
     this.maxTime,
     this.stopWhenEmpty = false,
+    this.force = false,
     this.memory,
     this.onReserved,
     this.failBeforeRun,
@@ -2934,20 +3015,26 @@ final class WorkerOptions {
   /// The waits between attempts, overriding the jobs' own.
   final List<Duration>? backoff;
 
-  /// How long one job may run.
+  /// How long one job may run, overriding the jobs' own; [Duration.zero] is
+  /// no limit.
   final Duration? timeout;
 
   /// How long to wait when the queue is empty.
   final Duration sleep;
 
-  /// Stop after this many jobs (`--max-jobs`).
+  /// Stop after this many jobs (`--max-jobs`); 0 is no limit, as in Laravel.
   final int? maxJobs;
 
-  /// Stop after this long (`--max-time`).
+  /// Stop after this long (`--max-time`); [Duration.zero] is no limit.
   final Duration? maxTime;
 
   /// Stop when the queue is empty (`--stop-when-empty`).
   final bool stopWhenEmpty;
+
+  /// Take jobs in maintenance mode too (`--force`). Without it a worker
+  /// waits while the application is down ([QueueManager.isDownForMaintenance])
+  /// and goes on once it is up.
+  final bool force;
 
   /// Laravel's `--memory`: stop ([QueueWorker.exitMemoryLimit]) once the
   /// process's resident memory reaches this many megabytes after a job, for
@@ -2966,6 +3053,12 @@ final class QueueWorker {
   bool _stop = false;
   bool _paused = false;
 
+  /// Whether the last look for a job was held by the maintenance mode.
+  bool _down = false;
+
+  /// The last answer to whether the application is in maintenance mode.
+  bool? _saidDown;
+
   /// Whether the last look for a job ended before it had seen a whole queue
   /// ([DatabaseQueue.hasUnseen]): the next one follows at once.
   bool _looksOn = false;
@@ -2977,6 +3070,14 @@ final class QueueWorker {
 
   /// The queues that the last look for a job left out, as they are paused.
   final Set<String> _pausedQueues = {};
+
+  /// The queues, each with its connection, whose flag said so when it was last
+  /// read.
+  final Set<(String, String)> _knownPaused = {};
+
+  /// Whether a flag had no answer in the look under way: the store is not
+  /// waited for again for each of the other queues.
+  bool _isUnanswered = false;
 
   /// While [run] runs: outside it a [stop] ends nothing.
   bool _running = false;
@@ -3010,12 +3111,20 @@ final class QueueWorker {
     _wakeIdle();
   }
 
+  /// Whether the last job failed for want of something that is away for now:
+  /// the next one would fail for the same reason.
+  bool _wasAway = false;
+
   /// Completed by [stop] or [reassign] while the worker waits for work.
   Completer<void>? _idle;
 
+  /// Whether that wait is the pause of an outage, which only [stop] ends: what
+  /// is away is so for the jobs of other queues too.
+  bool _isOutage = false;
+
   void _wakeIdle() {
     final idle = _idle;
-    if (idle != null && !idle.isCompleted) {
+    if (idle != null && !idle.isCompleted && (_stop || !_isOutage)) {
       idle.complete();
     }
   }
@@ -3031,8 +3140,9 @@ final class QueueWorker {
   /// Polls [queues] (in priority order) from the next job on, instead of
   /// [WorkerOptions.queues]: for a supervisor moving workers between queues
   /// (`daravel_horizon`'s auto-scaling). The job running finishes first; an
-  /// idle worker polls the new queues at once. Called before [run], it
-  /// replaces the queues that run starts with.
+  /// idle worker polls the new queues at once, one that waits as something is
+  /// away after that wait. Called before [run], it replaces the queues that run
+  /// starts with.
   void reassign(List<String> queues) {
     _queues = List<String>.unmodifiable(queues);
     _logger?.info('Worker reassigned to [${queues.join(', ')}].');
@@ -3076,7 +3186,9 @@ final class QueueWorker {
   /// restart after a timeout); [exitMemoryLimit] past
   /// [WorkerOptions.memory]. Errors of the database or the cache (a worker
   /// started during an outage, a signal store that fails) are logged and
-  /// retried with a growing wait; they do not end it.
+  /// retried with a growing wait; they do not end it. Nor does a job that could
+  /// not reach its database: the same wait comes before the next job, or with
+  /// [WorkerOptions.stopWhenEmpty] the end.
   Future<int> run(WorkerOptions options) => Scope.loop(() => _run(options));
 
   Future<int> _run(WorkerOptions options) async {
@@ -3105,10 +3217,22 @@ final class QueueWorker {
         'after retry_after. Set QUEUE_RETRY_AFTER above the timeout.',
       );
     }
-    // The restart signal at start; read again until a read succeeds.
+    // The restart signal at start. While it cannot be read, one is new that was
+    // given since then, or a little before: the clock of another machine may be
+    // behind, and one restart too many does less harm than one that is missed.
     var (markKnown, restartMark) = await _restartSignal();
+    final since = started
+        .subtract(const Duration(minutes: 1))
+        .millisecondsSinceEpoch;
     _running = true;
     final forgetContext = Context.keep();
+    final maxTime = options.maxTime;
+    bool isOver() =>
+        maxTime != null &&
+        maxTime != Duration.zero &&
+        DateTime.now().toUtc().difference(started) >= maxTime;
+    // Jobs in a row that could not reach what they need.
+    var away = 0;
     try {
       while (!_stop) {
         final ran = await runNextJob(driver, options);
@@ -3119,12 +3243,38 @@ final class QueueWorker {
           processed++;
         }
         final maxJobs = options.maxJobs;
-        if (maxJobs != null && processed >= maxJobs) {
+        if (maxJobs != null && maxJobs != 0 && processed >= maxJobs ||
+            isOver()) {
           break;
         }
-        final maxTime = options.maxTime;
-        if (maxTime != null &&
-            DateTime.now().toUtc().difference(started) >= maxTime) {
+        // Waits first, as the worker of Laravel does, and looks then whether it
+        // is to end: a job pushed after `queue:restart` may be one that only
+        // the next release knows.
+        var isLast = false;
+        var hasWaited = false;
+        if (!ran) {
+          if (_looksOn) {
+            await Future<void>.delayed(Duration.zero); // [stop] comes in.
+          } else if (options.stopWhenEmpty) {
+            isLast = true;
+          } else {
+            await _waitForWork(driver, options);
+            hasWaited = true;
+          }
+        } else if (!_wasAway) {
+          away = 0;
+        } else if (options.stopWhenEmpty) {
+          isLast = true; // As Laravel's, whenever a job lost its connection.
+        } else if (!_stop) {
+          final wait = _jittered(options.sleep, ++away);
+          _logger?.notice(
+            'A job could not reach what it needs; the worker takes the next '
+            'one in ${wait.inMilliseconds} ms.',
+          );
+          await _idleFor(wait, isOutage: true);
+          hasWaited = true;
+        }
+        if (hasWaited && (_stop || isOver())) {
           break;
         }
         final memory = options.memory;
@@ -3136,22 +3286,20 @@ final class QueueWorker {
           return exitMemoryLimit;
         }
         final (read, restart) = await _restartSignal();
-        if (read && !markKnown) {
-          markKnown = true;
-          restartMark = restart;
-        } else if (read && restart != null && restart != restartMark) {
-          _logger?.info('Restart requested; worker stopping.');
-          return 1;
+        if (read) {
+          if (restart != null &&
+              restart != restartMark &&
+              (markKnown || restart >= since)) {
+            _logger?.info('Restart requested; worker stopping.');
+            return 1;
+          }
+          if (!markKnown) {
+            (markKnown, restartMark) = (true, restart);
+          }
         }
-        if (!ran) {
-          if (_looksOn) {
-            await Future<void>.delayed(Duration.zero); // [stop] comes in.
-            continue;
-          }
-          if (options.stopWhenEmpty) {
-            break;
-          }
-          await _waitForWork(driver, options);
+        // The store may have taken its time to answer.
+        if (isLast || isOver()) {
+          break;
         }
       }
     } finally {
@@ -3180,7 +3328,7 @@ final class QueueWorker {
   /// signal store that fails is reported and read again on the next loop.
   Future<(bool, int?)> _restartSignal() async {
     try {
-      return (true, await manager.restartRequestedAt());
+      return (true, await manager.restartRequestedAt().timeout(_patience));
     } on Object catch (error, stackTrace) {
       _failed('Could not read the queue:restart signal', error, stackTrace);
       return (false, null);
@@ -3199,35 +3347,55 @@ final class QueueWorker {
     // there would do so again at once, without end, and a word about a new job
     // would go to a worker that does not take it.
     final queues = [
-      if (!_paused)
+      if (!_paused && !_down)
         for (final queue in _queues ?? options.queues)
           if (!_pausedQueues.contains(queue)) queue,
     ];
+    // As Laravel's pauseWorker: `--sleep=0` does not mean asking without end
+    // whether the application is up.
+    final sleep = _down && options.sleep <= Duration.zero
+        ? const Duration(seconds: 1)
+        : options.sleep;
+    if (_errors > 0) {
+      return _idleFor(_jittered(options.sleep, _errors), isOutage: true);
+    }
+    if (driver is! WakeableQueueDriver || queues.isEmpty) {
+      return _idleFor(sleep);
+    }
     final idle = _idle = Completer<void>();
     try {
-      if (_errors > 0) {
-        // Jitter, so workers that failed together do not retry together.
-        final backoff = errorBackoff(options.sleep, _errors);
-        final jittered = backoff * (0.8 + 0.2 * _random.nextDouble());
-        final wait = jittered < options.sleep ? options.sleep : jittered;
-        await Future.any([Future<void>.delayed(wait), idle.future]);
-        return;
-      }
-      try {
-        await Future.any([
-          if (driver is WakeableQueueDriver && queues.isNotEmpty)
-            driver.waitForWork(queues, options.sleep)
-          else
-            Future<void>.delayed(options.sleep),
-          idle.future,
-        ]);
-      } on Object catch (error, stackTrace) {
-        // The wake-up connection (a LISTEN) could not be opened: sleep.
-        _failed('Could not wait for jobs', error, stackTrace);
-        await Future.any([Future<void>.delayed(options.sleep), idle.future]);
+      await Future.any([driver.waitForWork(queues, sleep), idle.future]);
+    } on Object catch (error, stackTrace) {
+      // The wake-up connection (a LISTEN) could not be opened: sleep.
+      _failed('Could not wait for jobs', error, stackTrace);
+      if (!idle.isCompleted) {
+        await _idleFor(options.sleep, isOutage: true);
       }
     } finally {
       _idle = null;
+    }
+  }
+
+  /// [errorBackoff] with jitter, so workers that failed together do not retry
+  /// together.
+  Duration _jittered(Duration sleep, int errors) {
+    final wait =
+        errorBackoff(sleep, errors) * (0.8 + 0.2 * _random.nextDouble());
+    return wait < sleep ? sleep : wait;
+  }
+
+  /// Waits for [wait], or until [_wakeIdle]: the timer goes either way, which
+  /// would keep the process of a worker that has stopped alive.
+  Future<void> _idleFor(Duration wait, {bool isOutage = false}) async {
+    final idle = _idle = Completer<void>();
+    _isOutage = isOutage;
+    final timer = Timer(wait, idle.complete);
+    try {
+      await idle.future;
+    } finally {
+      timer.cancel();
+      _idle = null;
+      _isOutage = false;
     }
   }
 
@@ -3266,24 +3434,72 @@ final class QueueWorker {
     _errors = 0;
   }
 
-  /// Whether [queue] is paused ([QueueManager.pause]). A flag that cannot
-  /// be read (the signal store fails) is reported and taken as not paused:
-  /// the jobs keep running rather than wait for the store.
+  /// Whether [queue] is paused ([QueueManager.pause]). While the flag cannot be
+  /// read (the signal store fails, or gives no answer), which is reported, what
+  /// was read last holds, and a queue of which none was read is not paused: its
+  /// jobs keep running rather than wait for the store.
   Future<bool> _isPaused(String queue, WorkerOptions options) async {
+    final known = (manager._connectionName(options.connection), queue);
+    if (_isUnanswered) {
+      return _knownPaused.contains(known);
+    }
     try {
-      return await manager.isPaused(queue, connection: options.connection);
+      final isPaused = await manager
+          .isPaused(queue, connection: options.connection)
+          .timeout(_patience);
+      isPaused ? _knownPaused.add(known) : _knownPaused.remove(known);
+      return isPaused;
     } on Object catch (error, stackTrace) {
+      _isUnanswered = error is TimeoutException;
+      final wasPaused = _knownPaused.contains(known);
       _reportError(
-        'Could not read the queue:pause flag of [$queue]; working it',
+        'Could not read the queue:pause flag of [$queue]; '
+        '${wasPaused ? 'it stays paused' : 'working it'}',
         error,
         stackTrace,
       );
-      return false;
+      return wasPaused;
     }
   }
 
+  /// How long a look at the maintenance mode, the restart signal or the flag of a
+  /// paused queue may take: longer than that of the application itself at the
+  /// first, which has an answer of its own after five seconds.
+  static const Duration _patience = Duration(seconds: 10);
+
+  /// Whether maintenance mode holds this worker, said once each way. While that
+  /// cannot be read, what was read last holds, and a worker that never read it
+  /// waits: an outage must not send it into a migration.
+  Future<bool> _isDown(WorkerOptions options) async {
+    final isDown = manager.isDownForMaintenance;
+    var down = false;
+    if (!options.force && isDown != null) {
+      try {
+        down = _saidDown = await isDown().timeout(_patience);
+      } on Object catch (error, stackTrace) {
+        down = _down = _saidDown ?? true;
+        _reportError(
+          'Could not read whether the application is in maintenance mode; the '
+          'worker ${down ? 'waits' : 'goes on'}',
+          error,
+          stackTrace,
+        );
+      }
+    }
+    if (down != _down) {
+      _down = down;
+      _logger?.info(
+        down
+            ? 'The application is in maintenance mode; the worker waits.'
+            : 'The application is up again; the worker goes on.',
+      );
+    }
+    return down;
+  }
+
   /// Processes at most one job; returns whether one was found. Paused
-  /// workers and paused queues ([QueueManager.pause]) are skipped. The
+  /// workers and paused queues ([QueueManager.pause]) are skipped, and so is
+  /// every queue in maintenance mode, without [WorkerOptions.force]. The
   /// queues are those of [reassign] when set, else [WorkerOptions.queues].
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
@@ -3291,12 +3507,15 @@ final class QueueWorker {
       _readThrough.clear();
     }
     _looksOn = false;
+    _wasAway = false;
     _pausedQueues.clear();
+    _isUnanswered = false;
     unawaited(processor._releaseAgain());
     manager._releaseAgain();
-    if (_paused) {
+    if (_paused || await _isDown(options)) {
       return false;
     }
+    final sinceAsked = Stopwatch()..start();
     for (final queue in _queues ?? options.queues) {
       if (_readThrough.contains(queue)) {
         continue;
@@ -3307,7 +3526,19 @@ final class QueueWorker {
           continue;
         }
         if (_running && _stop) {
-          // Stopped meanwhile: a long job would be cut off with the process.
+          return false; // Nor asks a store that may be slow to answer.
+        }
+        // Not before each queue, only after a server that took its time: that
+        // costs nothing else. As in Laravel's daemon, a worker that is asking
+        // its queues when the application goes down may take one job yet.
+        if (sinceAsked.elapsed >= const Duration(seconds: 1)) {
+          if (await _isDown(options)) {
+            return false;
+          }
+          sinceAsked.reset();
+        }
+        if (_paused || _running && _stop) {
+          // Meanwhile. A long job would be cut off with the process that stops.
           return false;
         }
         final job = await driver.pop(queue);
@@ -3376,6 +3607,7 @@ final class QueueWorker {
               backoff: options.backoff,
               timeout: options.timeout,
             );
+            _wasAway = reservation.wasAway;
           }
         } finally {
           final finished = options.onFinished;
@@ -3679,6 +3911,44 @@ final class _Debounce {
   }
 }
 
+/// How long a lock store may take to give back a lock: one that does not
+/// answer must not hold up a job, a dispatch or the tries of other locks.
+const Duration _releaseLimit = Duration(seconds: 5);
+
+/// Whether a lock that is left [since] then is not tried any more.
+bool _isTriedEnough(DateTime since) =>
+    Clock.now().difference(since) >= const Duration(hours: 1);
+
+/// One round of tries to give back the locks that are [left], by since when
+/// they are: [giveBack] tells whether one is gone, and this whether each is.
+///
+/// Four beside each other, so one without an answer does not keep the others
+/// waiting. One that failed goes behind them. The round is over after eight of
+/// these: of a store that is away they tell enough.
+Future<bool> _tryEach<T extends Object>(
+  Map<T, DateTime> left,
+  Future<bool> Function(T lock) giveBack,
+) async {
+  final all = left.keys.toList().iterator;
+  var failed = 0;
+  Future<void> tries() async {
+    while (failed < 8 && all.moveNext()) {
+      final lock = all.current;
+      final isGone = await giveBack(lock);
+      final since = left.remove(lock);
+      if (!isGone) {
+        failed++;
+        if (since != null) {
+          left[lock] = since;
+        }
+      }
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < 4; i++) tries()]);
+  return failed == 0;
+}
+
 /// The unique lock one dispatch holds until its push, and its debounce owner
 /// (G1.5): given back when the push fails or its transaction rolls back.
 final class _DispatchLocks {
@@ -3699,12 +3969,18 @@ final class _DispatchLocks {
   /// a job that is still to be pushed.
   bool isLost = false;
 
-  /// Whether there is nothing to give back: false again after a store that
-  /// failed, which may still have the unique lock.
+  /// Whether its push failed and left the unique lock to a later one, which may
+  /// have given it back in a transaction.
+  bool isLeft = false;
+
+  /// Whether there is nothing to give back, or a try to do it runs: false again
+  /// after a store that failed, which may still have the unique lock.
   bool _released = false;
 
-  /// Leaves the lock to another push, which has its owner.
-  void passOn() => _released = true;
+  /// Whether the store has taken the unique lock back, for any of those that
+  /// tried: another that fails later changes nothing. Until a rollback brings
+  /// the lock back.
+  bool _isBack = false;
 
   /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {
@@ -3713,12 +3989,14 @@ final class _DispatchLocks {
     }
     _released = true;
     try {
-      await unique?.release();
+      await unique?.release().timeout(_releaseLimit);
+      _isBack = true;
       if (undoDebounce case final undo?) {
-        await CancellationToken.uncancellable(undo);
+        await CancellationToken.uncancellable(undo).timeout(_releaseLimit);
       }
     } on Object catch (error, stackTrace) {
-      _released = unique == null; // A job has a unique lock or a debounce.
+      // A job has a unique lock or a debounce.
+      _released = _isBack || unique == null;
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
         error: error,

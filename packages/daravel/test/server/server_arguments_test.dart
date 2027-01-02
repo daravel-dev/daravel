@@ -5,7 +5,7 @@ import 'package:test/test.dart';
 
 /// The arguments of `bin/server`, which `serveWith` is handed to refuse.
 void main() {
-  Future<(int, String)> serve(List<String> arguments) async {
+  Future<(int, String)> serve(List<String>? arguments) async {
     final err = StringBuffer();
     final code = await IOOverrides.runZoned(
       () => Application.serveWith(
@@ -36,8 +36,18 @@ void main() {
     expect(message, allOf(contains('--key'), isNot(contains('s3cret'))));
   });
 
-  test('without arguments it goes on', () async {
-    await expectLater(serve([]), throwsStateError);
+  test('an empty list goes on, and what fails is said', () async {
+    final (code, message) = await serve([]);
+    expect(code, 1);
+    // A stack trace follows where DARAVEL_DEBUG is on.
+    expect(
+      message,
+      startsWith('Error: Bad state: The application was created.\n'),
+    );
+  });
+
+  test('without arguments it goes on, and what fails is thrown', () async {
+    await expectLater(serve(null), throwsStateError);
   });
 }
 

@@ -15,6 +15,8 @@ SHARED=(-e REDIS_HOST=127.0.0.1 -e REDIS_PORT=$PORT -e CACHE_STORE=redis
   -e CACHE_PREFIX=shared-cache- -e REDIS_PREFIX=shared-database-
   -e REDIS_SERIALIZER=php)
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \
@@ -86,11 +88,14 @@ laravel 'Cache::tags(["people"])->flush();' >/dev/null
 check "Laravel's flush reaches Daravel" "Anne=null" "$(daravel tags-get)"
 
 echo "== One throttle for both"
-throttle='echo \Illuminate\Support\Facades\Redis::throttle("reports")->allow(2)->every(60)->block(0)->then(fn () => "ran", fn () => "refused");'
+# Longer than the four starts of containers take on a busy machine (over 60 s).
+began=$SECONDS
+throttle='echo \Illuminate\Support\Facades\Redis::throttle("reports")->allow(2)->every(600)->block(0)->then(fn () => "ran", fn () => "refused");'
 check "Laravel runs (1 of 2)" "ran" "$(laravel "$throttle" | tail -1)"
 check "Daravel runs (2 of 2)" "throttle=ran" "$(daravel throttle)"
 check "Laravel is refused" "refused" "$(laravel "$throttle" | tail -1)"
 check "Daravel is refused" "throttle=refused" "$(daravel throttle)"
+echo "  (four starts in $((SECONDS - began)) s of a window of 600)"
 
 [ $status -eq 0 ] && echo "All Redis interop checks passed." || echo "Some Redis interop checks failed."
 exit $status

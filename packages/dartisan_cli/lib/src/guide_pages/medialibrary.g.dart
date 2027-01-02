@@ -819,7 +819,7 @@ them, so what is left of them there is deleted by hand.
 ## Laravel media
 
 `bench/interop/medialibrary.sh` runs Laravel 12 with
-spatie/laravel-medialibrary 11.23 and Daravel on one SQLite database and
+spatie/laravel-medialibrary 11 and Daravel on one SQLite database and
 one public disk. Spatie's migration creates the table; each reads the
 other's rows, custom properties and conversions (same sizes), serves them
 at the same URLs, and deletes them with their files. A model's

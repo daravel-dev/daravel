@@ -6,31 +6,45 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../../daravel/test/support/side_by_side.dart';
+import '../../daravel/test/support/temp_directory.dart';
 import 'fixtures/abandoned_job_in.dart' as fixture;
+
+/// `fixtures/abandoned_job_in.dart`, compiled once: the compiler takes most of
+/// the time of a run.
+late String _program;
 
 /// A command of a project's CLI in a process of its own, with a job that ran
 /// past its timeout and whose handler goes on: Dart cannot stop it, and the
 /// process must not wait for it.
 void main() {
-  late Directory folder;
-  late String program;
-
-  // Compiled once: the compiler takes most of the time of a run.
+  late Directory compiledTo;
   setUpAll(() async {
-    folder = Directory.systemTemp.createTempSync('daravel_job_');
-    program = p.join(folder.path, 'abandoned_job_in.dill');
+    compiledTo = Directory.systemTemp.createTempSync('daravel_job_');
+    _program = p.join(compiledTo.path, 'abandoned_job_in.dill');
     final compiled = await Process.run(Platform.resolvedExecutable, [
       'compile',
       'kernel',
       p.absolute('test', 'fixtures', 'abandoned_job_in.dart'),
       '-o',
-      program,
+      _program,
     ]);
     expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
   });
-  tearDownAll(() => folder.deleteSync(recursive: true));
+  tearDownAll(() => compiledTo.deleteSync(recursive: true));
+
+  sideBySide('a process with an abandoned job', atOnce: 6, processes);
+}
+
+void processes(Cases cases) {
+  final Cases(:test, :long, :setUp) = cases;
+  late Directory folder;
+  setUp(() {
+    folder = Directory.systemTemp.createTempSync('daravel_job_');
+    addTearDown(() => deleteTempDirectory(folder));
+  });
 
   /// Runs [command] with [job] on the queue; [onLine] sees each line of the
   /// output. Fails when the process does not end.
@@ -41,7 +55,7 @@ void main() {
     Duration limit = const Duration(seconds: 25),
   }) async {
     final process = await Process.start(Platform.resolvedExecutable, [
-      program,
+      _program,
       folder.path,
       job,
       ...command,
@@ -155,7 +169,7 @@ void main() {
     ('schedule:run', 'background', ', also in the background'),
     ('schedule:work', 'again', ''),
   ]) {
-    test(
+    (command == 'schedule:work' ? long : test)(
       '$command ends with 1 when its worker released a job whose handler '
       'still runs$how: after the other tasks of the minute, and before '
       'anything can take the retry',
@@ -204,7 +218,7 @@ void main() {
   );
 
   for (final command in ['schedule:run', 'schedule:work']) {
-    test(
+    (command == 'schedule:work' ? long : test)(
       '$command ends within the time the retry waits, however long '
       'SHUTDOWN_TIMEOUT is; an error the handler gets from the closed pools '
       'does not touch its job',
@@ -247,7 +261,7 @@ void main() {
   }
 
   for (final command in ['schedule:run', 'schedule:work']) {
-    test(
+    (command == 'schedule:work' ? long : test)(
       '$command ends at once with 1 when such a job cannot be released: its '
       'reservation could end before the handler',
       timeout: const Timeout(Duration(minutes: 4)),
@@ -310,9 +324,13 @@ void main() {
     },
   );
 
-  test('in a test the command returns: the run of the tests goes on', () async {
-    addTearDown(() => exitCode = 0);
-    await fixture.main([folder.path, 'none', 'hang-inline']);
-    expect(exitCode, 5);
-  });
+  // Its exit code is that of this process.
+  cases.alone(
+    'in a test the command returns: the run of the tests goes on',
+    () async {
+      addTearDown(() => exitCode = 0);
+      await fixture.main([folder.path, 'none', 'hang-inline']);
+      expect(exitCode, 5);
+    },
+  );
 }

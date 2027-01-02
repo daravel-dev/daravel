@@ -25,6 +25,14 @@ nilai di `#` mana pun (`ab#cd` menjadi `ab`), sedangkan Daravel hanya di `#`
 yang didahului spasi atau tab, jadi keduanya membaca nilai yang berbeda.
 `dartisan doctor` menyebutkan key seperti itu, bukan nilainya (sejak 1.35.0).
 
+Nama tanpa nilai (`APP_ENV=`, `CACHE_PATH=`) berarti nilai bawaan bila tidak
+ada arti lain yang mungkin: `APP_ENV` (`production`), direktori, tabel, host,
+path dashboard, serta nama disk, guard, atau queue. `null` di sana dibaca
+sama. `CACHE_PREFIX=`, `REDIS_PREFIX=` dan `SESSION_SAME_SITE=` memang berarti
+tidak ada. Di environment proses, tanda kutip yang mengapit seluruh nilai
+dibuang, seperti di Laravel: `docker run --env-file` meneruskan tanda kutip
+dari file-nya.
+
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
 default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,
 `bin/server`) tidak mau start tanpa `APP_KEY`; perintah yang boot tanpa
@@ -177,8 +185,8 @@ setelah boot.
 | `DB_TERMINATE_ORPHANED_SESSIONS` | `true` | Apakah server mengakhiri sesi database milik worker isolate (`APP_ISOLATES` lebih dari 1) atau embedded worker yang dibunuhnya atau yang crash; atur `false` di belakang ProxySQL, MaxScale, atau PgBouncer dalam mode transaction atau statement ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `DB_LOG_CONNECTIONS` | `false` | Apakah koneksi database yang dibuka atau ditutup dicatat ke log, pada level `debug`; sejak 1.31.0, sebelumnya kedua baris itu selalu ditulis |
 | `CACHE_STORE`, `CACHE_PREFIX` | `process`, `<nama aplikasi>_cache_` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
-| `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
-| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; bila penuh, id yang kedaluwarsa dibuang lebih dulu, tetapi tidak pada setiap id baru, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
+| `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; bila penuh, yang kedaluwarsa dibuang lebih dulu, lalu yang paling lama tidak dipakai, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
+| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; bila penuh, id yang kedaluwarsa dibuang lebih dulu, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
 | `CACHE_PROCESS_L1_TTL` | `0` (mati) | Dengan store `process`, berapa lama setiap worker isolate memakai ulang nilai yang dibacanya (`250ms`) sebelum bertanya lagi ke coordinator, tidak pernah lebih lama dari TTL nilai itu sendiri; sesi driver `cache` selalu bertanya ke coordinator. Nilai yang bukan JSON biasa (`List<String>`, sebuah objek) lalu dipakai bersama di dalam satu isolate, bukan disalin: jangan ubah nilai itu setelah menyimpan atau membacanya |
 | `CACHE_LIMITER` | coordinator | Penyimpanan cache untuk rate limit (`cache.limiter` dari Laravel); `database` membaginya antarmesin, dengan satu statement per percobaan |
 | `QUEUE_CONNECTION` | `sync` | `sync`, `memory`, `database`, atau `redis` ([Redis](redis.md)) |
@@ -214,7 +222,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_FIELD_BYTES` | `1048576` (1 MiB) | Nilai satu field; `413` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | Blok header satu part, seperti busboy; `400` di atasnya, sebelum di-buffer. `0` untuk tanpa batas |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
-| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
+| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` untuk request yang akan menunggu worker-nya selama ini, kecuali dalam [burst](deployment.md#burst-dan-badai) yang segera berlalu; selama query worker terus menunggu selama ini untuk koneksi database dari pool; atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
 | `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_BACKEND` (tidak diisi: `core` bila build-nya punya library itu, selain itu `relic`), `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dan `HTTP_NATIVE_SEND_TIMEOUT` (tidak diisi: `HTTP_SEND_TIMEOUT` yang berlaku), dijelaskan di sana |
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | Berapa lama body 1 MiB atau lebih menunggu isolate worker bagi `CompressResponseMiddleware`, termasuk waktu untuk menjalankan worker baru; lewat dari itu body dikirim tanpa kompresi. `0` tidak pernah menunggu worker yang sibuk, hanya worker yang baru dijalankannya, berapa pun lamanya ([Kompresi](responses.md#caching-dan-kompresi)) |

@@ -4,7 +4,8 @@
 // What differs is skipped by the tests themselves (`dartIoOnly`, in
 // packages/daravel/test/http/support/engine.dart), with the reason the
 // deployment guide lists. The files of packages/daravel_session that send
-// requests run too: what a browser gets of a session is headers. Left out:
+// requests run too: what a browser gets of a session is headers. So do the
+// dashboards of Horizon, Pulse and Reverb. Left out:
 // the WebSocket and realtime files (core_websocket_suite_test.dart, on the
 // backend that serves them), the framing filter in front of dart:io's parser, the HTTP
 // client's own files, and those that start a server process of their own
@@ -56,6 +57,8 @@ import '../../daravel/test/http/graceful_drain_test.dart'
     as http_graceful_drain;
 import '../../daravel/test/http/graceful_server_socket_test.dart'
     as http_graceful_server_socket;
+import '../../daravel/test/http/head_keeps_connection_test.dart'
+    as http_head_keeps_connection;
 import '../../daravel/test/http/header_bytes_test.dart' as http_header_bytes;
 import '../../daravel/test/http/header_limits_socket_test.dart'
     as http_header_limits_socket;
@@ -74,6 +77,8 @@ import '../../daravel/test/http/json_stream_test.dart' as http_json_stream;
 import '../../daravel/test/http/kernel_test.dart' as http_kernel;
 import '../../daravel/test/http/late_body_read_socket_test.dart'
     as http_late_body_read_socket;
+import '../../daravel/test/http/line_before_handlers_test.dart'
+    as http_line_before_handlers;
 import '../../daravel/test/http/maintenance_cache_driver_test.dart'
     as http_maintenance_cache_driver;
 import '../../daravel/test/http/maintenance_mode_test.dart'
@@ -139,8 +144,11 @@ import '../../daravel/test/http/throttle_key_bound_test.dart'
     as http_throttle_key_bound;
 import '../../daravel/test/http/unread_body_socket_test.dart'
     as http_unread_body_socket;
+import '../../daravel/test/http/untold_refusals_test.dart'
+    as http_untold_refusals;
 import '../../daravel/test/http/upstream_proxy_test.dart'
     as http_upstream_proxy;
+import '../../daravel/test/http/whole_answers_test.dart' as http_whole_answers;
 import '../../daravel/test/http/auto_concurrency_test.dart'
     as http_auto_concurrency;
 import '../../daravel/test/http/compress_offload_test.dart'
@@ -239,6 +247,31 @@ import '../../daravel_session/test/user_id_outage_test.dart'
 import '../../daravel_session/test/validation_redirect_test.dart'
     as session_validation_redirect;
 import '../../daravel_session/test/web_routes_test.dart' as session_web_routes;
+import '../../daravel_session/test/csrf_except_test.dart'
+    as session_csrf_except;
+import '../../daravel_session/test/database_gc_refresh_test.dart'
+    as session_database_gc_refresh;
+import '../../daravel_session/test/database_outage_test.dart'
+    as session_database_outage;
+import '../../daravel_session/test/error_page_outage_test.dart'
+    as session_error_page_outage;
+import '../../daravel_session/test/malformed_cookie_test.dart'
+    as session_malformed_cookie;
+import '../../daravel_session/test/previous_url_test.dart'
+    as session_previous_url;
+import '../../daravel_session/test/sweep_failure_test.dart'
+    as session_sweep_failure;
+import '../../daravel_session/test/sweep_transaction_test.dart'
+    as session_sweep_transaction;
+import '../../daravel_session/test/text_key_remember_test.dart'
+    as session_text_key_remember;
+import '../../daravel_horizon/test/dashboard_gate_test.dart'
+    as horizon_dashboard_gate;
+import '../../daravel_horizon/test/maintenance_unknown_test.dart'
+    as horizon_maintenance_unknown;
+import '../../daravel_horizon/test/routes_test.dart' as horizon_routes;
+import '../../daravel_pulse/test/pulse_test.dart' as pulse_pulse;
+import '../../daravel_reverb/test/dashboard_test.dart' as reverb_dashboard;
 import 'support/backend.dart';
 
 void main() {
@@ -301,6 +334,10 @@ void main() {
     'http/graceful_server_socket_test.dart',
     http_graceful_server_socket.main,
   );
+  group(
+    'http/head_keeps_connection_test.dart',
+    http_head_keeps_connection.main,
+  );
   group('http/header_bytes_test.dart', http_header_bytes.main);
   group('http/header_limits_socket_test.dart', http_header_limits_socket.main);
   group('http/idle_timeout_socket_test.dart', http_idle_timeout_socket.main);
@@ -321,6 +358,7 @@ void main() {
     'http/late_body_read_socket_test.dart',
     http_late_body_read_socket.main,
   );
+  group('http/line_before_handlers_test.dart', http_line_before_handlers.main);
   group(
     'http/maintenance_cache_driver_test.dart',
     http_maintenance_cache_driver.main,
@@ -390,7 +428,9 @@ void main() {
   group('http/streamed_body_scope_test.dart', http_streamed_body_scope.main);
   group('http/throttle_key_bound_test.dart', http_throttle_key_bound.main);
   group('http/unread_body_socket_test.dart', http_unread_body_socket.main);
+  group('http/untold_refusals_test.dart', http_untold_refusals.main);
   group('http/upstream_proxy_test.dart', http_upstream_proxy.main);
+  group('http/whole_answers_test.dart', http_whole_answers.main);
   group('http/auto_concurrency_test.dart', http_auto_concurrency.main);
   group('http/compress_offload_test.dart', http_compress_offload.main);
   group('http/drain_in_flight_test.dart', http_drain_in_flight.main);
@@ -490,4 +530,24 @@ void main() {
     session_validation_redirect.main,
   );
   group('session/web_routes_test.dart', session_web_routes.main);
+  group('session/csrf_except_test.dart', session_csrf_except.main);
+  group(
+    'session/database_gc_refresh_test.dart',
+    session_database_gc_refresh.main,
+  );
+  group('session/database_outage_test.dart', session_database_outage.main);
+  group('session/error_page_outage_test.dart', session_error_page_outage.main);
+  group('session/malformed_cookie_test.dart', session_malformed_cookie.main);
+  group('session/previous_url_test.dart', session_previous_url.main);
+  group('session/sweep_failure_test.dart', session_sweep_failure.main);
+  group('session/sweep_transaction_test.dart', session_sweep_transaction.main);
+  group('session/text_key_remember_test.dart', session_text_key_remember.main);
+  group('horizon/dashboard_gate_test.dart', horizon_dashboard_gate.main);
+  group(
+    'horizon/maintenance_unknown_test.dart',
+    horizon_maintenance_unknown.main,
+  );
+  group('horizon/routes_test.dart', horizon_routes.main);
+  group('pulse/pulse_test.dart', pulse_pulse.main);
+  group('reverb/dashboard_test.dart', reverb_dashboard.main);
 }

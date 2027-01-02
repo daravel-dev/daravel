@@ -1,8 +1,8 @@
 packages/daravel/lib/src/schedule/schedule.dart
   6f37a96d7f01 Scheduler.run: Schedule.Claim
-  4226c0236377 Scheduler._run: Schedule.Claim
+  7b8416b995f4 Scheduler._run: Schedule.Claim
   81274cd1664b Scheduler._begin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start Schedule.GiveBack
-  f61b01f7d01d Scheduler._tryBegin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start
+  172e27796042 Scheduler._tryBegin: Schedule.Claim Schedule.Overlap Schedule.Refused Schedule.Start
   3139b9c2b1af Scheduler._acquire: Schedule.Claim Schedule.Overlap
   9c2eb134e7db Scheduler._serverLockEnd: Schedule.Claim Schedule.Tick
   eddd56f47ecb Scheduler.serverLockName: Schedule.Key

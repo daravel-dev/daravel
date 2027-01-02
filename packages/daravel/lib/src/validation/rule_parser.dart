@@ -84,7 +84,7 @@ abstract final class RuleParser {
       _kept[dsl] = (
         parts,
         parts.every((part) => part.$2 != null) ? List.of(rules) : null,
-        segments.every(_onlyLooks),
+        segments.every(_isForPlan),
       );
     }
     return rules;
@@ -94,7 +94,7 @@ abstract final class RuleParser {
   /// of the [_unchanging], and the list of them when all are: the same few
   /// texts come with every request, and a rule holds nothing of the request
   /// it ran for. Bounded, as a text can have a value of the request in it
-  /// (`unique:users,email,7`). Last, whether all of them [_onlyLooks].
+  /// (`unique:users,email,7`). Last, whether a `RulePlan` can have them all.
   static final Map<String, (List<(String, Rule?)>, List<Rule>?, bool)> _kept =
       {};
 
@@ -114,8 +114,8 @@ abstract final class RuleParser {
   };
 
   /// The rules of [dsl] for a `RulePlan`, which nobody else gets to see: null
-  /// when [parse] does not keep it, or one of them does more than look at the
-  /// input. Those with a list of arguments are made for the plan alone.
+  /// when [parse] does not keep it, or one of them is none for a plan. Those
+  /// with a list of arguments are made for the plan alone.
   @internal
   static List<Rule>? keptForPlan(String dsl) {
     final kept = _kept[dsl];
@@ -125,14 +125,23 @@ abstract final class RuleParser {
     return [for (final (segment, rule) in kept.$1) rule ?? parseOne(segment)];
   }
 
-  /// Whether the rule of [segment] does nothing but look at the input, and
-  /// gives its answer at once: the [_unchanging] but for `exclude`, which
-  /// changes the input, and some with a list of arguments.
-  static bool _onlyLooks(String segment) {
+  /// Whether the rule of [segment] does nothing but look at the input: the
+  /// [_unchanging] but for `exclude`, which changes it, some with a list of
+  /// arguments, and those that [waits].
+  static bool _isForPlan(String segment) {
     final name = segment.split(':').first;
     return name != 'exclude' &&
-        (_unchanging.contains(name) || _looking.contains(name));
+        (_unchanging.contains(name) ||
+            _looking.contains(name) ||
+            _waiting.contains(name));
   }
+
+  /// Whether [rule], one of a plan, asks somebody else than the input, or
+  /// gives a future: it is run once and never again to find its error.
+  @internal
+  static bool waits(Rule rule) => _waiting.contains(rule.name);
+
+  static const Set<String> _waiting = {'exists', 'unique', 'email'};
 
   static const Set<String> _looking = {
     'in', 'not_in', 'array', 'map', 'object', 'starts_with', 'ends_with', //

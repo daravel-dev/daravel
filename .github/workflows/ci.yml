@@ -27,19 +27,22 @@ permissions:
 
 jobs:
   # The test suites take most of a run, so each OS and SDK runs them in
-  # DARAVEL_CI_SHARDS jobs at once ("shard i of n"): every package's test
-  # files are dealt to the shards in turn (sorted by path). The checks that
-  # run once go where there is room: format, analyze, docs and the like to
-  # shard 1; WebSocket memory and the browser to 2; API, the example apps'
-  # lint, the starter's regions and the pub.dev dry-run to 3; the AOT
-  # bundle to 4 (Ubuntu's first run took 24, 16, 11 and 18 minutes with
-  # all of them on shard 1). The checks main's rules require keep their
-  # names: "<os> / Dart <sdk>" is a job at the end of this file that passes
-  # when every shard of its OS and SDK passed and left its marker. The
-  # shards of an OS share these steps (&test-steps).
+  # DARAVEL_CI_SHARDS jobs at once ("shard i of n"). tool/ci/shard_tests.dart
+  # deals the test files, by the seconds they took and what each shard has to
+  # do besides, so that all end together. The checks that run once: format,
+  # analyze, docs and the like on shard 1; WebSocket memory and the browser
+  # on 2; API, the example apps' lint, the starter's regions and the pub.dev
+  # dry-run on 3; the AOT bundle on 4. DARAVEL_CI_AT_ONCE test files of a
+  # package run at once in each job: most of them wait more than they work. The
+  # checks main's rules require keep their names: "<os> / Dart <sdk>" is a job
+  # at the end of this file that passes when every shard of its OS and SDK
+  # passed and left its marker. The shards of an OS share these steps
+  # (&test-steps). Their time limit is for a test whose isolate never rests: its
+  # own limit is a timer, which does not come then.
   test-linux:
     name: ubuntu-latest / Dart stable / shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +53,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -125,6 +129,12 @@ jobs:
           dart run tool/publish_checks.dart
           dart run tool/release_workflows_selftest.dart
           dart run tool/native_notices_selftest.dart
+
+      # No test file is left out or runs twice, and a red one makes its
+      # shard red.
+      - name: Every test file runs in one shard
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: dart run tool/ci/shard_tests_selftest.dart
 
       # The gates themselves run before a release, by hand (CONTRIBUTING.md).
       - name: Self-test of the release gates
@@ -208,62 +218,21 @@ jobs:
           dart run bin/dartisan.dart model:sync --check
           dart run bin/dartisan.dart request:sync --check
 
-      # This shard's test files of a package, one per line: every
-      # `*_test.dart` under test/, sorted by path, dealt to the shards in
-      # turn, with find, sort and awk, the same on Linux, macOS and Windows.
+      # This shard's test files, package by package (tool/ci/run_tests.sh).
+      # The oldest SDK (3.14.0) runs every suite where the result is kept
+      # (merge queue, main, release branches); on a pull request only the
+      # core's, as analyze above already checks the whole workspace on it.
       - name: Test (all packages, this shard's files)
         env:
           # `dartisan new` end-to-end (pub get + analyze + test of a generated
           # project) runs once, on Linux.
           DARAVEL_E2E: ${{ runner.os == 'Linux' && env.DARAVEL_CI_SDK == 'stable' && '1' || '0' }}
-        # The oldest SDK (3.14.0) runs every suite where the result is kept
-        # (merge queue, main, release branches); on a pull request only the
-        # core's, as analyze above already checks the whole workspace on it.
         run: |
-          # find, sort and awk, not a `**` glob: macOS runs bash 3.2, which
-          # has no globstar and would match one directory level only.
-          shard_files() {
-            find test -name '*_test.dart' | LC_ALL=C sort |
-              awk -v n="$DARAVEL_CI_SHARDS" -v s="$DARAVEL_CI_SHARD" '(NR - 1) % n == s - 1'
-          }
-          run_shard() {
-            [ -d "$1/test" ] || return 0
-            local files
-            # A command substitution does not inherit -e: its status is
-            # checked here.
-            files=$(cd "$1" && shard_files) || { echo "::error::listing the tests of $1 failed"; return 1; }
-            if [ -z "$files" ]; then echo "== $1: no test file in shard $DARAVEL_CI_SHARD"; return 0; fi
-            echo "== $1 (shard $DARAVEL_CI_SHARD of $DARAVEL_CI_SHARDS, $(echo "$files" | wc -l) files)"
-            # Dart before 3.15 can end the whole process, on Linux and
-            # macOS, when an isolate ends while it lists a folder
-            # (dart-lang/sdk#65361), and every test file ends one. Such a run
-            # says nothing about the tests: once more, and only then.
-            for _ in 1 2; do
-              # shellcheck disable=SC2086 # one argument per file
-              # (`shell: bash` sets pipefail.) What Dart says of such an end
-              # goes to the error output.
-              if (cd "$1" && dart test --reporter=expanded $files) 2>&1 | tee "$RUNNER_TEMP/test.log"; then return 0; fi
-              grep -q 'dart::bin::Directory::List' "$RUNNER_TEMP/test.log" || break
-              echo "::warning title=$1::dart-lang/sdk#65361 ended the test process"
-            done
-            # The tests that failed and how, as a note on the run: anybody can
-            # read that, the log only who is signed in.
-            grep -A 8 '\[E\]' "$RUNNER_TEMP/test.log" | tr -d '\r' | cut -c1-240 | head -n 60 |
-              awk -v t="$1" 'BEGIN { printf "::error title=%s::", t } { gsub(/%/, "%25"); printf "%s%%0A", $0 } END { print "" }' || true
-            return 1
-          }
           if [ "${{ env.DARAVEL_CI_SDK }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
-            run_shard packages/daravel
-            exit 0
+            tool/ci/run_tests.sh packages/daravel
+          else
+            tool/ci/run_tests.sh
           fi
-          # Every package runs, so one red run names them all.
-          red=""
-          for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/daravel_native packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
-            if ! run_shard "$pkg"; then red="$red $pkg"; fi
-          done
-          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
-          # Kept for the socket step below.
-          declare -f shard_files run_shard > "$RUNNER_TEMP/shard.sh"
 
       # The WebSocket memory tests load the machine (hundreds of
       # connections, tens of MB through loopback): skipped in the run above
@@ -272,21 +241,15 @@ jobs:
         if: env.DARAVEL_CI_SHARD == '2'
         run: (cd packages/daravel && dart test --tags memory --run-skipped --concurrency=1 --reporter=expanded)
 
-      # The same suites again through a real ServerEngine socket instead of
-      # Application.handle: dart:io's own behaviour (default headers, HEAD,
-      # lengths, compression) is only visible there. Sharded as above.
+      # The requests of a TestClient again through a real ServerEngine socket
+      # instead of Application.handle: dart:io's own behaviour (default
+      # headers, HEAD, lengths, compression) is only visible there. Only the
+      # files that make such a client; the others would do the same again.
       - name: Test over a real socket
         if: env.DARAVEL_CI_SDK == 'stable'
         env:
           DARAVEL_TEST_TRANSPORT: socket
-        run: |
-          source "$RUNNER_TEMP/shard.sh"
-          # Every package runs, so one red run names them all.
-          red=""
-          for pkg in packages/daravel packages/daravel_test packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp; do
-            if ! run_shard "$pkg"; then red="$red $pkg"; fi
-          done
-          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
+        run: tool/ci/run_tests.sh --socket
 
       # The same HTTP suites of packages/daravel on the native engine
       # (daravel_native, #762), through sockets. relic_native's hook
@@ -355,6 +318,7 @@ jobs:
   test-linux-oldest:
     name: ubuntu-latest / Dart 3.14.0 / shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -363,6 +327,7 @@ jobs:
       DARAVEL_CI_SDK: "3.14.0"
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -371,6 +336,7 @@ jobs:
   test-windows:
     name: windows-latest / Dart stable / shard ${{ matrix.shard }} of 4
     runs-on: windows-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -379,6 +345,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 3
     defaults:
       run:
         shell: bash
@@ -395,6 +362,7 @@ jobs:
     name: macos-latest / Dart stable / shard ${{ matrix.shard }} of 4
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-')
     runs-on: macos-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -403,6 +371,7 @@ jobs:
       DARAVEL_CI_SDK: stable
       DARAVEL_CI_SHARD: ${{ matrix.shard }}
       DARAVEL_CI_SHARDS: 4
+      DARAVEL_CI_AT_ONCE: 2
     defaults:
       run:
         shell: bash
@@ -634,20 +603,28 @@ jobs:
 
       - name: Test against PostgreSQL
         run: |
+          # First, one file at a time: they compare all that is told of the
+          # tables in the database, and the other tests leave some behind.
+          (cd packages/dartisan_cli && dart test -j 1 test/db_transfer_caller_test.dart test/db_transfer_next_id_test.dart test/db_transfer_snapshot_test.dart test/db_transfer_target_in_use_test.dart test/db_transfer_told_test.dart --reporter=expanded)
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel && dart test -j 1 test/database/pagination_cursor_values_test.dart test/database/rate_limiter_in_transaction_test.dart test/database/schema_alter_primary_key_test.dart test/database/schema_change_indexes_test.dart --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/db_transfer_values_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
           # Alone: it compares the whole database, tables of other files too.
-          (cd packages/dartisan_cli && dart test test/schema_diff_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && dart test -j 1 test/schema_diff_test.dart test/schema_diff_laravel_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_activitylog && dart test test/tools_connection_test.dart --reporter=expanded)
           # One file at a time: each drops and creates the same tables.
           (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
-          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test -j 1 test/concurrent_uploads_test.dart test/conversion_records_test.dart --reporter=expanded)
+          (cd packages/daravel_mcp && dart test test/database_store_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/database_store_test.dart --reporter=expanded)
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && dart test test/tools_connection_test.dart --reporter=expanded)
           # Last: its sweep test migrates the database afresh, and leaves
           # `sessions` and `migrations` behind.
           (cd packages/daravel_session && dart test --tags integration --reporter=expanded)
@@ -689,7 +666,9 @@ jobs:
         run: sh packages/daravel_redis/tool/topologies.sh ${{ matrix.server }}
 
       - name: Test against ${{ matrix.server }}
-        run: (cd packages/daravel_redis && dart test --tags integration --reporter=expanded)
+        run: |
+          (cd packages/daravel_redis && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/master_redis_quarantine_test.dart --reporter=expanded)
 
   livekit:
     # Blueprint #48: the room service and join tokens against LiveKit.
@@ -905,6 +884,8 @@ jobs:
 
       - name: Test against ${{ matrix.server }}
         run: |
+          # First, one file at a time: see the PostgreSQL job.
+          (cd packages/dartisan_cli && dart test -j 1 test/db_transfer_next_id_test.dart test/db_transfer_snapshot_test.dart test/db_transfer_target_in_use_test.dart test/db_transfer_told_test.dart --reporter=expanded)
           (cd packages/daravel_mysql && dart test --tags integration --exclude-tags single-statement --reporter=expanded)
           # Timestamps come back without a zone: read them as UTC in any zone.
           (cd packages/daravel_mysql && TZ=Asia/Makassar dart test --tags integration --exclude-tags single-statement --reporter=expanded)
@@ -913,10 +894,13 @@ jobs:
           (cd packages/daravel_mysql && dart test test/single_statement_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # As root: it makes temporary databases.
+          (cd packages/daravel_activitylog && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/tools_connection_test.dart --reporter=expanded)
           # One file at a time: each drops and creates the same tables.
           (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
-          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test -j 1 test/concurrent_uploads_test.dart test/conversion_records_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/database_store_test.dart --reporter=expanded)
           # VECTOR columns: MariaDB 11.7 or newer.
           if [[ "${{ matrix.server }}" == mariadb* ]]; then
             export DARAVEL_TEST_MARIADB_VECTOR="$DARAVEL_TEST_MYSQL"
@@ -927,7 +911,8 @@ jobs:
           # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
           # of its tests deadlocks (#989).
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/tools_connection_test.dart --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
           (cd packages/dartisan_cli && DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test dart test test/db_transfer_values_test.dart --reporter=expanded)
           # Alone, as above, and as root: it makes temporary databases.
-          (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/schema_diff_test.dart --reporter=expanded)
+          (cd packages/dartisan_cli && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test -j 1 test/schema_diff_test.dart test/schema_diff_laravel_test.dart --reporter=expanded)

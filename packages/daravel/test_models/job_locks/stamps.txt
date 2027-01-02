@@ -1,0 +1,29 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/queue/queue_manager.dart
+  c32f76dfbac1 QueueManager._pushFor: Unique.Commits Unique.RollsBack
+  79402e34a8a2 QueueManager._takeLocks: Unique.Take Unique.RollsBack
+  1ac01aa5f4c3 QueueManager._rollBack: Unique.RollsBack
+  83c850822465 QueueManager._giveBack: Unique.Release
+  08fb4b60a8f0 QueueManager._release: Unique.Unreleased
+  f986370c4a79 QueueManager._releaseAgain: Unique.LeftAgain
+  ac4b448d2cfc QueueManager._acquireUnique: Unique.Take
+  5e2cae2e9ca5 QueueManager._giveBackFirst: Unique.Take
+  9d14d29b72ac QueueManager._giveBackAgain: Unique.Take
+  577d7e16cf66 QueueManager._lockRows: Unique.Take Unique.RollsBack
+  53594a3f8264 QueueManager._wait: Unique.Unreleased
+  c833e68f2250 QueueManager._waitNoMore: Unique.LeftAgain Unique.Take
+  732e8943585d QueueManager._pushHeld: Unique.Push
+  2de8ca2a340c JobProcessor._release: Unique.Again
+  6f2600f158f0 JobProcessor._finish: Unique.Done Unique.Ask Unique.Free Unique.Remove
+  f6dd3588e615 JobProcessor._isLost: Unique.Ask
+  ed7241d1ef33 JobProcessor._giveBackIfGone: Unique.Again Unique.Done
+  43ad6db2d400 JobProcessor._giveBack: Unique.Release
+  872225c12697 JobProcessor._releaseUnique: Unique.Unreleased
+  0536efb90bc7 JobProcessor._releaseAgain: Unique.LeftAgain
+  2c7ef1b38d79 JobProcessor._recordThenFinish: Unique.Done Unique.Remove
+  89defe6027d9 _tryEach: Unique.LeftAgain
+packages/daravel/lib/src/queue/job.dart
+  55254b48d88a WithoutOverlapping.handle: Overlap.Take Overlap.Ends Overlap.TimedOut
+  a203be66de8c WithoutOverlapping._release: Overlap.Ends

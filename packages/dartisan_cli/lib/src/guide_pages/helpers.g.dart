@@ -105,7 +105,8 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
 Laravel's `Number`, with the same output as Laravel's intl formatting for
 the `en` and `id` locales (`Number.useLocale('id')` sets the default for
 the whole isolate, every request included: call it at boot, and pass
-`locale:` for one call):
+`locale:` for one call; `fileSize`, `abbreviate` and `forHumans` take none, as
+in Laravel):
 
 | Call | Result |
 | :-- | :-- |
@@ -135,6 +136,9 @@ final url = DaravelUri.of('https://shop.test/orders?page=1')
 
 return url.redirect();
 ```
+
+A key with dots names a value inside another, in both: `withoutQuery('filter.status')`
+takes `status` out of `filter[status]=open&filter[by]=me` and leaves `by`.
 
 ## Processes
 

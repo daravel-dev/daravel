@@ -50,6 +50,21 @@ final class UserPolicy extends Policy<TestUser> {
       user is TestUser && user.id == model.id;
 }
 
+/// Says that it equals its [text], and is no text.
+final class _LikeText {
+  const _LikeText(this.text);
+
+  final String text;
+
+  @override
+  bool operator ==(Object other) => other is String
+      ? other == text
+      : other is _LikeText && other.text == text;
+
+  @override
+  int get hashCode => text.hashCode;
+}
+
 final class Res {
   const Res(this.status, this.headers, this.json);
   final int status;
@@ -333,6 +348,89 @@ void main() {
     });
   });
 
+  test('AUTH_TOKEN_EXPIRATION: 0 and an empty one are no lifetime, as in '
+      'Sanctum, and nothing is pruned for it', () async {
+    AuthConfig of(String value) =>
+        AuthConfig.fromEnv(Env.fromMap({'AUTH_TOKEN_EXPIRATION': value}));
+    expect(of('60').tokenExpiration, const Duration(hours: 1));
+    for (final value in ['0', '']) {
+      final config = of(value);
+      await app.run(() async {
+        final guard = TokenGuard<TestUser>(
+          name: 'prune',
+          provider: ModelUserProvider<TestUser>(TestUser.definition),
+          expiration: config.tokenExpiration,
+          clock: () => DateTime.now().toUtc().add(const Duration(days: 400)),
+        );
+        await Auth.issueToken(ana, 'kept "$value"');
+        expect(await guard.pruneExpired(), 0, reason: '"$value"');
+      });
+    }
+  });
+
+  for (final (name, of) in <(String, TokenGuard<TestUser> Function(Duration))>[
+    (
+      'TokenGuard(expiration:)',
+      (none) => TokenGuard<TestUser>(
+        name: 'code',
+        provider: ModelUserProvider<TestUser>(TestUser.definition),
+        expiration: none,
+      ),
+    ),
+    (
+      'auth.token(expiration:)',
+      (none) => AuthManager(const AuthConfig()).token(
+        'code',
+        ModelUserProvider<TestUser>(TestUser.definition),
+        expiration: none,
+      ),
+    ),
+    (
+      'AuthConfig(tokenExpiration:)',
+      (none) =>
+          AuthManager(AuthConfig(tokenExpiration: none))
+              .token('code', ModelUserProvider<TestUser>(TestUser.definition)),
+    ),
+  ]) {
+    test('$name: 0 or less is no lifetime, as 0 in the environment', () {
+      return app.run(() async {
+        for (final none in [Duration.zero, const Duration(minutes: -1)]) {
+          final guard = of(none);
+          final token = await guard.issue(ana, 'kept');
+          expect(token.accessToken.expiresAt, isNull, reason: '$none');
+          final request = Request.fake(
+            headers: {'authorization': 'Bearer ${token.plainTextToken}'},
+          );
+          expect((await guard.resolveUser(request))?.id, ana.id);
+          expect(await guard.pruneExpired(olderThan: Duration.zero), 0);
+        }
+      });
+    });
+  }
+
+  test('AUTH_TOKEN_EXPIRATION: the date of the most is one that a database '
+      'reads', () {
+    final most = AuthConfig.fromEnv(
+      Env.fromMap(const {'AUTH_TOKEN_EXPIRATION': '500000000'}),
+    ).tokenExpiration!;
+    expect(DateTime.now().toUtc().subtract(most).year, greaterThan(1000));
+  });
+
+  for (final value in ['-1', '500000001', '99999999999999999']) {
+    test('AUTH_TOKEN_EXPIRATION=$value is refused by name', () {
+      expect(
+        () => AuthConfig.fromEnv(Env.fromMap({'AUTH_TOKEN_EXPIRATION': value})),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('AUTH_TOKEN_EXPIRATION'), contains(value)),
+          ),
+        ),
+      );
+    });
+  }
+
   test('jwt guard and multi-guard auth:token,jwt', () async {
     final jwt = await app.run(() => Auth.issueJwt(ana));
     final me = await get('/jwt-me', token: jwt);
@@ -477,11 +575,15 @@ void main() {
       ('{bad', <String>[]),
       ('null', <String>[]),
       ('{"a":1}', <String>[]),
+      ('{"a":"*"}', <String>[]),
+      ('[["*"]]', <String>[]),
       ('[123]', <String>[]),
       ('["read",1,null]', ['read']),
       (Uint8List.fromList(utf8.encode('["read"]')), ['read']),
       (<Object?>['write', 2], ['write']),
       (42, <String>[]),
+      // What a driver of another kind may give: equal to a text, but none.
+      (const _LikeText('["*"]'), <String>[]),
     ]) {
       expect(PersonalAccessToken.abilitiesOf(raw), abilities, reason: '$raw');
     }

@@ -1282,6 +1282,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     Duration? sendTimeout,
     this._refusal,
     this._refuses,
+    this._tells,
     this._closes,
     this._onHeard,
     this._connections,
@@ -1523,6 +1524,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// is.
   final bool Function()? _refuses;
 
+  /// Is given what writes a refusal, to be called once there is time for it
+  /// ([RefusalLine]); without it each is written at once.
+  final void Function(void Function() tell)? _tells;
+
   /// Whether a connection ends with the refusal, whose bytes say so: while the
   /// server stops.
   final bool Function()? _closes;
@@ -1571,8 +1576,23 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// The requests of this connection up to the last that was answered: those
   /// `dart:io` was given, once their answer is flushed ([answered]), and those
-  /// refused here.
+  /// refused here, once they are told.
   int _answers = 0;
+
+  /// The answer to the last request, refused here and not told yet.
+  Uint8List? _untold;
+
+  /// Tells that, unless something did before: whatever follows on the
+  /// connection goes out behind it, also its end.
+  void _tell() {
+    if (_untold case final answer?) {
+      _untold = null;
+      _answers++;
+      // Client gone.
+      _inner.done.ignore();
+      _inner.add(answer);
+    }
+  }
 
   /// Those that were whole before the bytes `dart:io` was given last.
   int _wholeBefore = 0;
@@ -1623,6 +1643,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// Whether [close] or [destroy] was called: nothing is written any more.
   bool _ending = false;
 
+  /// Whether nothing can be written to it any more.
+  bool get isEnded => _ending;
+
   /// Whether [close] was called: it ends once all is sent, and as well when
   /// [destroy] leaves some of that unsent.
   bool _isClosing = false;
@@ -1644,6 +1667,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// The writes under way, failed by [_failPending].
   final Set<Completer<void>> _pending = <Completer<void>>{};
+
+  /// Whether it was destroyed, and [_failPending] is to come.
+  bool _isFailing = false;
 
   /// Armed while a write is under way: [_onCheck] asks the socket about
   /// the writes still under way when it fires.
@@ -1670,14 +1696,19 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// connection that is always writing (a WebSocket, a server-sent event
   /// stream) is asked once per [stallCheck]: one system call a second per
   /// such connection, and one more with a [_sendTimeout] ([_standsStill]).
-  Future<void> _settled(Future<void> write) {
+  Future<void> _settled(Future<void> write, {bool endsAnswer = false}) {
     final settled = Completer<void>();
     _pending.add(settled);
     _check ??= Timer(stallCheck, _onCheck);
     write.then(
       (_) {
-        // Still under way unless failed by [_failPending].
-        if (_pending.remove(settled)) {
+        // Still under way unless failed by [_failPending], or about to be.
+        if (!_isFailing && _pending.remove(settled)) {
+          _isAnswerOut = endsAnswer;
+          if (endsAnswer && _endsByClosing) {
+            _endsByClosing = false;
+            _setReset(false);
+          }
           settled.complete();
         }
       },
@@ -1837,10 +1868,16 @@ final class RequestFramingSocket extends Stream<Uint8List>
     bool? cancelOnError,
   }) {
     _isListenedTo = true;
-    return _inner
+    _onDone = onDone;
+    // Ends with the connection.
+    // ignore: cancel_subscriptions
+    return _reads = _inner
         .transform(
           StreamTransformer<Uint8List, Uint8List>.fromHandlers(
             handleData: (bytes, sink) {
+              if (_isLingering) {
+                return;
+              }
               _bytes += bytes.length;
               if (_hasSent) {
                 _heardAgain++;
@@ -1855,6 +1892,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
               if (_isRefusedForGood) {
                 return; // Sent before the client read that it was the last.
               }
+              _tell();
               final whole = _framing._whole;
               final refusal = _refusal;
               if (refusal == null || !(_refuses?.call() ?? true)) {
@@ -1875,11 +1913,13 @@ final class RequestFramingSocket extends Stream<Uint8List>
                 if (isAnswered && _mayRefuse) {
                   if (refusal(bytes) case final answer?) {
                     _unseen++;
-                    _answers++;
                     _given++;
-                    // Client gone.
-                    _inner.done.ignore();
-                    _inner.add(answer);
+                    _untold = answer;
+                    if (_tells case final tells? when !closes) {
+                      tells(_tell);
+                    } else {
+                      _tell();
+                    }
                     if (closes) {
                       _isRefusedForGood = true;
                       owes();
@@ -1969,6 +2009,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   void add(List<int> data) {
+    _isAnswerOut = false;
     if (_held.isEmpty) {
       _inner.add(data);
       return;
@@ -1985,6 +2026,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   Future<void> addStream(Stream<List<int>> stream) {
+    _isAnswerOut = false;
     if (_whole) {
       return _hold(stream);
     }
@@ -2008,6 +2050,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   Future<void> close() {
+    _tell();
     _ending = _isClosing = true;
     _release();
     return _inner.close();
@@ -2015,19 +2058,145 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   void destroy() {
+    _tell();
     _ending = true;
     if (_isRefusedForGood && _isOwed && !(_connections?.isCuttingOff ?? true)) {
       _isLeft = true;
+      return;
+    }
+    if (_mayReset) {
+      _linger();
       return;
     }
     _held.clear();
     if (_pending.isNotEmpty || _isOwed && _isClosing) {
       _isBroken = true;
     }
+    // A stream that failed has closed the socket, and its error is on its way
+    // to who wrote it: that is the reason, and comes first.
+    final hasFailed = _pending.isNotEmpty && _closedUnderWrite;
     // Before the socket ends, which looks like a client that left.
     _leave();
+    _endLinger();
+    _isFailing = hasFailed;
     _inner.destroy();
-    _failPending();
+    if (hasFailed) {
+      Timer.run(_failPending);
+    } else {
+      _failPending();
+    }
+  }
+
+  /// An answer begins whose end is that of the connection: to HTTP/1.0, and
+  /// without a length. Until it is out, whole, whatever ends the connection
+  /// resets it: its client would take a part for all there is. Not on Windows,
+  /// where Dart ends every connection in order.
+  void endsByClosing() {
+    if (!Platform.isWindows) {
+      _endsByClosing = true;
+      _setReset(true);
+    }
+  }
+
+  bool _endsByClosing = false;
+
+  /// Whether the system resets the connection when it is closed (`SO_LINGER`
+  /// with no time).
+  void _setReset(bool resets) {
+    try {
+      _inner.setRawOption(
+        RawSocketOption(
+          RawSocketOption.levelSocket,
+          Platform.isLinux || Platform.isAndroid ? 13 : 0x80,
+          Int32List.fromList([if (resets) 1 else 0, 0]).buffer.asUint8List(),
+        ),
+      );
+    } on Object {
+      // No TCP, or the socket is gone.
+    }
+  }
+
+  /// Whether the last that was done to it was to flush it. `dart:io` does so
+  /// at the end of an answer and nowhere else: that one is out, and whole.
+  bool _isAnswerOut = false;
+
+  /// Whether its end would take an answer from the client. That is out, but
+  /// the client has sent more than was read, or is still sending: to close the
+  /// connection now makes the system reset it, and a client that is reset
+  /// loses what it has not read yet. So far as it was read here: a further
+  /// request that still lies in the system unseen is not known of, and every
+  /// last answer would have to ask for it.
+  bool get _mayReset =>
+      _isAnswerOut &&
+      !_isLingering &&
+      !_isClosing &&
+      !_isUpgraded &&
+      !_hasLeft &&
+      !(_connections?.isCuttingOff ?? false) &&
+      (!_framing._isBetween || _framing._whole > _given);
+
+  /// For how long what the client still sends is read, and thrown away, once
+  /// its answer is out and nothing of that arrives any more.
+  static const Duration lingering = Duration(seconds: 1);
+
+  /// Whether only that is done yet: for `dart:io` it is closed, and for a stop
+  /// it was answered. It is open all the same ([OpenConnections.lingering]).
+  bool _isLingering = false;
+  Timer? _lingers;
+
+  /// What [listen] gave, and was given for its end.
+  // Ends with the connection.
+  // ignore: cancel_subscriptions
+  StreamSubscription<Uint8List>? _reads;
+  void Function()? _onDone;
+
+  /// Closes the side of the server, which tells the client that the answer is
+  /// all there is, and the connection once the client has closed its own. Or
+  /// after [lingering], as long as the client takes what the system holds of
+  /// the answer (where that is known: [reached]) for `HTTP_SEND_TIMEOUT`
+  /// without a byte: the bounds of an answer that the engine writes itself.
+  void _linger() {
+    _isLingering = true;
+    _leave();
+    // Client gone.
+    _inner.close().ignore();
+    // Ends with the connection.
+    // ignore: cancel_subscriptions
+    final reads = _reads!
+      ..onData((_) {})
+      ..onError((Object _) => destroy())
+      ..onDone(destroy);
+    // `dart:io` lets go of it, as of one that is closed. It would cancel the
+    // reading otherwise, and the system reset the connection after all.
+    _onDone?.call();
+    if (reads.isPaused) {
+      reads.resume(); // `dart:io` pauses it once at most.
+    }
+    _connections?.lingering++;
+    _lingerOn(reached?.bytes, 0);
+  }
+
+  void _lingerOn(int? before, int still) {
+    _lingers = Timer(lingering, () {
+      final now = (_closes?.call() ?? false) ? null : reached;
+      if (now == null || now.isAll) {
+        destroy();
+      } else if (now.bytes != before) {
+        _lingerOn(now.bytes, 0);
+      } else if (lingering * (still + 1) < (_sendTimeout ?? Duration.zero)) {
+        _lingerOn(before, still + 1);
+      } else {
+        destroy();
+      }
+    });
+  }
+
+  void _endLinger() {
+    if (_lingers case final timer?) {
+      timer.cancel();
+      _lingers = null;
+      _connections?.lingering--;
+    }
   }
 
   @override
@@ -2036,7 +2205,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   @override
   Future<void> flush() {
     _release();
-    return _settled(_inner.flush());
+    return _settled(_inner.flush(), endsAnswer: true);
   }
 
   @override

@@ -5,6 +5,59 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:test/test.dart';
 
+/// A connection to SQLite that gives the key `z` as `a`.
+final class _Misread implements DatabaseDriver {
+  _Misread(this._driver);
+
+  final SqliteDriver _driver;
+  var _pages = 0;
+
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) async {
+    if (sql.contains('LIMIT') && ++_pages > 100) {
+      throw UnsupportedError('it does not end');
+    }
+    return [
+      for (final row in await _driver.select(sql, bindings))
+        {...row, if (row['k'] == 'z') 'k': 'a'},
+    ];
+  }
+
+  @override
+  SqlDialect get dialect => _driver.dialect;
+
+  @override
+  String get name => _driver.name;
+
+  @override
+  bool get isConnected => _driver.isConnected;
+
+  @override
+  Future<void> connect() => _driver.connect();
+
+  @override
+  Future<void> close() => _driver.close();
+
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _driver.execute(sql, bindings);
+
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _driver.insertGetId(sql, bindings);
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
+      _driver.transaction(body);
+}
+
 /// Every row comes over once. A table without one whole number as its key is
 /// read a page at a time by an offset, and where the order leaves two rows
 /// equal a server may turn them round between two pages: one came twice, the
@@ -84,6 +137,79 @@ void main() {
       expect(copied.toSet(), hasLength(count), reason: table);
     }
   }
+
+  test(
+    'a text with a byte order mark in a key of numbers is no other one',
+    () async {
+      final source = open('sqlite::memory:');
+      final target = open('sqlite::memory:');
+      addTearDown(source.closeAll);
+      addTearDown(target.closeAll);
+      for (final db in [source, target]) {
+        // SQLite keeps a text there that is no number.
+        await db.statement('CREATE TABLE odd (k NUMERIC NOT NULL PRIMARY KEY)');
+      }
+      for (final k in const ['\ufeffa', '\ufeffb', 'a']) {
+        await source.statement("INSERT INTO odd VALUES ('$k')");
+      }
+      await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: const [],
+        migrate: false,
+        chunk: 1,
+      ).run();
+      expect(
+        await target.select('SELECT hex(k) AS k FROM odd ORDER BY odd.k'),
+        [
+          {'k': '61'},
+          {'k': 'EFBBBF61'},
+          {'k': 'EFBBBF62'},
+        ],
+      );
+    },
+  );
+
+  test('a copy whose pages go round ends with the name of the table', () async {
+    final folder = Directory.systemTemp.createTempSync('transfer_order');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final source = DatabaseManager(
+      DatabaseConfig(
+        defaultConnection: 'db',
+        connections: {
+          'db': ConnectionConfig(
+            driver: 'sqlite',
+            database: '${folder.path}/source.sqlite',
+          ),
+        },
+      ),
+      drivers: {
+        'sqlite': (name, config) =>
+            _Misread(SqliteDriver.fromConfig(name, config)),
+      },
+    );
+    final target = open('sqlite::memory:');
+    addTearDown(target.closeAll);
+    addTearDown(source.closeAll);
+    await source.statement('CREATE TABLE odd (k TEXT NOT NULL PRIMARY KEY)');
+    await target.statement('CREATE TABLE odd (k TEXT)');
+    for (final k in const ['a', 'b', 'c', 'z']) {
+      await source.table('odd').insert({'k': k});
+    }
+    await expectLater(
+      DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: const [],
+        migrate: false,
+        chunk: 1,
+      ).run(),
+      throwsA(
+        isA<StateError>().having((e) => e.message, 'message', contains('odd')),
+      ),
+    );
+    expect(await target.table('odd').count(), 0);
+  });
 
   test('SQLite', () async {
     final folder = Directory.systemTemp.createTempSync('transfer_order');

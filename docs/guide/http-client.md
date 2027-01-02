@@ -44,6 +44,11 @@ Future<Object?> createCharge(String apiKey) async {
   `OperationCancelledException`, which `retry` does not try again. The other
   side may have received it: send an idempotency key with a payment, and run
   a call that must not be cut off in `CancellationToken.uncancellable`.
+- A gzip answer whose body ends in the middle, because the server died or
+  something on the way cut it, throws `ConnectionException`. In Laravel it is a
+  response with a short body: curl does not notice the cut. A client of your own
+  (`HttpClientFactory(clientFactory:)`) uncompresses by itself: there a cut goes
+  unnoticed, and a redirect whose own page is damaged gzip fails.
 - `retry(times, delay:, when:)` tries up to `times` times when the connection
   fails or the response is 4xx/5xx, or when `when(response, error)` says so,
   and returns the last response. Laravel's `retry` throws a

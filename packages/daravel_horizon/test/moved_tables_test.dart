@@ -179,6 +179,8 @@ void _tests(TestServer server) {
   test(
     'db:transfer creates nothing on a connection it was not given',
     () async {
+      // Nobody has made a table there: the source is empty, and is there.
+      expect(await at(_main, tablesOn), isEmpty);
       final target = await server.database(dir);
       final (code, out) = await runCommand(DbTransferCommand(createApp), [
         '--from=main',
@@ -241,6 +243,36 @@ void _tests(TestServer server) {
       await db.unprepared('DROP TABLE sessions', 'second');
       await App.make<Migrator>().rollback();
       expect(await tablesOn(db, 'second'), isEmpty);
+    });
+  });
+
+  test('a rollback leaves an empty table that another application has '
+      'recorded there under the same name', () async {
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await at(_second, (other) async {
+        await Migrator(other, const [
+          CreateBroadcastingTables(),
+          CreateHorizonTables(),
+          CreateSessionsTable(),
+        ]).run();
+      });
+      await App.make<Migrator>().run();
+      await App.make<Migrator>().rollback();
+      // Also where the name of the migration does not tell those of its tables.
+      expect(await tablesOn(db, 'second'), _tables);
+    });
+  });
+
+  test('a rollback drops the empty tables on a second connection to the '
+      'database of the migrations', () async {
+    _second = _main;
+    await within((logs) async {
+      final db = App.make<DatabaseManager>();
+      await App.make<Migrator>().run();
+      expect(await tablesOn(db), _tables);
+      await App.make<Migrator>().rollback();
+      expect(await tablesOn(db), isEmpty);
     });
   });
 

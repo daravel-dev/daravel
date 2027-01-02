@@ -90,11 +90,11 @@ Sebuah pesan menampilkan nama pertama yang ditemukan untuk field-nya:
 
 Untuk field dari rule ber-wildcard, keduanya membaca entri pada key item-nya
 (`items.0.price`) dan, bila tidak ada, entri pada key rule-nya
-(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel
-mencocokkan `*` pada key rule dengan teks tanpa titik, sehingga
-`items.*.price` tidak menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak diberikan,
-seperti di Laravel. Field lain yang disebut sebuah rule (`:other` pada
-`same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
+(`items.*.price`), kecuali bila key item-nya memuat titik: Laravel mencocokkan
+`*` pada key rule dengan teks tanpa titik, sehingga `items.*.price` tidak
+menamai `items.a.b.price`. Nama yang kosong atau `'0'` dianggap tidak
+diberikan, seperti di Laravel. Field lain yang disebut sebuah rule (`:other`
+pada `same`, `:values` pada `required_with`, `:date` pada `after`) ditampilkan
 dengan cara yang sama. Lihat [Lokalisasi](localization.md) untuk cara
 mendaftarkan baris.
 
@@ -188,7 +188,10 @@ yang berbeda dari pesan server.
   `prohibits`.
 - **Mengeluarkan field:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
-  sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
+  sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada (di
+  Laravel field itu tetap terlihat sampai aturan terakhir selesai:
+  `required_with:company` tetap meminta di sana walaupun `company` sudah
+  dikeluarkan sebelumnya, di sini tidak).
   Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
   mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
   urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
@@ -503,8 +506,10 @@ router.post('/avatar', (request) async {
 ```
 <!-- /include -->
 
-- `request.file('avatar')`, `request.hasFile('photos')`, dan
-  `request.uploadedFiles()` membaca upload; `all()` ikut menyertakannya.
+- `request.file('avatar')` dan `request.hasFile('photos')` membaca upload;
+  `all()` ikut menyertakannya. `request.uploadedFiles()` memberikan semua file
+  yang dikirim, juga yang tidak diperiksa oleh rule mana pun: ambil yang Anda
+  simpan dari `data` yang sudah divalidasi.
 - `UploadedFile`: `clientName`, `clientExtension`, `clientMimeType` (dikirim
   client, tidak dipercaya), `mimeType` dan `extension` (dideteksi dari
   isinya), `size`, `bytes()`, `text()`, `openRead()`, `hashName()`,
@@ -655,13 +660,29 @@ batas yang diketahui:
   `between`, `gt`, dan sejenisnya) mengukur angka JSON menurut nilainya, dan
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
-  menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
-  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
-  `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
-  digitnya yang dihitung; Laravel membandingkan semuanya.
+  menulis "characters" kecuali field-nya punya rule untuk tipenya. Di samping
+  `array` atau `list`, pesannya adalah yang untuk item di keduanya, kecuali
+  bila `gt` dan sejenisnya membandingkan dua angka. `true`, `false`, dan
+  `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas `min`,
+  `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16 digitnya
+  yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
-  `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
+  `encoding` menolak angka JSON, dan `json` menolak `true`; Laravel membacanya
+  sebagai teks. `encoding`
+  juga menolak null, list, dan map, yang lolos di sana. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
+- **`bool`** adalah `boolean` dalam segala hal. Di Laravel, `required_if:flag,true`
+  dan sejenisnya hanya mengenali field dengan rule `boolean`: di samping `bool`
+  mereka membandingkan `"1"` dengan teks `true`.
+- **`exists` dan `unique` untuk list atau map:** `exists` mencari setiap nilainya,
+  dan menolak yang memuat list atau map. `unique` hanya mencari nilai pertama,
+  seperti di Laravel: untuk sebuah list, pasang pada elemennya (`tags.*`). Yang
+  kosong lolos keduanya. Di Laravel objek kosong "already taken", dan list di
+  dalam list adalah error.
+- **`exists` dan `unique` untuk `1.0` dari JSON**, yaitu cara Dart menulis double
+  yang bulat, mencari `1` di MySQL, dan di PostgreSQL untuk field dengan
+  `integer` atau `numeric`. Selain itu yang dicari adalah `1.0`, yaitu bentuk
+  nilai itu di sini di dalam kolom teks. Laravel menulis `1`, dan mencari itu.
 - **`in`** membandingkan teks yang ditulis PHP untuk sebuah nilai, seperti
   Laravel: `true` adalah `1`, `false` kosong, dan `1.0` dari JSON adalah `1`.
   `in:true` juga menerima `true`, yang ditolak Laravel. Di rule yang menghitung
@@ -685,8 +706,11 @@ batas yang diketahui:
 - **`validated()`** menjaga posisi elemen di list: dengan rule untuk `items.1`
   saja hasilnya `[null, …]`, sedangkan Laravel memberi map dengan key `1`. Anak
   yang ditinggalkan oleh `exclude_if` atau sejenisnya tidak membuka sisa
-  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Error di bawah
-  wildcard datang menurut urutan elemennya.
+  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Begitu pula rule
+  di bawah `*` kedua yang tidak menemukan apa-apa: dengan `items.*` sebagai
+  `array` dan `items.*.tags.*`, item yang dikirim tanpa `tags` kehilangan key
+  lainnya di sini, sedangkan Laravel meneruskannya. Error di bawah wildcard
+  datang menurut urutan elemennya.
 - **Key seperti `a*b`** adalah key itu sendiri. Hanya bagian `*` yang utuh
   adalah wildcard.
 

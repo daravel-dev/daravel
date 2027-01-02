@@ -71,6 +71,40 @@ void main() {
       expect('${uri.withoutQuery(['a', 'b', 'c'])}', 'http://e.test/');
     });
 
+    test('withoutQuery takes what a key with dots names, as withQuery', () {
+      final uri = DaravelUri.of('http://e.test/').withQuery({
+        'filter.status': 'open',
+        'filter.by': 'me',
+        'ids': [7, 8],
+      });
+      expect(uri.withoutQuery('filter.status').query, {
+        'filter': {'by': 'me'},
+        'ids': ['7', '8'],
+      });
+      expect(
+        uri.withoutQuery(['filter.status', 'filter.by', 'ids']).query,
+        isEmpty,
+      );
+      expect(uri.withoutQuery('ids.0').query['ids'], {'1': '8'});
+      final deep = DaravelUri.of('http://e.test/').withQuery({
+        'rows': [
+          [7, 8],
+          {'by': 'me', 'at': 9},
+        ],
+      });
+      expect(deep.withoutQuery('rows.0.1').query['rows'], [
+        ['7'],
+        {'by': 'me', 'at': '9'},
+      ]);
+      expect(deep.withoutQuery('rows.1.at').query['rows'], [
+        ['7', '8'],
+        {'by': 'me'},
+      ]);
+      for (final none in ['filter.none', 'none.status', 'ids.9', 'ids.0.x']) {
+        expect(uri.withoutQuery(none).query, uri.query, reason: none);
+      }
+    });
+
     test('pushOntoQuery onto a list, a value and nothing', () {
       final list = DaravelUri.of('http://e.test/?t[]=a');
       expect(list.pushOntoQuery('t', 'b').query['t'], ['a', 'b']);

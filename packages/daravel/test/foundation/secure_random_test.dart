@@ -218,6 +218,30 @@ void main() {
     }
   });
 
+  test('an id is its words as hex, each in eight digits', () {
+    final ids = IdRandom.from(Random(38));
+    final words = IdRandom.from(Random(38));
+    final digits = <String>{};
+    for (var i = 0; i < 2000; i++) {
+      final id = ids.hex(3);
+      expect(
+        id,
+        [
+          for (var i = 0; i < 3; i++)
+            words.nextWord().toRadixString(16).padLeft(8, '0'),
+        ].join(),
+      );
+      // Each digit in each place.
+      for (var at = 0; at < id.length; at++) {
+        digits.add('$at ${id[at]}');
+      }
+    }
+    expect(digits, hasLength(24 * 16));
+    expect(ids.hex(0), '');
+    expect(ids.hex(1), hasLength(8));
+    expect(ids.hex(5), matches(RegExp(r'^[0-9a-f]{40}$')));
+  });
+
   test('random bytes have the length asked for, and no byte left at zero', () {
     for (final length in [0, 1, 3, 4, 5, 12, 16, 31]) {
       final merged = Uint8List(length);

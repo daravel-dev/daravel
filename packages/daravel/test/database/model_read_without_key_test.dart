@@ -16,6 +16,30 @@ final class Slip extends Model {
   ModelDefinition<Slip> get modelDefinition => definition;
 }
 
+/// Its listener names it anew before each save.
+final class HeardSlip extends Model {
+  static final ModelDefinition<HeardSlip> definition =
+      ModelDefinition<HeardSlip>(
+        table: 'slips',
+        factory: HeardSlip.new,
+        guarded: [],
+        observers: const [_Renames()],
+      );
+
+  @override
+  ModelDefinition<HeardSlip> get modelDefinition => definition;
+}
+
+final class _Renames extends ModelObserver<HeardSlip> {
+  const _Renames();
+
+  @override
+  bool? saving(HeardSlip model) {
+    model.setAttr('title', 'by the listener');
+    return null;
+  }
+}
+
 void main() {
   late DatabaseManager db;
 
@@ -76,6 +100,34 @@ void main() {
       expect(await rows(), before);
     });
   }
+
+  test('save refuses what was to be written when it was called', () async {
+    // Put back before the save has had a turn.
+    final model = (await partial())..setAttr('title', 'edited');
+    final saving = model.save();
+    model.setAttr('title', 'seven');
+    await expectLater(saving, refuses);
+  });
+
+  test('a save that had nothing to write leaves a later edit alone', () async {
+    final before = await rows();
+    final model = await partial();
+    final saving = model.save();
+    model.setAttr('title', 'edited');
+    expect(await saving, isTrue);
+    expect(model.getDirty(), {'title': 'edited'});
+    expect(await rows(), before);
+    await expectLater(model.save(), refuses);
+  });
+
+  test('what a listener sets is of the save that it hears', () async {
+    final model = await HeardSlip.definition
+        .query(db: db)
+        .select(['title'])
+        .where('id', 7)
+        .firstOrFail();
+    await expectLater(model.save(), refuses);
+  });
 
   test('its key for a query is null, not the one set on it', () async {
     final model = await partial();

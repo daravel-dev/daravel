@@ -473,6 +473,56 @@ void main() {
     });
   });
 
+  test('a scheme or an encryption that is none says so at boot', () async {
+    const known = 'smtp (STARTTLS when the server offers it) or smtps';
+    for (final (env, said) in [
+      ({'MAIL_SCHEME': 'tls'}, 'MAIL_SCHEME=tls'),
+      ({'MAIL_SCHEME': 'ssl', 'MAIL_PORT': '465'}, 'MAIL_SCHEME=ssl'),
+      ({'MAIL_ENCRYPTION': 'starttls'}, 'MAIL_ENCRYPTION=starttls'),
+      ({'MAIL_SCHEME': 'smtps'}, null),
+      ({'MAIL_SCHEME': 'SMTP', 'MAIL_ENCRYPTION': 'tls'}, null),
+      ({'MAIL_SCHEME': 'null', 'MAIL_ENCRYPTION': 'ssl'}, null),
+      ({'MAIL_SCHEME': 'tls', 'MAIL_MAILER': 'log'}, null),
+      (const <String, String>{}, null),
+    ]) {
+      final base = Directory.systemTemp.createTempSync('daravel_mail_boot_');
+      final app = Application.configure(basePath: base.path).withEnv({
+        'APP_ENV': 'testing',
+        'DB_DATABASE': ':memory:',
+        'LOG_CHANNEL': 'single',
+        'MAIL_MAILER': 'smtp',
+        ...env,
+      }).create();
+      await app.boot();
+      final issues = [
+        for (final check in app.configChecks)
+          for (final issue in check(
+            app.container.make<Env>(),
+            app.container.make<ConfigRepository>(),
+          ))
+            if (issue.message.startsWith('MAIL_')) issue,
+      ];
+      await app.shutdown();
+      final logged = [
+        for (final file in base.listSync(recursive: true).whereType<File>())
+          if (file.path.endsWith('.log')) file.readAsStringSync(),
+      ].join();
+      base.deleteSync(recursive: true);
+      expect(
+        logged,
+        said == null
+            ? isNot(contains('Config: MAIL_'))
+            : contains('Config: $said is not known'),
+        reason: '$env',
+      );
+      expect(issues.length, said == null ? 0 : 1, reason: '$env');
+      for (final issue in issues) {
+        expect(issue.isError, isFalse, reason: 'it does not stop the boot');
+        expect(issue.message, allOf(startsWith(said!), contains(known)));
+      }
+    }
+  });
+
   group('the Mail facade in an application', () {
     late Application app;
 

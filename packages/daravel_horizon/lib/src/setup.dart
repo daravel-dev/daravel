@@ -266,6 +266,7 @@ Future<int> runHorizon(
     horizonStore: horizonStoreOf(app.container),
     failedJobs: queues.processor.failedJobs,
     signals: queues.signalStore,
+    isDownForMaintenance: queues.isDownForMaintenance,
     name: config.name ?? 'horizon',
     onEvent: horizonEvents(app),
     failsAfterTimeout: queues.processor.failsAfterTimeout,

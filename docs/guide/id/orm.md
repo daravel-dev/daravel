@@ -301,7 +301,7 @@ dibaca dengan tipe itu adalah objek milik definisi sendiri, karena tidak ada
 salinan yang bertipe sama: set map baru, jangan mengubah objek itu.
 
 ### Status dirty
-<!-- sha256:b40658e48535 -->
+<!-- sha256:b0aac7fcda51 -->
 
 `isDirty()`, `getDirty()`, dan `isClean()` membandingkan atribut dengan
 nilai yang dibaca seperti `originalIsEquivalent` milik Laravel, sehingga
@@ -323,7 +323,9 @@ nilai yang dibaca dalam bentuk lain bukan perubahan:
   dibaca cast (`1` dibaca, `true` di-set).
 - Tanpa cast, angka dibandingkan lewat teksnya: `5` dan `"5"` sama, `"05"`,
   `" 5"`, dan `"5.0"` tidak. `Cast.enumeration` dan `Cast.custom`
-  membandingkan apa yang disimpannya dengan cara yang sama.
+  membandingkan apa yang disimpannya dengan cara yang sama. Teks yang bukan
+  nama di enum itu adalah `ArgumentError` saat di-set (`ValueError` di
+  Laravel), dan terbaca null pada baris yang memuatnya.
 - Nilai yang tidak bisa dibaca cast (`"soon"` pada tanggal) adalah
   perubahan.
 
@@ -620,7 +622,7 @@ diperiksa ulang; eager load di dalam transaksi membacanya lewat koneksi
 transaksi itu.
 
 ### Query keberadaan bersarang
-<!-- sha256:c56804b21d36 -->
+<!-- sha256:548b7403634e -->
 
 `whereHas`, `orWhereHas`, `has`, `whereDoesntHave`, `orWhereDoesntHave`,
 `doesntHave`, dan `withWhereHas` menerima relasi bersarang, sedalam apa pun.
@@ -654,11 +656,13 @@ satu kesatuan. `OR` di dalam SQL mentah pada batasan
 (`q.whereRaw('a = ? OR b = ?')`) tidak dapat dikenali, dan ikatan ke parent
 hanya berlaku untuk cabang pertamanya: tulis di dalam tanda kurung.
 
-Batasan eager load (`with_({'posts': (q) => ...})`) dan kondisi yang
-ditambahkan ke `relatedQuery` tidak dikelompokkan sendiri, seperti di
-Laravel: `OR` di sana tidak dibatasi oleh key relasi itu sendiri (atau tipe
-morph-nya), hanya oleh global scope dan soft delete dari model relasinya,
-yang tetap berlaku untuk setiap cabang. Masukkan `OR` seperti itu ke dalam
+Batasan eager load (`with_({'posts': (q) => ...})`) juga dikelompokkan.
+Laravel tidak mengelompokkannya: `OR` di sana melewati key relasi itu sendiri
+dan tipe morph-nya, sehingga user bisa mendapat komentar milik post dengan id
+yang sama. Kondisi yang ditambahkan ke `relatedQuery` tidak dikelompokkan
+sendiri, seperti di Laravel: `OR` di sana hanya dibatasi oleh global scope dan
+soft delete dari model relasinya, yang tetap berlaku untuk setiap cabang.
+Masukkan `OR` seperti itu ke dalam
 kelompok, `q.where((QueryBuilder g) => g.where(a).orWhere(b))`, agar tetap
 terbatas pada baris dari parent-nya.
 
@@ -717,7 +721,7 @@ jalur yang disusun saat runtime.
   tipe nilainya: `where(User.cols.age, 'abc')` tetap lolos kompilasi.
 
 ### Agregat relasi
-<!-- sha256:e17df274f0f2 -->
+<!-- sha256:d113ceabb15d -->
 
 `withCount`, `withSum`, `withAvg`, `withMin`, `withMax`, dan `withExists`
 menambahkan satu kolom per relasi, dengan nama seperti di Laravel
@@ -740,10 +744,11 @@ final users = await User.query()
 
 `*_exists` terbaca sebagai `bool`. Jumlah dan rata-rata dikembalikan apa
 adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
-di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
+di MySQL dan PostgreSQL, sama seperti PDO di Laravel. `select()` sesudahnya
+mempertahankan kolom-kolom ini; di Laravel kolom itu hilang.
 
 ### Tambahan untuk relasi
-<!-- sha256:551ab7d3be2c -->
+<!-- sha256:d0958582fef2 -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -769,10 +774,11 @@ await user.sync('roles', {
 dalam satu transaksi, berupa savepoint bila sudah ada transaksi terbuka: insert
 yang gagal membiarkan pivot seperti semula. Seperti di Laravel, `attached`
 memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
-dikembalikan pivot, dan `'1'` adalah id `1`: id dari sebuah form bisa diberikan
-apa adanya, dan baris yang tetap ada mempertahankan kolom lainnya. Baris dalam
-jumlah banyak ditulis bertahap sesuai batas database, juga untuk `attach` dan
-`detach`.
+dikembalikan pivot (di Laravel dengan key yang dimilikinya di sana, sehingga
+JSON-nya bisa berupa objek bila ada baris yang tetap), dan `'1'` adalah id
+`1`: id dari sebuah form bisa diberikan apa adanya, dan baris yang tetap ada
+mempertahankan kolom lainnya. Baris dalam jumlah banyak ditulis bertahap
+sesuai batas database, juga untuk `attach` dan `detach`.
 
 `attach`, `sync`, `syncWithoutDetaching` dan `toggle` juga menerima map berisi
 id beserta kolom pivot masing-masing: `sync([1 => ['expires' => true], 2])`

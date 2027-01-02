@@ -122,7 +122,11 @@ final class _Case {
     ];
     switch (open) {
       case _Open.bodyHalfRead || _Open.bodyAndAnswer:
-        _read(onData: ready.first.complete);
+        _read(
+          onData: () {
+            if (!ready.first.isCompleted) ready.first.complete();
+          },
+        );
       case _Open.bodyPaused:
         _read(
           onData: () {
@@ -311,6 +315,66 @@ void main() {
       }
     });
   }
+
+  test('a client that left is told from the one that has its place in the '
+      'core', () async {
+    final all = <String, _Case>{};
+    final next = Completer<ServerTransportExchange>();
+    final server = await serve((exchange) {
+      if (exchange.method == 'GET') return next.complete(exchange);
+      (all[exchange.target.path] = _Case(_Open.bodyHalfRead)).begin(exchange);
+    }) as ServerTransportCounted;
+    Future<(Socket, _Case)> come(String path) async {
+      final socket = await Socket.connect('127.0.0.1', server.port);
+      addTearDown(socket.destroy);
+      socket.done.ignore();
+      socket.write(_post.replaceFirst('/', path));
+      while (all[path] == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await all[path]!.isReady.future.timeout(_soon);
+      return (socket, all[path]!);
+    }
+
+    Future<void> left(_Case one) async {
+      while (!server.hasLeft(one.exchange)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
+    // Each comes to the place that the one before has left, whose handler
+    // still works.
+    final gone = <_Case>[];
+    for (final path in ['/1', '/2', '/3']) {
+      final (socket, one) = await come(path);
+      socket.destroy();
+      await left(one).timeout(_soon);
+      gone.add(one);
+    }
+    final (socket, last) = await come('/4');
+    expect(core.openRequests, 4);
+    expect(server.unanswered, 1);
+    // In any order they are answered, which nobody hears.
+    for (final one in [gone[1], gone[0], gone[2]]) {
+      await one.ends();
+      await one.exchange.respond(_whole('late')).timeout(_soon);
+    }
+    expect(core.openRequests, 1);
+    expect(server.unanswered, 1);
+    // The rest of the body comes to the last, and its client gets the answer.
+    socket.write('${'x' * 60}GET /5 HTTP/1.1\r\nHost: a\r\n\r\n');
+    expect(await last.body.future.timeout(_soon), isNull);
+    await last.exchange.respond(_whole('to the last')).timeout(_soon);
+    final behind = await next.future.timeout(_soon);
+    expect(server.unanswered, 1);
+    final client = StreamIterator(socket);
+    expect(await client.moveNext().timeout(_soon), isTrue);
+    expect(latin1.decode(client.current), endsWith('to the last'));
+    await server.forceClose();
+    expect(server.hasLeft(behind), isTrue);
+    await behind.respond(_whole('late')).timeout(_soon);
+    expect(core.openRequests, 0);
+  });
 
   // All at once: a core that fails four times in a minute ends the process.
   test('ended by a core that fails: all of them', () async {

@@ -273,6 +273,22 @@ void main() {
     );
   });
 
+  for (final retain in [0, -1]) {
+    test('retain: $retain keeps the generation that is written', () async {
+      final app = openApp(path);
+      insert(app, 1);
+      final replicator = SqliteReplicator(path, disk, retain: retain);
+      expect((await replicator.sync()).newGeneration, isTrue);
+      insert(app, 2);
+      await replicator.sync();
+      replicator.close();
+      app.close();
+      expect(await listReplicaGenerations(disk, ''), hasLength(1));
+      await restoreReplica(disk, '', restored());
+      expect(ids(restored()), [1, 2]);
+    });
+  }
+
   test('under concurrent writes and checkpoints every restore is a '
       'committed prefix, and the last equals the database', () async {
     openApp(path).close();

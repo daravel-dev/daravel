@@ -863,7 +863,7 @@ sampingnya, jadi sisanya di sana dihapus dengan tangan.
 ## Media Laravel
 
 `bench/interop/medialibrary.sh` menjalankan Laravel 12 dengan
-spatie/laravel-medialibrary 11.23 dan Daravel di satu database SQLite dan
+spatie/laravel-medialibrary 11 dan Daravel di satu database SQLite dan
 satu disk public. Migration Spatie membuat tabelnya; masing-masing membaca
 baris, custom property, dan konversi (ukuran sama) dari sisi lain,
 menyajikannya di URL yang sama, dan menghapusnya beserta file-nya.

@@ -580,6 +580,113 @@ void main() {
     expect(log, hasLength(2));
     expect(log, everyElement(contains('serve:swap')));
   });
+
+  test('and nothing is logged for a caller that wants the error', () async {
+    final log = <String>[];
+    await expectLater(
+      SwapReport.open(
+        p.join(base.path, 'none'),
+        port: 8000,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .warning, handlers: [_Lines(log)]),
+        throws: true,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(log, isEmpty);
+  });
+
+  test('where another launcher has the port, it is told so instead, if it '
+      'asks', () async {
+    final first = await launcher();
+    final log = <String>[];
+    var held = 0;
+    Future<SwapReport?> open() => SwapReport.open(
+      base.path,
+      port: 8000,
+      limit: Duration.zero,
+      logger: Logger(minimumLevel: .warning, handlers: [_Lines(log)]),
+      wait: const Duration(milliseconds: 50),
+      onHeld: () => held++,
+    );
+    expect(await open(), isNull);
+    expect(held, 1);
+    expect(log, isEmpty);
+    await first.close();
+    reports.add((await open())!);
+    expect(held, 1);
+  });
+
+  test('the server with an APP_PORT is found where the directory cannot be '
+      'listed', () async {
+    await launcher();
+    final framework = Directory(p.join(base.path, 'storage', 'framework'));
+    void mode(String mode) => Process.runSync('chmod', [mode, framework.path]);
+    mode('311');
+    addTearDown(() => mode('755'));
+    try {
+      framework.listSync();
+      return markTestSkipped('This user may list it all the same.');
+    } on FileSystemException {
+      expect((await runningServer(base.path, 8000))?.pid, pid);
+    }
+  }, testOn: '!windows');
+
+  test('a file whose name is that of no port is no report', () async {
+    await launcher();
+    final framework = p.join(base.path, 'storage', 'framework');
+    File(p.join(framework, 'server-${'9' * 30}.json')).writeAsStringSync('{}');
+    expect((await runningServers(base.path)).single.appPort, 8000);
+    final answer = await ask(refused: 'not now');
+    expect(answer, (code: 1, message: 'Swap refused: not now.'));
+  });
+
+  test('the first and the last port have a report, and the numbers beside them '
+      'have none', () async {
+    for (final port in [0, 1, 65535, 65536]) {
+      await launcher(port: port);
+    }
+    final running = await runningServers(base.path);
+    expect(running.map((one) => one.appPort), unorderedEquals([1, 65535]));
+  });
+
+  test('the servers that run here tell of themselves, each for its '
+      'APP_PORT', () async {
+    Future<List<(int, bool, String)>> running() async => [
+      for (final one in await runningServers(base.path))
+        (one.appPort, one.stops, one.ports.join(' ')),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    expect(await runningServers(p.join(base.path, 'none')), isEmpty);
+    expect(await running(), isEmpty);
+    final report = await launcher();
+    expect(await running(), [(8000, false, '')]);
+    report.serving(hangupSwaps: true, ports: [8004, 8005]);
+    expect((await runningServers(base.path)).single.pid, pid);
+    final (:appPort, pid: _, :stops, :ports) = (await runningServer(
+      base.path,
+      8000,
+    ))!;
+    expect((appPort, stops), (8000, false));
+    expect(ports, [8004, 8005]);
+    expect(await runningServer(base.path, 9000), isNull);
+    final other = await launcher(port: 9000);
+    expect(await running(), [(8000, false, '8004 8005'), (9000, false, '')]);
+    report.swapping();
+    expect((await running()).first, (8000, false, '8004 8005'));
+    report.stopping();
+    expect((await running()).first, (8000, true, '8004 8005'));
+
+    // One that was killed leaves its report behind.
+    final file = File(
+      p.join(base.path, 'storage', 'framework', 'server-8000.json'),
+    );
+    final left = file.readAsStringSync();
+    await report.close();
+    file.writeAsStringSync(left);
+    expect(await running(), [(9000, false, '')]);
+    await other.close();
+    expect(await running(), isEmpty);
+  });
 }
 
 final class _Lines implements LogHandler {

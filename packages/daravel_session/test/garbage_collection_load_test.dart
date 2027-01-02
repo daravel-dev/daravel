@@ -29,8 +29,9 @@ void main() {
     Directory(dir).createSync(recursive: true);
     final stamp = age == null ? null : DateTime.now().subtract(age);
     for (var i = 0; i < count; i++) {
-      final file = File(p.join(dir, '$prefix${'$i'.padLeft(6, '0')}'))
-        ..writeAsStringSync('a:0:{}');
+      final file = File(
+        p.join(dir, '$prefix${'$i'.padLeft(40 - prefix.length, '0')}'),
+      )..writeAsStringSync('a:0:{}');
       if (stamp != null) {
         file.setLastModifiedSync(stamp);
       }

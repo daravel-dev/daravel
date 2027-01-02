@@ -40,6 +40,55 @@ void main() {
     expect(limit.isRunning, isFalse);
   });
 
+  test('a command ends with the method it began with, named once more', () {
+    // Two tear-offs of one method are equal, and need not be one object.
+    final limit = make();
+    final times = <int>[];
+    final begun = times.clear;
+    final ended = times.clear;
+    limit.begin(const Duration(minutes: 5), begun);
+    limit.end(ended);
+    expect(limit.isRunning, isFalse);
+    limit.begin(const Duration(minutes: 5), begun);
+    limit.end(() {});
+    expect(limit.isRunning, isTrue);
+  });
+
+  test('what a command ran in is nobody\'s when it has ended', () async {
+    final limit = make();
+    final limits = [for (var i = 0; i < 10; i++) make()];
+    WeakReference<Object> ran(TimeLimit limit, {bool ends = true}) {
+      final request = List<Object?>.filled(1000, 0);
+      void passed() {}
+      runZoned(() {
+        limit.begin(Duration(minutes: ends ? 5 : 0), passed);
+        if (ends) {
+          limit.end(passed);
+        }
+      }, zoneValues: {#request: request});
+      return WeakReference(request);
+    }
+
+    final requests = [
+      ran(limit),
+      for (final limit in limits) ran(limit, ends: false),
+    ];
+    // Until the collector has been by, for what is old too: large lists are.
+    final garbage = <Object>[];
+    for (var i = 0; i < 600; i++) {
+      garbage.add(List<int>.filled(1 << 18, i));
+      if (garbage.length > 20) {
+        garbage.clear();
+        await wait(0);
+      }
+      if (requests.every((request) => request.target == null)) {
+        break;
+      }
+    }
+    expect(requests.where((request) => request.target != null), isEmpty);
+    expect(limits.where((limit) => limit.isRunning), isEmpty);
+  });
+
   test('a shorter limit than the one before is not late', () async {
     final limit = make();
     void passed() {}

@@ -464,7 +464,13 @@ void main() {
       app = await start();
       await app.run(() async {
         final schema = await Schema.builder();
-        await const CreateJobsTable().down(schema);
+        Future<void> dropped() async {
+          for (final table in ['jobs', 'job_batches', 'failed_jobs']) {
+            await schema.dropIfExists(table);
+          }
+        }
+
+        await dropped();
         await const CreateJobsTable().up(schema);
         final token = CancellationToken();
         final stop = DB.listen((event) {
@@ -478,7 +484,7 @@ void main() {
         stop();
         expect(token.isCancelled, isTrue);
         expect(await DB.table('jobs').pluck('id'), [id]);
-        await const CreateJobsTable().down(schema);
+        await dropped();
       });
     });
 

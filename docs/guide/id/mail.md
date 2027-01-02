@@ -9,7 +9,7 @@ yang disimpan memakai tabel `notifications` dari Laravel, sehingga aplikasi
 Laravel di database yang sama juga bisa menampilkannya.
 
 ## Konfigurasi
-<!-- sha256:5b4f2b2903b3 -->
+<!-- sha256:765902c1ce74 -->
 
 Key-nya sama dengan `config/mail.php` di Laravel 12:
 
@@ -32,6 +32,10 @@ MAIL_FROM_NAME="${APP_NAME}"
   smtps, dan `tls` mewajibkan STARTTLS. `MAIL_EHLO_DOMAIN` menetapkan nama
   EHLO (host dari `APP_URL` secara default) dan `MAIL_TIMEOUT` batas waktu
   setiap langkah SMTP (30s).
+- `MAIL_SCHEME` mengenal `smtp` dan `smtps`. Nilai lain, misalnya `tls`,
+  dianggap `smtp`: mail terkirim tanpa TLS bila server tidak menawarkannya.
+  Peringatan saat boot dan di `dartisan doctor` menyebutkannya, juga untuk
+  `MAIL_ENCRYPTION` selain `ssl` dan `tls`.
 
 SMTP sudah tertanam (Dart murni): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`,
 satu koneksi per pesan. Seperti di Laravel, login hanya dilakukan kalau
@@ -300,7 +304,7 @@ event, dan type-nya; `Notifications.route('broadcast', 'channel')` mengirim
 ke sebuah channel tanpa model.
 
 ## Queue
-<!-- sha256:9f73ef25940f -->
+<!-- sha256:8795c17830de -->
 
 Mengirim lewat SMTP butuh bolak-balik ke server lain. Masukkan pesan ke
 queue agar request tidak perlu menunggunya:
@@ -317,6 +321,9 @@ final class OrderShipped extends Mailable with ShouldQueue {
 }
 await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 ```
+
+`queue` dan `later` juga mengikuti `queue`, `connection`, dan `delay` milik
+kelas itu, kecuali pemanggilannya menyebut sendiri: `queue(mail, queue: 'high')`.
 
 Notifikasi memakai mixin yang sama:
 `final class InvoicePaid extends Notification with ShouldQueue`.

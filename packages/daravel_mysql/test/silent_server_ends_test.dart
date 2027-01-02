@@ -8,8 +8,9 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_mysql/src/wire/exception.dart'
     show MySQLTimeoutException;
 import 'package:daravel_mysql/src/wire/mysql_dart.dart' as my;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../../daravel/test/support/side_by_side.dart';
 import 'support/fake_mysql.dart';
 
 /// How [work] ended; it has [seconds] for it.
@@ -28,7 +29,10 @@ final class _Waits implements ConnectionWaits {
   }
 }
 
-void main() {
+void main() => sideBySide('a server that says nothing', atOnce: 4, ends);
+
+void ends(Cases cases) {
+  final Cases(:test, :group) = cases;
   late FakeMySql server;
 
   MySqlDriver driver({

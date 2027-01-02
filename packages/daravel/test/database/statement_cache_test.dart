@@ -33,4 +33,26 @@ void main() {
     cache[long] = 1;
     expect(cache[long], isNull);
   });
+
+  test('gives each entry it lets go of back, once', () {
+    final left = <int>[];
+    final cache = StatementCache<int>(size: 3, dropped: left.add);
+    for (var i = 0; i < 20; i++) {
+      cache['q$i'] = i;
+      cache['often'] ??= -1;
+      expect({...left, ...cache.values}, {-1, for (var j = 0; j <= i; j++) j});
+      expect(left.length + cache.values.length, i + 2);
+    }
+    expect(left, isNot(contains(-1)));
+    cache['often'] = -1;
+    expect(left, isNot(contains(-1)), reason: 'the same value stays');
+    cache['often'] = -2;
+    expect(left.last, -1);
+    cache.remove('often');
+    expect(left.last, -2);
+    cache.remove('often');
+    cache.clear();
+    expect(cache.values, isEmpty);
+    expect(left..sort(), [-2, -1, for (var i = 0; i < 20; i++) i]);
+  });
 }

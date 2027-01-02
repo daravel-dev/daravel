@@ -58,6 +58,8 @@ import '../../daravel/test/database/or_where_variants_test.dart'
     show orWhereVariantTests;
 import '../../daravel/test/database/orm_polymorphic_test.dart';
 import '../../daravel/test/database/orm_self_relations_and_aggregates_test.dart';
+import '../../daravel/test/database/raw_select_names_test.dart'
+    show rawSelectNameTests;
 import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_join_test.dart'
@@ -203,6 +205,7 @@ void main() {
   group('JSON column values (#531)', () => jsonColumnValueTests(open));
   group('date queries and guards', () => dateQueryAndGuardTests(open));
   group('or* where forms (#542)', () => orWhereVariantTests(open));
+  group('names of raw selects', () => rawSelectNameTests(open));
   group('feature flags (Pennant table)', () => featureDatabaseTests(open));
   group('database queue (RQ-2)', () => databaseQueueRq2Tests(open));
   group(

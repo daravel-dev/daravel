@@ -12,6 +12,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
+import '../../../daravel/test/server/support/free_port.dart';
 import '../support/backend.dart';
 
 void main() {
@@ -24,18 +25,25 @@ void main() {
   late List<String> logged;
   setUp(() => logged = []);
 
-  Future<ServerTransportListener> serve() => CoreTransport().bind(
-    const ServeOptions(host: '127.0.0.1', port: 0),
-    (exchange) => unawaited(
-      exchange.respond(
-        ServerTransportResponse(
-          status: 200,
-          headers: Headers(),
-          bytes: utf8.encode('hello'),
+  /// On a port that the system gives to nobody else while the server is
+  /// without it: a server of the test file beside this one would have it.
+  Future<ServerTransportListener> serve() async {
+    final server = await CoreTransport().bind(
+      ServeOptions(host: '127.0.0.1', port: await freePort()),
+      (exchange) => unawaited(
+        exchange.respond(
+          ServerTransportResponse(
+            status: 200,
+            headers: Headers(),
+            bytes: utf8.encode('hello'),
+          ),
         ),
       ),
-    ),
-  );
+    );
+    // Else the core of the next test would have this server as well.
+    addTearDown(server.forceClose);
+    return server;
+  }
 
   Future<String> get(int port) async {
     final socket = await Socket.connect('127.0.0.1', port);
@@ -102,7 +110,6 @@ void main() {
         }
       }
       await server.close();
-      await server.forceClose();
     });
   }
 

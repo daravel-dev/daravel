@@ -658,8 +658,8 @@ final class _PackageSession implements PgSession {
     }
   }
 
-  /// [value] of the type [oid], one of [_textTypes], as the application gets
-  /// it.
+  /// [value] of the type [oid] as the application gets it: another one for the
+  /// [_textTypes] alone.
   Object? _readText(Object? value, int oid) => switch (value) {
     final DateTime date => DatabaseDateTime(date, _dateText(date, oid)),
     // A network type. A date that is no DateTime is a text already
@@ -685,7 +685,12 @@ final class _PackageSession implements PgSession {
     CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
-    return result.isEmpty || result.first.isEmpty ? null : result.first.first;
+    if (result.isEmpty || result.first.isEmpty) {
+      return null;
+    }
+    final value = result.first.first;
+    final type = result.schema.columns.first.typeOid;
+    return _textTypes.contains(type) ? _readText(value, type) : value;
   }
 
   @override

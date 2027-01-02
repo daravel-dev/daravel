@@ -1,17 +1,348 @@
 <!-- source: upgrading.md -->
-<!-- sha256:39a1eaea36a0 -->
-# Upgrade ke 1.37
+<!-- sha256:e87a10ebeaba -->
+# Upgrade ke 1.38
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.36.x dan akan pindah
-ke 1.37. Yang disebutkan di sini adalah apa yang perlu dikerjakan sendiri, lalu apa
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.37.x dan akan pindah
+ke 1.38. Yang disebutkan di sini adalah apa yang perlu dikerjakan sendiri, lalu apa
 yang bisa mengejutkan. Setiap butir diawali dengan apa yang harus dikerjakan atau apa
 yang kini berlaku, dan berlaku untuk Anda hanya bila Anda memakai apa yang disebutnya.
 Daftar lengkapnya ada di bagian "Upgrading can change what an application sees" pada
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md); baca di
-sana catatan package tambahan yang Anda pakai. 1.37 mensyaratkan Dart 3.14 atau lebih
-baru, sama seperti 1.36. Aplikasi yang masih di 1.36.0 membaca juga catatan 1.36.1 di
-sana, dan yang masih di 1.35 mengerjakan [Upgrade ke 1.36](#upgrade-ke-136) di bawah
-lebih dulu; sesudah itu Anda bisa langsung pindah ke 1.37 dalam satu langkah.
+sana catatan package tambahan yang Anda pakai. 1.38 mensyaratkan Dart 3.14 atau lebih
+baru, sama seperti 1.37. Aplikasi yang masih di 1.36 mengerjakan
+[Upgrade ke 1.37](#upgrade-ke-137) di bawah lebih dulu; sesudah itu Anda bisa langsung
+pindah ke 1.38 dalam satu langkah.
+
+Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
+
+- **Mailable di queue yang menyebut `queue` atau `connection` sendiri.** Kini mail itu juga
+  masuk ke sana dari `queue(...)` dan `later(...)`, dan tidak terkirim bila tidak ada worker
+  yang mengambil queue itu ([di bawah](#138-yang-memberi-hasil-lain-tanpa-error)).
+- **Atribut `Cast.enumeration` yang diisi kiriman client tanpa validasi.** Nilai yang tidak dikenal enum
+  itu menjadi `500` ([di bawah](#138-yang-gagal-saat-berjalan)).
+- **`dartisan down` di skrip deploy.** Perintah ini kini juga menahan queue worker dan
+  scheduler ([di bawah](#138-yang-memberi-hasil-lain-tanpa-error)).
+- **Skrip yang menjalankan server baru sebelum menghentikan yang lama**, dengan
+  `APP_PROCESSES` di atas 1 atau `SERVER_SWAP=true`. Server yang baru berhenti
+  ([di bawah](#138-yang-bisa-menghentikan-start)).
+
+Di 1.38 tidak ada pengaturan baru yang harus ditambahkan. Beberapa nilai yang diterima 1.37 kini
+ditolak ([di bawah](#138-yang-bisa-menghentikan-start)), dan `dart fix` tidak perlu mengubah apa pun.
+
+## Langkah-langkahnya
+<!-- sha256:923c76df6864 -->
+
+1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang
+   bisa ditemukan:
+
+   ```bash
+   dartisan self-update     # the notes of `upgrade` are those of its own version
+   dartisan upgrade         # moves every Daravel package, names what to look at
+   dart fix --apply
+   dart analyze
+   dartisan lint
+   dart test
+   dartisan doctor
+   ```
+
+   Bila dikerjakan sendiri, tulis `^1.38.0` di `pubspec.yaml` untuk `daravel` dan
+   semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
+   `dart pub upgrade`.
+2. Perbaiki apa yang disebut perintah-perintah itu. `doctor` membuat setiap singleton
+   aplikasi, jadi jalankan di tempat database dan Redis dari `.env` Anda bisa
+   dihubungi.
+3. Telusuri daftar-daftar di bawah. Pencariannya memakai `git grep`, yang bekerja sama
+   di semua shell dan membaca file yang dilacak git, jadi `.env` tidak ikut dibaca. Bila
+   pencarian tidak menemukan apa-apa, butir itu tidak berlaku untuk Anda, kecuali
+   disebutkan lain.
+4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
+   `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
+5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy: di
+   server, atau dengan salinan `.env`-nya. Dengan `APP_ENV=local` perintah ini selalu
+   gagal, sebab sebagian besar pemeriksaannya dilewati. 1.38 tidak membawa migration
+   sendiri.
+6. Restart server pada deploy pertama 1.38, juga bila deploy Anda biasanya memakai swap
+   (`serve:swap`, `SIGHUP`, `systemctl reload`):
+
+   ```bash
+   sudo systemctl daemon-reload     # when the unit file has changed
+   sudo systemctl restart api api-queue api-schedule
+   ```
+
+   Swap mengganti proses-proses server, bukan supervisor-nya, padahal supervisor 1.38
+   membawa perbaikan sendiri.
+
+## Yang berubah di 1.38
+<!-- sha256:e8a6e967fe0f -->
+
+### 1.38: yang bisa menghentikan start
+<!-- sha256:6cdd86aaa7d4 -->
+
+- **Hentikan server lama sebelum menjalankan yang baru, atau pakai `serve:swap`**, dengan
+  `APP_PROCESSES` di atas 1 atau `SERVER_SWAP=true`. Start di samping server lain dari aplikasi
+  yang sama di mesin ini, dengan `APP_PORT` dan `storage/` yang sama, gagal setelah 2 detik dan
+  menyebut pid server itu. Sebelumnya start menunggu port-nya 12 detik lalu gagal, atau server
+  baru itu berjalan di sampingnya. Server yang sedang berhenti tetap ditunggu, jadi
+  `systemctl restart` tidak perlu diubah.
+- **Beri host name atau `APP_PORT` sendiri-sendiri pada dua container yang berbagi `storage/`**,
+  bila keduanya menjalankan server seperti itu dan diberi host name yang sama. Keduanya dianggap
+  satu mesin, dan yang kedua tidak mau start, kecuali bila pid server-nya sama di keduanya,
+  misalnya 1.
+- **Tulis angka untuk `queue:work` dengan digit saja**, di file unit, konfigurasi Supervisor, dan jadwal
+  (`git grep -nE "queue:work.*--(memory|tries|timeout|sleep|max-jobs|max-time)"`): `--memory=128`,
+  bukan `128M`, dan `--max-time=3600`, bukan `1h`. Dulu worker dengan nilai yang bukan angka berjalan
+  tanpa batas itu, tanpa pemberitahuan; kini ia menyebutkannya dan berakhir dengan exit code 64 sebelum
+  job pertamanya. `--sleep` dan `--max-time` boleh berupa pecahan detik, `--sleep=0.5`.
+- **Tulis `AUTH_TOKEN_EXPIRATION` sebagai jumlah menit, atau `0` bila tanpa masa berlaku.** Nilai di bawah 0
+  menghentikan start: bagi `pruneExpired()` semua token sudah kedaluwarsa. Begitu juga nilai di atas 500000000
+  (sekitar 950 tahun), batas tertinggi yang diterima. Dengan `0`, yang dulu membuat semua token ditolak lalu
+  dihapus, token kini berlaku sampai `expires_at`-nya sendiri, seperti di Sanctum; begitu juga
+  `expiration: Duration.zero` pada guard yang dibuat di Dart.
+- **Cari timeout job yang bernilai `0`** (`--timeout=0`, `Duration.zero` di `Job.timeout` atau di sebuah plan
+  Horizon). Kini itu berarti tanpa batas, seperti di Laravel: job yang macet menahan worker-nya; di bawah Horizon,
+  dengan driver queue buatan sendiri yang bukan `ExtendingQueueDriver`, job itu tetap berakhir bersama
+  reservasinya. Dulu job dengan `0` langsung gagal dan ada di `failed_jobs`: periksa apakah handler-nya sudah
+  mengerjakan tugasnya sebelum Anda menjalankan `queue:retry`.
+- **Tulis timeout database dalam detik bulat** (`DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT`,
+  `DB_IDLE_TRANSACTION_TIMEOUT`): `30`, bukan `30s` atau `1.5`. Nilai lain menghentikan start di PostgreSQL, MySQL,
+  dan MariaDB. Dulu nilai itu dilewati: yang berlaku nilai bawaannya, dan untuk transaksi yang diam tidak ada batas.
+- **Tulis `JWT_DENYLIST_MAX_ENTRIES` sebagai 1 atau lebih, serta `CACHE_MAX_ENTRIES` dan
+  `CACHE_PROCESS_MAX_ENTRIES` sebagai 0 atau lebih.** Angka lain menghentikan start, juga di `CacheConfig` yang
+  ditulis di Dart. Dengan denylist 0 entri, token tetap berlaku sesudah logout.
+- **Tulis nilai di atas 0 untuk** `REVERB_SCALING_POLL`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`,
+  `REVERB_APP_ACTIVITY_TIMEOUT`, dan `REVERB_PULSE_INGEST_INTERVAL`. Dengan 0, start kini berhenti. Dulu akibatnya
+  loop tanpa jeda, rate limit yang mati, dan koneksi yang tertutup setelah dua detik.
+- **Isi `balanceCooldown` sebuah plan Horizon dengan `BalanceStrategy.auto`, nilai bawaannya, dengan satu milidetik
+  atau lebih, dan `HORIZON_KILL_GRACE` dengan 0 atau lebih** (`git grep -n "balanceCooldown"`). Nilai lain
+  menghentikan start. Dulu akibatnya loop tanpa jeda, dan job yang dihentikan paksa sebelum timeout-nya.
+- **Tulis `REDIS_MAX_IN_FLIGHT` sebagai 1 atau lebih, dan `REDIS_CONNECT_TIMEOUT` di atas 0** (`daravel_redis`).
+  Nilai lain menghentikan start; 0 di sana tidak pernah berarti "tanpa batas", dan tidak ada perintah yang sampai
+  ke Redis.
+- **Tulis `COORDINATOR_LAG_SHED_MS` dalam milidetik bulat, 1 atau lebih**: `50`, bukan `50ms` atau `0.5`. Nilai
+  lain menghentikan start. Dulu 0 tidak mematikan penolakan, melainkan menolak setiap broadcast antar-isolate
+  sebuah server. Agar tidak ada yang ditolak, tulis angka yang besar.
+- **Yang tidak lagi bisa dikompilasi**: filter buatan sendiri (`extends Filter`,
+  `daravel_teorion`) yang punya anggota bernama `parameters`. Ganti nama milik Anda;
+  `dart analyze` menyebutnya.
+
+### 1.38: yang gagal saat berjalan
+<!-- sha256:3c6bca8488d1 -->
+
+- **Validasi nilai yang diberikan ke atribut `Cast.enumeration`** (`git grep -n "Cast.enumeration("`),
+  dengan `Rules.enumValues(Status.values)`. Teks yang bukan nama di enum itu, juga teks kosong, kini
+  melempar `ArgumentError`, yaitu `500` di sebuah request. Dulu teks itu disimpan, lalu dibaca sebagai
+  `null`. Baris yang sudah berisi teks seperti itu tetap terbaca, sebagai `null`.
+- **Tulis angka untuk `db:backup --keep` dengan digit saja** (`git grep -n "db:backup"`, dan crontab):
+  `--keep=14`. Dengan `--keep=14d` backup tetap dibuat seperti dulu dan tidak ada backup lama yang
+  dihapus, tetapi kini perintahnya menyebutkan itu dan berakhir dengan exit code 64, jadi yang
+  terjadwal tercatat gagal. Dulu ia berakhir dengan 0, dan backup-nya menumpuk.
+- **Tulis `--snapshot-hours` dan `--interval` dari `db:replicate` di atas 0.** Dengan 0 perintah itu kini berakhir
+  dengan exit code 64 dan tidak mereplikasi apa pun. Periksa perintah start service-nya sebelum upgrade. Dulu
+  `--snapshot-hours=0` membuat satu generasi pada setiap sync dan menghapus generasi yang lama.
+- **Tulis jumlah hari `activitylog:clean` sebagai 0 atau lebih** (`daravel_activitylog`): `--days`, dan
+  `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS`. Nilai di bawah 0 tidak menghapus apa pun dan berakhir
+  dengan 1. Dulu seluruh log terhapus.
+- **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
+  (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
+  `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
+  membutuhkan tabel itu, hasilnya `QueryException`, dan migration yang rollback-nya terhenti di situ
+  tidak mengubah apa pun, kecuali bila memakai `withinTransaction => false`. Migration yang sudah
+  ditarik sebelumnya oleh `migrate:rollback` yang sama tetap tertarik. Dulu view dan foreign key itu ikut terhapus
+  tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama. Periksa urutan di `down()`
+  migration Anda.
+- **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau
+  `delete()`. Dengan `whereRaw('')` sebagai satu-satunya kondisi, keduanya kini melempar
+  `UnsupportedError`; dulu semua baris ikut ditulis. Bila memang semua baris yang dimaksud, hilangkan
+  `whereRaw` itu.
+- **Kirim salah satu ujung dari rentang yang wajib** (`git grep -nE "Filter\.(range|dateRange)\("`,
+  `daravel_teorion`): `?views_min=1`, bukan `?views=1`. Dulu namanya saja sudah cukup untuk
+  `.required()`, padahal tidak menyaring apa pun; kini itu `400`. `validationRules` sebuah form
+  request juga memeriksa kedua ujungnya, bukan lagi namanya.
+- **Tangkap `ConnectionException` di tempat panggilan `Http` hanya melihat status.** Jawaban gzip
+  yang terputus di tengah kini melempar exception itu, juga dengan `sink` dan `sinkToFile`, yang
+  lalu tidak meninggalkan file. Sebelumnya itu respons sukses dengan body separuh
+  ([HTTP client](http-client.md)).
+- **Tulis `nullable` bila field dengan `in:null` boleh null**
+  (`git grep -nE "in:([^'|]*,)?null\b"`). Dulu null di sana dianggap teks `null` dan diloloskan; kini itu
+  `422`, seperti di Laravel. Dengan `not_in:null` sebaliknya: null kini diterima.
+- **Beri user ACL Redis perintah `HGET`, dan `ZRANGEBYSCORE` pada engine `list`**, bila user itu hanya boleh
+  memakai perintah satu per satu dan menjalankan `queue:clear` atau `horizon:clear` (`daravel_redis`). Tanpa
+  keduanya command itu gagal dan tidak menghapus apa pun. Bila unique lock juga ada di Redis, `GET` pun
+  diperlukan.
+- **`daravel_permission`: role atau permission untuk model yang sudah Anda hapus** menjadi
+  `ModelNotFoundException`, yaitu `404` di sebuah request. Sebelumnya baris yang tidak terlihat
+  siapa pun ikut ditulis ([Permissions](permissions.md#model)).
+- **`dartisan mcp:app --user=<id>` berhenti bila tidak ada user dengan id itu** (`daravel_mcp`).
+  Sebelumnya setiap pesan dilayani sebagai tamu. Periksa pengaturan client desktop yang
+  menjalankannya.
+
+### 1.38: yang memberi hasil lain, tanpa error
+<!-- sha256:96f76de728cb -->
+
+- **Cari pengaturan tanpa nilai**, atau yang bernilai `null`
+  (`grep -niE "^[^#=]*=\s*[\"']?\s*(\(?null\)?)?\s*[\"']?(\s+#.*|\s*)$" .env`).
+  `APP_ENV=` kini berarti `production`: dengan `APP_DEBUG=true` start berhenti, dan `migrate:fresh` menolak berjalan.
+  Direktori, tabel, host, disk, guard, atau queue yang kosong berarti nilai bawaannya. Pindahkan yang ditinggalkan
+  `FILESYSTEM_LOCAL_ROOT`, `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES`, atau `LOG_PATH` yang kosong di direktori
+  aplikasi, atau tulis `.` agar tetap di sana. Dengan `DB_DATABASE` kosong, PostgreSQL memakai database yang bernama
+  sama dengan user-nya: tulis nama database-nya.
+  - `DB_SEARCH_PATH=` di samping `DB_SCHEMA` berarti schema itu. Dulu berarti `public`: hapus `DB_SCHEMA` bila
+    itu yang dimaksud.
+  - `QUEUE_DEFAULT=null` dulu berarti queue bernama `null`. Job yang menunggu di sana perlu dikerjakan sekali oleh
+    worker dengan `--queue=null`.
+  - `REVERB_APP_SECRET=null` dan `PUSHER_APP_SECRET=null` berarti tidak ada secret. Dulu teks `null` itulah
+    secret-nya: tulis secret yang sebenarnya, juga di sisi pemakai API-nya.
+  - `HORIZON_PATH`, `PULSE_PATH`, `LOG_VIEWER_PATH`, atau `API_DOCS_PATH` yang kosong berarti path bawaannya. Dulu
+    berarti `/`, menggantikan halaman aplikasi sendiri: tulis `/` bila itu yang dimaksud.
+- **Periksa nilai bertanda kutip di environment proses**, misalnya dari `docker run --env-file`. Tanda kutipnya tidak
+  lagi menjadi bagian dari nilai, seperti di Laravel. Dulu `APP_ENV="production"` di sana bukan `production`.
+- **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
+  (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
+  mailable dengan `String? get queue => 'mail'`, dan `queue:work redis --queue=mail` bila `connection`-nya
+  juga `'redis'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini
+  mengikuti `queue` dan `connection`-nya, dan `queue` juga `delay`-nya, seperti yang sudah berlaku
+  untuk `send`; sebelumnya mail langsung masuk ke queue default. Yang disebut di panggilannya
+  sendiri didahulukan, masing-masing untuk dirinya: dengan `queue: 'default'` saja, `connection` dan
+  `delay` milik mailable tetap berlaku.
+- **Periksa apa yang berjalan selama aplikasi down**
+  (`git grep -nE "dartisan(\.dart)? +(down|up)\b|command\('(down|up)\b"`). Setelah `dartisan down`,
+  queue worker menyelesaikan job-nya dan tidak mengambil yang baru, dan task terjadwal yang jatuh
+  tempo dilewati tanpa diganti, seperti di Laravel. Jadi di skrip deploy,
+  `queue:work --stop-when-empty` sesudah `down` selesai tanpa mengerjakan job: jalankan sebelumnya,
+  atau dengan `--force`. Untuk yang harus tetap berjalan, tersedia:
+  - `queue:work --force`, dan `force: true` di `SupervisorPlan` Horizon. Worker yang tertanam tidak
+    punya pengaturan itu: jalankan `queue:work --force` di samping server;
+  - `evenInMaintenanceMode()` pada sebuah task, misalnya backup. Task yang mengakhiri maintenance itu
+    sendiri, `schedule.command('up')`, membutuhkannya; tanpa itu aplikasi tetap down.
+
+  `down` tidak menunggu job yang sedang berjalan. Apa yang tidak boleh bertemu job tetap menuntut
+  worker dihentikan ([Mode maintenance](deployment.md#mode-maintenance)).
+- **Periksa `HTTP_MAX_QUEUE_DELAY` bila Anda mengaturnya sendiri, dan alert pada peringatannya**
+  (`git grep -nE "HTTP_MAX_QUEUE_DELAY|event loop .*behind"`). Tidak ada yang ditolak dalam
+  burst yang selesai dalam tiga kali batas itu, 1,5 detik dengan nilai default. Agar penolakan
+  datang secepat dulu, isi sepertiga dari lama burst yang Anda terima. Dalam badai, jumlah `503`
+  lebih banyak dari dulu, di tempat client sebelumnya terkena timeout-nya sendiri. Bunyi
+  peringatannya kini `a request has waited 612ms for the event loop` atau
+  `one more request would wait 512ms for the event loop, behind 480 others`; dulu
+  `event loop 612ms behind` ([Burst dan badai](deployment.md#burst-dan-badai)).
+- **Periksa apa yang membaca exit code server.** `bin/server` yang tidak bisa start, misalnya karena
+  port-nya terpakai, kini menulis `Error: ...` dan berakhir dengan 1. Dulu itu stack trace
+  dan 255. `bin/server.dart` yang menangkap sendiri error seperti itu hanya mendapatnya dari
+  `serveWith(createApp)`, tanpa `arguments:`.
+- **`queue:work --stop-when-empty` selesai sesudah job yang database-nya, atau store lainnya, tidak
+  terjangkau**, dan menyisakan job lain untuk run berikutnya, seperti di Laravel. Dulu semua job
+  diambil, dan semuanya gagal.
+- **Ganti nama pesan buatan sendiri untuk ukuran sebuah `array` atau `list`**
+  (`git grep -nE "(min|max|between|size|gte?|lte?)\.string"`): `max.array`, yang dulu `max.string`. Pesan
+  untuk teks itu dulu dipakai bila client mengirim teks di sana.
+- **Kirim alias sebuah rentang, atau hapus `.alias()`-nya**
+  (`git grep -nE "Filter\.(range|dateRange)\("`, `daravel_teorion`). `Filter.range().alias('v')` kini
+  membaca `v_min` dan `v_max`, bukan lagi `views_min` dan `views_max`: client yang mengirim nama lama
+  mendapat daftar tanpa filter itu. `.withDefault(...)` kedua filter itu dulu juga tidak berpengaruh,
+  dan kini berlaku ([Filter](query-filters.md#filter)).
+- **Periksa keluaran `migrate:rollback` dan `migrate:reset` di skrip**
+  (`git grep -nE "migrate:(rollback|reset)"`). Dua hal kini disebut di stderr, di tempat command itu
+  dulu berhenti atau menghapus tabel:
+  - Migration yang tercatat tetapi tidak ada di `withMigrations()`, misalnya milik Laravel, dilewati.
+  - `personal_access_tokens`, `features`, `cache`, `cache_locks`, `jobs`, `job_batches`, dan `failed_jobs`
+    tetap ada selama berisi baris, atau selama migration Laravel yang membuatnya tercatat; begitu pula
+    `notifications`, `sessions`, `activity_log`, dan `media`. Tabel kosong yang tertinggal bisa
+    menghalangi migration Laravel berikutnya yang membuatnya: hapus dulu tabel itu
+    ([Database](database.md#migrasi)). Setelah `migrate:reset` yang juga menghapus `users`, kosongkan
+    token, session, dan fitur: isinya berlaku untuk siapa pun yang kemudian mendapat id penggunanya.
+- **Baca stderr dari `dartisan migrate` bila berdampingan dengan Laravel.** Di situ kini disebut kolom
+  yang tidak ada di tabel buatan Laravel, misalnya `expires_at` di token Sanctum 2, beserta perintah yang
+  menambahkannya ([Koeksistensi Laravel](laravel-coexistence.md#apa-yang-dibagi-dan-bagaimana)).
+  Exit code-nya tetap 0.
+- **Pasang fake di setiap test, atau di `setUp`, untuk apa yang tidak boleh terkirim**
+  (`git grep -nE "(Http|Mail|Notifications|Broadcast|Storage)\.(fake|preventStrayRequests)\(" -- test`).
+  `refreshDatabase` kini melepas fake ini sesudah test yang memasangnya; dulu fake itu bertahan sampai
+  akhir file. Fake dari `setUpAll` ada untuk setiap test.
+- **Yang ditunda sebuah request sudah berjalan saat panggilan `TestClient` selesai**
+  (`git grep -nE "takeDeferred|\.defer\(|terminate\("`), seperti di server. Test yang mengambilnya dari
+  `request.takeDeferred()` tidak menemukan apa-apa lagi, dan test yang tidak memasang fake untuk
+  kebutuhannya melihatnya berjalan. Dengan `DARAVEL_TEST_TRANSPORT=socket`, test yang handler-nya
+  meninggalkan future yang gagal tanpa ditunggu siapa pun kini merah, seperti yang sudah berlaku di dalam
+  proses.
+- **Job yang memanggil `ctx.release(delay)` lalu melempar exception menunggu selama `delay` itu**
+  (`git grep -n "ctx.release("`), seperti di Laravel. Dulu yang dipakai `backoff`-nya, jadi tanpa
+  `backoff` job itu langsung berjalan lagi.
+- **JSON:API: cari objek yang dipakai bersama dari relasi many-to-many satu kali saja di `included`**
+  (`git grep -n "JsonApiRelationship"`), juga di client; dulu objek itu ada sekali untuk tiap induk.
+  `relationships` setiap induk tetap menyebutnya. Relasi yang dimuat hanya karena `?include=` juga
+  tidak lagi muncul di antara atribut resource yang `toArray`-nya `resource.toJson()`.
+- **Periksa `HttpOverrides` yang mengisi `autoUncompress = false`** (`git grep -n "autoUncompress"`). Body
+  jawaban gzip untuk `Http` kini sampai dalam keadaan sudah diurai. Untuk mendapat byte seperti yang dikirim,
+  daftarkan `HttpClientFactory(clientFactory: () => HttpClient()..autoUncompress = false)`.
+- **Lepaskan lock yang waktunya `Duration.zero`** (`git grep -nE "Duration\.zero|0\.(seconds|minutes)"`), di
+  `Cache.lock(ttl:)`, `WithoutOverlapping(expiresAfter:)`, dan `withoutOverlapping(expiresAfter:)` sebuah task.
+  Seperti di Laravel, lock itu kini dipegang sampai dilepaskan, atau 365 hari bila tidak ada yang melepaskannya,
+  misalnya sesudah crash. Dulu lock itu tidak menahan siapa pun. Dua yang terakhir melepaskannya sendiri.
+- **Panggil `await store.pruneExpired()` sebelum membaca `MemoryStore.size`**
+  (`git grep -nE "MemoryStore|pruneExpired"`). Store `memory` yang penuh kini membuang entri kedaluwarsa
+  sedikit demi sedikit, jadi `size` bisa ikut menghitung entri yang sudah tidak berlaku, dan
+  `pruneExpired()` menyebut angka yang lebih besar.
+- **`daravel_permission` berdampingan dengan Laravel: jalankan `php artisan permission:cache-reset`
+  sekali**, setelah server 1.37 yang terakhir berhenti. Laravel mendengar perubahan yang dibuat 1.38;
+  yang diubah server lama bisa tidak diketahuinya sampai 24 jam.
+- **`MAIL_SCHEME` selain `smtp` dan `smtps` mendapat peringatan** saat boot dan dari `dartisan doctor`.
+  Nilai itu tetap dianggap `smtp`: `MAIL_SCHEME=tls` tidak mewajibkan TLS
+  ([Mail](mail.md#konfigurasi)).
+
+### 1.38: nama baru
+<!-- sha256:2509a88f5658 -->
+
+- **`ClearedLocksQueueDriver` dan `ForeignJobException`** adalah nama baru di `package:daravel`. Ganti nama
+  milik Anda, atau sembunyikan nama dari package itu di import, bila `dart analyze` melaporkan bentrokan.
+  `QueueManager.retryFailed` melempar yang kedua untuk job gagal milik Laravel yang koneksinya bukan
+  tabel `jobs` di sini.
+- **`isDownForMaintenance`** adalah parameter baru `QueueManager`, `Scheduler`, dan `HorizonMaster`. Berikan pada yang Anda
+  buat sendiri; tanpa itu `dartisan down` tidak menahannya.
+
+## Kembali ke 1.37
+<!-- sha256:90a043bf9887 -->
+
+Kode Anda kembali bersama package-nya: `evenInMaintenanceMode()`, `force:` di `SupervisorPlan`,
+`keysFromEnv:`, dan nama-nama baru itu tidak bisa dikompilasi dengan 1.37.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya lalu restart server, worker, dan scheduler
+  ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)), bukan dengan swap: supervisor-nya
+  akan tetap yang dari 1.38.
+- **Di project**, kembalikan revisi dari sebelum upgrade, beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang dibuat dengan
+  1.38 tidak boleh di-deploy lagi: build ulang.
+- **Di skrip dan file unit**, hapus `--force` dari `queue:work`, karena 1.37 tidak mengenalnya.
+  `dartisan down` kembali hanya menghentikan request: hentikan worker dan scheduler sendiri.
+- **Bila berdampingan dengan Laravel, jangan jalankan `migrate:rollback`.** 1.38 mungkin sudah mencatat
+  `CreateCacheTable`, `CreateJobsTable`, `CreateFeaturesTable`, atau `CreatePersonalAccessTokensTable`
+  untuk tabel yang dibuat Laravel, dan 1.37 menghapus tabel itu beserta semua barisnya. `migrate`-nya juga
+  berhenti di tabel yang ditinggalkan rollback dari 1.38.
+
+1.38 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback, dan tidak ada pengaturan
+baru untuk `.env`. Server dan worker dari kedua versi bisa berjalan berdampingan di satu database dan satu
+Redis selama Anda berpindah, dan juga selama Anda kembali; selama itu `dartisan down` hanya menahan worker
+dari 1.38.
+
+## Upgrade ke 1.37
+<!-- sha256:7cf607043360 -->
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.36.x, baik yang berhenti di 1.37
+maupun yang lanjut ke versi sesudahnya. Setiap butir diawali dengan apa yang harus
+dikerjakan atau apa yang kini berlaku, dan berlaku untuk Anda hanya bila Anda memakai
+apa yang disebutnya. 1.37 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.36.
+Aplikasi yang masih di 1.36.0 membaca juga catatan 1.36.1 di
+[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md), dan yang
+masih di 1.35 mengerjakan [Upgrade ke 1.36](#upgrade-ke-136) di bawah lebih dulu.
+
+Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
+1.37, tulis sendiri `">=1.37.0 <1.38.0"` untuk semua package Daravel, lalu jalankan
+`dart pub upgrade`: `^1.37.0` juga mengambil versi sesudahnya. 1.37 tidak membawa
+migration sendiri, dan tidak ada pengaturan yang harus diubah.
+
+Restart server pada deploy pertama, jangan memakai swap: supervisor 1.37 membawa
+perbaikan sendiri. Dengan `CACHE_STORE=file`, hentikan semua proses 1.36 sebelum proses
+versi baru dimulai: keduanya tidak saling menunggu lock, jadi selama dua-duanya
+berjalan, satu lock bisa diambil dua proses, atau dua hit terhitung satu.
 
 Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
 
@@ -27,56 +358,8 @@ Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
 - **Pembayaran Stripe dalam UGX, BHD, JOD, KWD, OMR, atau TND.** Yang ditagihkan terlalu
   sedikit ([di bawah](#137-yang-memberi-hasil-lain-tanpa-error)).
 
-Di 1.37 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
-pun.
-
-## Langkah-langkahnya
-<!-- sha256:3789e7c95ac0 -->
-
-1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang
-   bisa ditemukan:
-
-   ```bash
-   dartisan self-update     # the notes of `upgrade` are those of its own version
-   dartisan upgrade         # moves every Daravel package, names what to look at
-   dart fix --apply
-   dart analyze
-   dartisan lint
-   dart test
-   dartisan doctor
-   ```
-
-   Bila dikerjakan sendiri, tulis `^1.37.0` di `pubspec.yaml` untuk `daravel` dan
-   semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
-   `dart pub upgrade`.
-2. Perbaiki apa yang disebut perintah-perintah itu. `doctor` membuat setiap singleton
-   aplikasi, jadi jalankan di tempat database dan Redis dari `.env` Anda bisa
-   dihubungi.
-3. Telusuri daftar-daftar di bawah. Pencariannya memakai `git grep`, yang bekerja sama
-   di semua shell dan membaca file yang dilacak git. Bila pencarian tidak menemukan
-   apa-apa, butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
-4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
-   `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
-5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy.
-   1.37 tidak membawa migration sendiri.
-6. Restart server pada deploy pertama 1.37, juga bila deploy Anda biasanya memakai swap
-   (`serve:swap`, `SIGHUP`, `systemctl reload`):
-
-   ```bash
-   sudo systemctl daemon-reload     # when the unit file has changed
-   sudo systemctl restart api api-queue api-schedule
-   ```
-
-   Swap mengganti proses-proses server, bukan supervisor-nya, padahal supervisor 1.37
-   membawa perbaikan sendiri. Dengan `CACHE_STORE=file`, hentikan semua proses 1.36
-   sebelum proses 1.37 dimulai: keduanya tidak saling menunggu lock, jadi selama
-   dua-duanya berjalan, satu lock bisa diambil dua proses, atau dua hit terhitung satu.
-
-## Yang berubah di 1.37
-<!-- sha256:1da9711e361c -->
-
 ### 1.37: yang bisa menghentikan start
-<!-- sha256:2953eb67d388 -->
+<!-- sha256:705b562123b6 -->
 
 - **Beri nama lain pada command buatan sendiri yang bernama `profile`**
   (`git grep -n "'profile'" -- bootstrap lib`). `dartisan` kini punya command itu, dan
@@ -113,7 +396,7 @@ pun.
   `List<String>` (kini `List<Object>`). `dart analyze` menyebutkan keduanya.
 
 ### 1.37: yang gagal saat berjalan
-<!-- sha256:c27516b3e085 -->
+<!-- sha256:98436ca9f59c -->
 
 - **Tulis `truncate(cascade: true)` bila tabel-tabel yang merujuk ke tabel ini juga
   dimaksud** (`git grep -n "truncate("`). Di PostgreSQL `truncate()` tidak lagi menambahkan
@@ -163,7 +446,7 @@ pun.
   sebelumnya dianggap sudah beres.
 
 ### 1.37: yang memberi hasil lain, tanpa error
-<!-- sha256:dd0dea46110c -->
+<!-- sha256:42538fe3f767 -->
 
 - **Ubah skrip yang memakai `migrate:rollback --step=N`** (`git grep -n "rollback.*--step"`, dan
   di CI Anda). `N` menghitung migration, seperti di Laravel. Tanpa `--step` tetap batch
@@ -255,8 +538,8 @@ pun.
   Anda, atau sembunyikan nama dari package itu di import, bila `dart analyze` melaporkan
   bentrokan.
 
-## Kembali ke 1.36
-<!-- sha256:ae5296ac0fc6 -->
+### Kembali ke 1.36
+<!-- sha256:40bb0d8b2069 -->
 
 Kode Anda kembali bersama package-nya: `truncate(cascade: true)`, `listDirectory`, dan nama baru
 lainnya tidak bisa dikompilasi dengan 1.36.

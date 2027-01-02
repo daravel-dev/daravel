@@ -288,7 +288,7 @@ final class Shard {
   final int index;
   final int count;
 
-  /// The files of this shard, dealt in turn as ci.yml deals them.
+  /// The files of this shard, dealt in turn.
   List<String> of(List<String> files) {
     final sorted = [...files]..sort();
     return [for (var i = index - 1; i < sorted.length; i += count) sorted[i]];

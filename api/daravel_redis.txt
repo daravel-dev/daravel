@@ -566,6 +566,7 @@ member RedisQueue.name getter -> String
 member RedisQueue.namespace field final String
 member RedisQueue.oldestWait method -> Future<Duration?>
 member RedisQueue.oldestWait(0) required String
+member RedisQueue.onCleared field var Future<void> Function(JobPayload)?
 member RedisQueue.owns method -> Future<bool>
 member RedisQueue.owns(0) required QueuedJob
 member RedisQueue.pending method -> Future<List<QueuedJobView>>
@@ -928,7 +929,7 @@ type RedisNode typedef ({String host, int port})
 type RedisNodeClient final class extends RedisClient
 type RedisOverloadedException final class extends RedisConnectionException
 type RedisPingCommand final class extends DaravelCommand
-type RedisQueue final class implements BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, ReservationQueueDriver, ReservationReclaimableQueueDriver, WakeableQueueDriver
+type RedisQueue final class implements BrowsableQueueDriver, ClearedLocksQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, ReservationQueueDriver, ReservationReclaimableQueueDriver, WakeableQueueDriver
 type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum

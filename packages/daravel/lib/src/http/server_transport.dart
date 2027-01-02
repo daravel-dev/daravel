@@ -28,7 +28,12 @@ import 'stop_census.dart';
 abstract interface class ServerTransport {
   /// Starts listening on [options] (`host`, `port`, `shared`,
   /// `idleTimeout`) and hands every request to [onExchange], in the zone
-  /// this is called in.
+  /// this is called in. Those it has read in one go it hands over one right
+  /// after another, with no `await` in between: by that the engine knows what
+  /// came together, and begins no more of it in one turn of the event loop
+  /// than a turn should last. So a request may be begun later than it is handed
+  /// over, and then in the zone in which the server started, not in one of its
+  /// own in which [onExchange] was called.
   ///
   /// Throws [ServerTransportUnavailable] when it cannot serve in this
   /// process (no library for the platform, a CPU or C library it does not
@@ -306,8 +311,9 @@ final class ServerTransportResponse {
   /// one a `HEAD` answer declares without a body.
   final int? contentLength;
 
-  /// Whether the status allows a body: not for 1xx, 204 and 304, which
-  /// end with their headers and declare no length.
+  /// Whether anything follows the headers: not for 1xx, 204 and 304, nor
+  /// for a `HEAD` whose `GET` has a length that nobody knows, which end
+  /// with their headers and declare no length.
   final bool hasBody;
 
   /// Whether the connection closes after this response (the engine is

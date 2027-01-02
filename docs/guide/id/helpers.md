@@ -105,12 +105,13 @@ post.createdAt.diffForHumans(locale: 'id'); // 5 menit yang lalu
   `dari sekarang`).
 
 ## `Number`
-<!-- sha256:99f25d69c842 -->
+<!-- sha256:dadfc1465a3d -->
 
 `Number` dari Laravel, dengan output yang sama seperti format intl Laravel
 untuk locale `en` dan `id` (`Number.useLocale('id')` menetapkan default
 untuk seluruh isolate, termasuk setiap request: panggil saat boot, dan
-berikan `locale:` untuk satu pemanggilan):
+berikan `locale:` untuk satu pemanggilan; `fileSize`, `abbreviate`, dan
+`forHumans` tidak menerimanya, seperti di Laravel):
 
 | Pemanggilan | Hasil |
 | :-- | :-- |
@@ -128,7 +129,7 @@ menghasilkan `2`). Shortcut: `5242880.toFileSize()`, `1500.abbreviate()`,
 `150000.toCurrency(code: 'IDR')`, `22.ordinal()`.
 
 ## `DaravelUri`
-<!-- sha256:2f0338afcb7d -->
+<!-- sha256:46c842a0a721 -->
 
 `Uri` fluent Laravel, dengan nama lain karena `Uri` sudah dipakai `dart:core`. Setiap method
 mengembalikan objek baru, dan query dibaca serta ditulis seperti di PHP.
@@ -141,6 +142,10 @@ final url = DaravelUri.of('https://shop.test/orders?page=1')
 
 return url.redirect();
 ```
+
+Key dengan titik menunjuk nilai di dalam nilai lain, pada keduanya:
+`withoutQuery('filter.status')` mengeluarkan `status` dari
+`filter[status]=open&filter[by]=me` dan membiarkan `by`.
 
 ## Proses
 <!-- sha256:fc0bc7829bcf -->

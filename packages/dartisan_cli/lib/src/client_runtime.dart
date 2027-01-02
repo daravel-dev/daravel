@@ -1029,10 +1029,12 @@ final class Check {
     }
   }
 
-  /// Whether [value] is one of [values], as PHP writes it or as Dart does.
+  /// Whether [value] is one of [values], as PHP writes it (null as nothing) or
+  /// as Dart does.
   bool _lists(Object? value) {
+    final written = value == null ? '' : '$value';
     final text = _plain(value);
-    return values.any((v) => v == value || '$v' == '$value' || _plain(v) == text);
+    return values.any((v) => v == value || '$v' == written || _plain(v) == text);
   }
 
   /// Whether `not_in` is against [value], the value or an element of it: it

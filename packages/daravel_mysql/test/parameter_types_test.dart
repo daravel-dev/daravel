@@ -42,6 +42,26 @@ void main() {
     expect(server.typed, everyElement(isTrue));
   });
 
+  test('a statement is kept for the type of its parameter', () async {
+    for (final n in [1, 2, 300, 3, 301, 4]) {
+      expect(await db.select('SELECT ? AS n', [n]), [
+        {'n': n},
+      ]);
+    }
+    // One for what fits in a byte, one for what needs two.
+    expect(
+      server.prepared.where((text) => text == 'SELECT ? AS n'),
+      hasLength(2),
+    );
+    final [small, _, large, ...] = server.executed
+        .skip(server.executed.length - 6)
+        .toList();
+    expect(small, isNot(large));
+    expect(server.executed.skip(server.executed.length - 6), [
+      for (final n in [1, 2, 300, 3, 301, 4]) n < 128 ? small : large,
+    ]);
+  });
+
   test('a BigInt that a BIGINT holds, signed or not, is sent as one, any other '
       'as text', () async {
     List<int> text(String digits) => [

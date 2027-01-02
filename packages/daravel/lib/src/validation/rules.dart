@@ -4,10 +4,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import '../database/database_manager.dart';
 import '../database/orm/model.dart';
 import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
+import '../database/query_executor.dart';
 import '../database/run_at_once.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -873,7 +877,17 @@ bool _dependentMatches(ValidationContext c, String other, List<String> values) {
 }
 
 /// What a rule reads of another field, in the keys of [_ofField].
-enum _Reading { empty, nothing, decimal, length, number, date, loose, key }
+enum _Reading {
+  empty,
+  nothing,
+  decimal,
+  length,
+  number,
+  written,
+  date,
+  loose,
+  key,
+}
 
 /// What [read] makes of the field [other] that a rule names; [what] is a
 /// [_Reading], with its arguments. A long text is read once and not once for
@@ -1427,7 +1441,11 @@ final class EmailRule extends Rule {
   };
 
   @override
-  Future<String?> passes(ValidationContext context) async {
+  Future<String?> passes(ValidationContext context) async => answer(context);
+
+  /// What [passes] gives, at once unless the DNS has to be asked.
+  @internal
+  FutureOr<String?> answer(ValidationContext context) {
     final value = context.value;
     if (value is! String || value.contains('\r') || value.contains('\n')) {
       return name;
@@ -1458,11 +1476,12 @@ final class EmailRule extends Rule {
       return name;
     }
     // Last, so an address that fails the cheap checks costs no lookup.
-    if (checks.contains('dns') &&
-        !await emailDomainResolves(value, _resolver(context))) {
-      return name;
-    }
-    return null;
+    return checks.contains('dns')
+        ? emailDomainResolves(
+            value,
+            _resolver(context),
+          ).then((resolves) => resolves ? null : name)
+        : null;
   }
 }
 
@@ -2160,10 +2179,10 @@ final class InRule extends Rule {
         });
   }
 
-  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too), or
-  /// as Dart does: `in:true` lists true here.
+  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too, null
+  /// as nothing), or as Dart does: `in:true` lists true here.
   bool _lists(Object? value) {
-    final text = '$value';
+    final text = value == null ? '' : '$value';
     final form = phpStringForm(value);
     return values.any(
       (v) =>
@@ -3405,10 +3424,25 @@ final class CompareRule extends Rule {
         // Laravel's `getSize` counts the characters of PHP's text of it: `1`
         // or none.
         final bool compared => compared ? 1 : 0,
-        _ => _sizeOfTarget(context, numeric: numeric),
+        final num compared when !numeric => phpNumberString(compared).length,
+        // And to a number it is its text there, as it was sent.
+        _ =>
+          (numeric
+                  ? _ofField(context, _Reading.written, target, _written)
+                  : null) ??
+              _sizeOfTarget(context, numeric: numeric),
       },
     };
   }
+
+  static String? _written(Object? value) => switch (value) {
+    // As PHP writes it: 1 for the `1.0` of a client in Dart.
+    num() => phpNumberString(value),
+    String() when _decimalOf(value) != null => _displayedValue(
+      _withoutOuterSpace(value),
+    ),
+    _ => null,
+  };
 
   num? _sizeOfTarget(ValidationContext c, {required bool numeric}) => _ofField(
     c,
@@ -3913,10 +3947,8 @@ final class ExcludeRule extends Rule {
 // Database
 // ---------------------------------------------------------------------------
 
-final RegExp _identifierPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
-
 String _identifier(String identifier) {
-  if (!_identifierPattern.hasMatch(identifier)) {
+  if (!QueryGrammar.isIdentifier(identifier)) {
     throw ArgumentError.value(
       identifier,
       'identifier',
@@ -3928,7 +3960,9 @@ String _identifier(String identifier) {
 
 /// `table` or `schema.table`, as Laravel's `parseTable` allows.
 String _table(String table) {
-  table.split('.').forEach(_identifier);
+  if (!QueryGrammar.isIdentifier(table)) {
+    table.split('.').forEach(_identifier);
+  }
   return table;
 }
 
@@ -4063,17 +4097,30 @@ final class UniqueRule extends Rule {
     // A list or a map from the request: Laravel's `where` binds the first
     // value of it, flattened (`Builder::flattenValue`); an empty one matches
     // nothing. Binding the list itself failed (a 500).
-    var query = db.table(_table(table));
-    final value = _bindable(_firstFlat(c.value), mysql: _isMySql(query));
+    final from = _table(table);
+    final value = _bindable(_firstFlat(c.value), _dialectFor(c, db));
     if (value == _noMatch) {
       return null;
     }
-    // The builder quotes identifiers for the connection's dialect.
-    query = query.where(_identifier(col), value);
     final ignoreFrom = this.ignoreFrom;
     final skipped = ignoreFrom != null
         ? _ofField(c, _Reading.key, ignoreFrom, skippedKey)
         : ignored;
+    if (constraints.isEmpty &&
+        _isPlain(value) &&
+        (skipped == null || _isPlain(skipped))) {
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
+        _identifier(col),
+        value!,
+        skipped == null ? null : _identifier(idColumn),
+        skipped,
+      );
+      return QueryBuilder.countIn(rows) > 0 ? 'unique' : null;
+    }
+    // The builder quotes identifiers for the connection's dialect.
+    var query = db.table(from).where(_identifier(col), value);
     if (skipped != null) {
       query = query.where(_identifier(idColumn), '<>', skipped);
     }
@@ -4090,20 +4137,38 @@ const Object _noMatch = Object();
 /// `0`, which columns of booleans, numbers and texts all take (Laravel's
 /// `DatabasePresenceVerifier::prepareValue`).
 ///
-/// With [mysql] a number as its text too, as `prepareValue` does: there a
-/// column of texts is turned into numbers to be compared with one.
-Object? _bindable(Object? value, {required bool mysql}) => switch (value) {
+/// On MySQL a number as its text too, as `prepareValue` does: there a column of
+/// texts is turned into numbers to be compared with one.
+///
+/// A double without a fraction (JSON that Dart wrote has `1.0`) is a whole
+/// number for PHP once it is bound. It is one here on MySQL, and on PostgreSQL
+/// for a field of numbers ([_dialectFor]), whose column of integers refuses
+/// the other one. Else it stays what it is: a column of texts has `1.0` where
+/// it was written so.
+Object? _bindable(Object? value, SqlDialect? dialect) => switch (value) {
   true => '1',
   false => '0',
-  final int number when mysql => '$number',
-  final double number when mysql =>
-    number.abs() < 9007199254740992.0 && number == number.truncateToDouble()
-        ? '${number.toInt()}'
-        : '$number',
+  final num number when dialect != null => switch (number) {
+    double()
+        when number.abs() < 9007199254740992.0 &&
+            number == number.truncateToDouble() =>
+      dialect.isMySqlFamily ? '${number.toInt()}' : number.toInt(),
+    _ => dialect.isMySqlFamily ? '$number' : number,
+  },
   _ => value,
 };
 
-bool _isMySql(QueryBuilder query) => query.dialect?.isMySqlFamily ?? false;
+/// Whether a query with [value] has the same text as with any other.
+bool _isPlain(Object? value) => value is String || value is num;
+
+/// The dialect of [db] when [_bindable] has something to do for it: MySQL, and
+/// PostgreSQL for a field with a rule for numbers.
+SqlDialect? _dialectFor(ValidationContext c, DatabaseManager db) =>
+    switch (QueryBuilder.dialectIn(db)) {
+      final dialect? when dialect.isMySqlFamily => dialect,
+      .postgres when c.numeric => .postgres,
+      _ => null,
+    };
 
 /// Laravel's `Builder::flattenValue` for `where`: a list or a map gives its
 /// first value, depth first; an empty one gives [_noMatch]. Other values
@@ -4183,8 +4248,8 @@ final class ExistsRule extends Rule {
       final Map<Object?, Object?> map => map.values.toList(),
       final other => other,
     };
-    final query = db.table(_table(table));
-    final mysql = _isMySql(query);
+    final from = _table(table);
+    final dialect = _dialectFor(c, db);
     if (value is List<Object?>) {
       // 13.x validateExists (1039-1059) and getMultiCount: every distinct
       // value (array_unique compares as text) must be found, counted with
@@ -4201,7 +4266,7 @@ final class ExistsRule extends Rule {
       final distinct = LinkedHashMap<String, Object?>(hashCode: secretHash);
       for (final v in value) {
         // As it is bound, so `false` and `0` are one. No row holds `null`.
-        final value = _bindable(v, mysql: mysql);
+        final value = _bindable(v, dialect);
         if (value == null) {
           return 'exists';
         }
@@ -4217,13 +4282,23 @@ final class ExistsRule extends Rule {
         return null;
       }
       final found = await _constrained(
-        query.whereIn(_identifier(col), [...distinct.values]),
+        db.table(from).whereIn(_identifier(col), [...distinct.values]),
         constraints,
       ).distinct().count(_identifier(col));
       return found >= distinct.length ? null : 'exists';
     }
+    final bound = _bindable(value, dialect);
+    if (constraints.isEmpty && _isPlain(bound)) {
+      final rows = await QueryBuilder.countRowsWith(
+        db,
+        from,
+        _identifier(col),
+        bound!,
+      );
+      return QueryBuilder.countIn(rows) > 0 ? null : 'exists';
+    }
     final count = await _constrained(
-      query.where(_identifier(col), _bindable(value, mysql: mysql)),
+      db.table(from).where(_identifier(col), bound),
       constraints,
     ).count();
     return count > 0 ? null : 'exists';

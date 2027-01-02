@@ -2,8 +2,8 @@
 # somebody last compared the two: see tool/models.dart.
 
 packages/daravel_mysql/lib/src/mysql_driver.dart
-  a5f61aefc576 MySqlDriver._withConnection: Shared.Ask
-  cc60b73299e6 MySqlDriver._onReady: Shared.Ask Shared.Back
+  35377d041a4c MySqlDriver._withConnection: Shared.Ask
+  e815937c8c9b MySqlDriver._onReady: Shared.Ask Shared.Back
   bd3d4f71b4a4 MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
   8bcc6d97486a MySqlDriver._handOn: Shared.HandOn
   ae239e9f916f MySqlDriver._sharedRead: Shared.Use
@@ -23,7 +23,7 @@ packages/daravel_mysql/lib/src/mysql_driver.dart
   556ab0d9a2d0 _SharedRead.within: Shared.LateAlone
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
-  04fc43ddf4fa ReadBatch.add: Kept.Add
+  fc0293987f0b ReadBatch.add: Kept.Add
   9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go Limit.Send
   0c0a012b758a ReadBatch.stop: Shared.GoesOut Shared.KillLost
   f76789c1852c ReadBatch._tellLate: Shared.Late
@@ -48,14 +48,14 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
   8bb02ec0ae7e MySQLConnection._stopCommand: Shared.LateAlone
   56bd72644753 MySQLConnection._timeLimit: Shared.Grace
   43ae62c4fecf MySQLConnection._send: Kept.Send
-  328c86d6094d MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
-  df6b884540b3 MySQLConnection._knownStmt: Kept.One Kept.Add
-  50c95dfd360a MySQLConnection._prepareMakingRoom: Kept.Refused
-  9a300a64ca96 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
+  88b048021112 MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
+  0b1a00d4f6a3 MySQLConnection._knownStmt: Kept.One Kept.Add
+  ce48c62b000e MySQLConnection._prepareMakingRoom: Kept.Refused
+  6fea5e96fcc8 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
   d450e9ce9484 PreparedStmt._isOld: Kept.Old
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/time_limit.dart
-  89d66abc817c TimeLimit._rang: Shared.Grace
+  743e43123f0d TimeLimit._rang: Shared.Grace
 
 packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
   b9cc39324fc0 MySQLConnectionPool.takeReady: Shared.Ask

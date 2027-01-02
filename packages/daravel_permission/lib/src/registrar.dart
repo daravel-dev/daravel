@@ -211,6 +211,10 @@ final class PermissionRegistrar {
   /// version instead of reading the one there.
   int _unannounced = 0;
 
+  /// The last change that Laravel's list ([_laravelKey]) may be from before;
+  /// 0 when it was dropped since.
+  int _listed = 0;
+
   /// Takes [version] for the current one, and drops what is cached under
   /// another.
   void _know(int version) {
@@ -242,6 +246,11 @@ final class PermissionRegistrar {
   /// now is from before the clock was set back.
   bool _isFresh(DateTime expires, DateTime now) =>
       expires.isAfter(now) && !expires.isAfter(now.add(config.cacheTtl));
+
+  /// Where spatie/laravel-permission keeps its roles and permissions, for a
+  /// day (`permission.cache.key`). A Laravel application on the same store and
+  /// prefix reads them again after a change made here.
+  static const String _laravelKey = 'spatie.permission.cache';
 
   Future<int> _version() async {
     final known = _knownVersion;
@@ -302,6 +311,65 @@ final class PermissionRegistrar {
     await store.forever(_versionKey, version);
     if (_unannounced <= change) {
       _unannounced = 0;
+    }
+  }
+
+  Detached<Timer>? _listAgain;
+
+  /// The change that [_listAgain] is for.
+  int _listAgainFor = 0;
+  bool _closed = false;
+
+  /// Drops the list that a Laravel application keeps, unless that is done.
+  /// Apart from [_write], so that neither holds up the other. When it fails,
+  /// it is tried again after [wait], then after twice as long, up to a minute,
+  /// until the list is gone, this registrar is closed, or an hour has passed
+  /// since it failed first ([since], with the change it failed for): a program
+  /// that does not close it ends then too. A newer change that fails has its
+  /// own hour, which a try for an older one does not take away.
+  Future<void> _forgetList([
+    Duration wait = const Duration(seconds: 1),
+    (int, DateTime)? since,
+  ]) async {
+    final change = _listed;
+    if (change == 0) {
+      return;
+    }
+    try {
+      await _shared().forget(_laravelKey);
+      if (_listed == change) {
+        _listed = 0;
+      }
+    } on Object catch (error) {
+      final (failed, first) = since ?? (change, _wallClock());
+      if (_closed || failed < _listAgainFor) {
+        rethrow;
+      }
+      if (_wallClock().difference(first) >= const Duration(hours: 1)) {
+        Container.currentOrNull?.tryMake<Logger>()?.warning(
+          'Permission: the list that Laravel keeps in the cache '
+          '($_laravelKey) could not be dropped for an hour, and is not tried '
+          'again: $error. Laravel goes by it until it expires, or until '
+          '`php artisan permission:cache-reset`.',
+        );
+        rethrow;
+      }
+      final next = wait * 2;
+      unawaited(_listAgain?.cancel());
+      _listAgainFor = failed;
+      _listAgain = runDetached(
+        () => Timer(
+          wait,
+          () => _forgetList(
+            next > const Duration(minutes: 1)
+                ? const Duration(minutes: 1)
+                : next,
+            (failed, first),
+          ).ignore(),
+        ),
+        name: "Laravel's list of permissions",
+      );
+      rethrow;
     }
   }
 
@@ -376,16 +444,20 @@ final class PermissionRegistrar {
   /// Also in cancelled work: the change is in the database already, and
   /// without a new version the other isolates would not hear of it.
   Future<void> _forget() => CancellationToken.uncancellable(() async {
-    final change = _unannounced = ++_changes;
+    final change = _unannounced = _listed = ++_changes;
     final version = _newVersion();
     _know(version);
     _checkedAt = _wallClock();
+    // Both at once: neither waits for an answer to the other.
+    final list = _forgetList()..ignore();
     var written = false;
     try {
       await _write(_shared(), version, change);
       written = true;
     } finally {
       await _publish(written ? version : null);
+      // Of two failures that of the version is told: every server goes by it.
+      await (written ? list : list.catchError((Object _) {}));
     }
   });
 
@@ -428,7 +500,8 @@ final class PermissionRegistrar {
       }
       _changes++;
       if (version == null) {
-        _unannounced = _changes;
+        _unannounced = _listed = _changes;
+        _forgetList().ignore();
       }
       _know(version ?? _newVersion());
       _checkedAt = _wallClock();
@@ -631,8 +704,11 @@ final class PermissionRegistrar {
 
   /// Stops listening (at shutdown).
   Future<void> close() async {
+    _closed = true;
     await _again?.cancel();
     _again = null;
+    await _listAgain?.cancel();
+    _listAgain = null;
     _broadcaster = null;
     final subscription = _subscription;
     _subscription = null;

@@ -92,7 +92,7 @@ setiap aplikasi; perintahnya berada di library tersendiri
 `default`.
 
 ## Supervisor
-<!-- sha256:928bbaf9bc56 -->
+<!-- sha256:aadb58db66d3 -->
 
 Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 
@@ -106,9 +106,10 @@ Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 | `minProcesses`, `maxProcesses` | `1`, `1` | Jumlah worker paling sedikit dan paling banyak. `minProcesses: 0` membiarkan pool `auto` yang menganggur tanpa worker |
 | `balanceMaxShift` | `1` | Jumlah worker paling banyak yang ditambah atau dikurangi per evaluasi |
 | `balanceCooldown` | 3 detik | Jarak waktu antara dua evaluasi pool `auto` |
-| `maxJobs`, `maxTime` | tidak ada | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
+| `maxJobs`, `maxTime` | tidak ada (`0` juga) | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
 | `tries`, `backoff`, `timeout` | tidak ada | Menggantikan nilai milik job |
 | `sleep` | 3 detik | Jeda worker yang menganggur di antara dua poll |
+| `force` | `false` | Worker tetap mengambil job selama mode maintenance ([Mode maintenance](deployment.md#mode-maintenance)) |
 | `nice` | `0` | Diterima demi kesetaraan dengan Laravel Horizon; tidak berpengaruh pada isolate |
 
 `plans:` adalah supervisor untuk setiap environment (`defaults` di
@@ -255,7 +256,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 [anggaran koneksi](operations.md#koneksi-database).
 
 ### Berhenti
-<!-- sha256:870b5639ff76 -->
+<!-- sha256:c1b8b45d8f60 -->
 
 - **`dartisan horizon`** menghentikan supervisor-nya saat menerima
   `SIGINT`, `SIGTERM` (tidak dipantau di Windows), atau
@@ -284,7 +285,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
   mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
-  selama dijeda.
+  selama dijeda, dan, kecuali punya `force`, selama aplikasi sedang down.
 
 ### Di bawah orchestrator
 <!-- sha256:9f34508491fa -->
@@ -533,7 +534,7 @@ yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
 halaman itu.
 
 ### JSON API
-<!-- sha256:60a2922a8046 -->
+<!-- sha256:e2136dbb0b18 -->
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
 `stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
@@ -542,7 +543,7 @@ route sebuah tab dashboard. Path berada di bawah
 
 | Method dan path | Jawaban |
 | :-- | :-- |
-| `GET /stats` | Status, job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
+| `GET /stats` | Status, apakah aplikasi sedang `down` (`null` bila maintenance store-nya tidak menjawab dalam satu detik), job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
 | `GET /workload` | Setiap queue dari setiap supervisor: job menunggu, worker, perkiraan waktu tunggu dalam detik |
 | `GET /masters` | State master dan worker setiap supervisor |
 | `GET /stream` | Server-sent events: `stats` dan `workload` setiap detik |
@@ -554,12 +555,12 @@ route sebuah tab dashboard. Path berada di bawah
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah
-<!-- sha256:0ae0949a83eb -->
+<!-- sha256:1d9cded7e17a -->
 
 | Perintah | Fungsi |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Menjalankan supervisor di proses ini |
-| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`; exit code 1 bila inactive |
+| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`, dan apakah worker-nya menunggu karena aplikasi sedang down, atau bahwa hal itu tidak diketahui; exit code 1 bila inactive |
 | `horizon:list` | Worker: nama, supervisor, queue, job yang diproses, sibuk; lalu percobaan terakhir yang dibunuh karena melewati timeout |
 | `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |

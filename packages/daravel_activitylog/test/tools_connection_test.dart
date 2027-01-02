@@ -148,6 +148,8 @@ void _tests(String? url) {
   test(
     'db:transfer from another connection makes nothing on that of the log',
     () async {
+      // Nobody has made a table there: the source is empty, and is there.
+      expect(await _at(main, tables), isEmpty);
       final target = await database();
       final (code, out) = await run(DbTransferCommand(createApp), [
         '--from=main',

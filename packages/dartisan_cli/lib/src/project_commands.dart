@@ -19,6 +19,7 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'address_in_use.dart';
 import 'bundle_include.dart';
+import 'env_write.dart';
 import 'live_report.dart';
 import 'names_sync.dart';
 import 'pinned_connection.dart';
@@ -74,23 +75,33 @@ final class KeyGenerateCommand extends Command<int> {
     }
     final root = ProjectPaths.locate().root;
     final env = File(p.join(root, '.env'));
-    if (!env.existsSync()) {
-      final example = File(p.join(root, '.env.example'));
-      env.writeAsStringSync(
-        example.existsSync() ? example.readAsStringSync() : '',
-      );
-      stdout.writeln('Created .env from .env.example.');
+    final example = File(p.join(root, '.env.example'));
+    final isNew = !env.existsSync();
+    final source = isNew ? example : env;
+    final content = isNew && !example.existsSync()
+        ? ''
+        : source.readAsStringSync();
+    // Once, with the key in it: no `.env` without one stays behind when the
+    // disk is full.
+    void write(String text) {
+      writeEnvFile(env, text);
+      if (isNew) {
+        stdout.writeln('Created .env from .env.example.');
+      }
     }
-    final content = env.readAsStringSync();
+
     final current = parseEnvKeys(content)['APP_KEY'] ?? '';
     if (current.isNotEmpty && !(argResults!['force'] as bool)) {
+      if (isNew) {
+        write(content);
+      }
       stderr.writeln(
         'APP_KEY is already set. Rotating it invalidates encrypted values, '
         'JWTs and signed URLs; re-run with --force to replace it.',
       );
       return 1;
     }
-    env.writeAsStringSync(setEnvValue(content, 'APP_KEY', key));
+    write(setEnvValue(content, 'APP_KEY', key));
     stdout.writeln('Application key set successfully.');
     return 0;
   }
@@ -2568,6 +2579,15 @@ final class BuildCommand extends Command<int> {
 
   @override
   Future<int> run() async {
+    try {
+      return await _run();
+    } finally {
+      await _held?.close();
+      _held = null;
+    }
+  }
+
+  Future<int> _run() async {
     final paths = ProjectPaths.locate();
     final r = argResults!;
     if (r['docker'] as bool) {
@@ -2638,6 +2658,7 @@ final class BuildCommand extends Command<int> {
         return 1;
       }
     }
+    _held = await _lockBuild(paths.root, alone: !withSqlite);
     // Only for the build: `dart run` and `dart test` keep the bundled SQLite
     // (tests often use an in-memory database).
     if (withSqlite) {
@@ -2735,6 +2756,48 @@ final class BuildCommand extends Command<int> {
 
   /// The `dart build` that runs.
   Process? _compiler;
+
+  /// The lock of this build, until it has ended.
+  RandomAccessFile? _held;
+
+  /// Waits for the other builds of the project at [root] that this one would
+  /// disturb. One that is [alone] writes into the pubspec that they all read
+  /// ([useSystemSqlite]). The system gives the lock of a killed build back.
+  static Future<RandomAccessFile?> _lockBuild(
+    String root, {
+    required bool alone,
+  }) async {
+    final path = p.join(
+      hooksPubspec(root).parent.path,
+      '.dart_tool',
+      'dartisan_build.lock',
+    );
+    RandomAccessFile? file;
+    try {
+      Directory(p.dirname(path)).createSync();
+      file = await File(path).open(mode: FileMode.append);
+      try {
+        await file.lock(alone ? FileLock.exclusive : FileLock.shared);
+      } on FileSystemException {
+        stdout.writeln(
+          'Another `dartisan build` of this project runs. Waiting for it to '
+          'end.',
+        );
+        await file.lock(
+          alone ? FileLock.blockingExclusive : FileLock.blockingShared,
+        );
+      }
+      return file;
+    } on FileSystemException catch (error) {
+      // A file system without locks, or the file of another user.
+      stderr.writeln(
+        'No lock on $path (${error.osError?.message ?? error.message}): run no '
+        'other `dartisan build` of this project until this one has ended.',
+      );
+      await file?.close();
+      return null;
+    }
+  }
 
   /// Runs `dart` with [args], forwarding its output, and explains a failed
   /// SQLite download ([sqliteDownloadHint]).

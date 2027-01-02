@@ -1,7 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
@@ -9,12 +8,15 @@ import '../foundation/detached.dart';
 import '../foundation/plain_spelling.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/text_digest.dart';
 
 import '../server/coordinator.dart';
 import 'http_exceptions.dart';
 import 'middleware.dart';
+import 'middleware_chain.dart';
 import 'request.dart';
 import 'response.dart';
+import 'throttled.dart';
 
 /// Builds the 429 response for a limit (`Limit.response`).
 typedef ThrottleResponseBuilder = Response Function(
@@ -989,11 +991,42 @@ final class ProcessRateLimitStore implements RateLimitStore {
       }
       return await _leased(key, maxAttempts, decay);
     } on CoordinatorException catch (error) {
-      onError?.call(error);
-      return failClosed
-          ? RateLimitResult.refusedUncounted(maxAttempts)
-          : _own.attemptSync(key, maxAttempts, decay).asDegraded();
+      return _uncounted(error, key, maxAttempts, decay);
     }
+  }
+
+  /// [attempt] where the coordinator is in this isolate; null elsewhere.
+  RateLimitResult? _attemptHere(String key, int maxAttempts, Duration decay) {
+    final target = channel;
+    if (target is! LocalCoordinatorChannel) {
+      return null;
+    }
+    try {
+      return target.callHere(
+        RateLimitService.serviceName,
+        RateLimitMessage(
+          'attempt',
+          key,
+          max: maxAttempts,
+          decayMs: decay.inMilliseconds,
+        ),
+      ) as RateLimitResult;
+    } on CoordinatorException catch (error) {
+      return _uncounted(error, key, maxAttempts, decay);
+    }
+  }
+
+  /// What becomes of an attempt that the coordinator did not count.
+  RateLimitResult _uncounted(
+    CoordinatorException error,
+    String key,
+    int maxAttempts,
+    Duration decay,
+  ) {
+    onError?.call(error);
+    return failClosed
+        ? RateLimitResult.refusedUncounted(maxAttempts)
+        : _own.attemptSync(key, maxAttempts, decay).asDegraded();
   }
 
   /// One attempt counted by the coordinator itself.
@@ -1131,6 +1164,17 @@ final class ProcessRateLimitStore implements RateLimitStore {
     }
   }
 
+  /// The answer of [pending] within [timeout]. An isolate that stood still for
+  /// that long may have it in its queue, behind the timer: one more turn of
+  /// the event loop takes in what has come.
+  Future<Object?> _inTime(Future<Object?> pending) async {
+    try {
+      return await pending.timeout(timeout);
+    } on TimeoutException {
+      return pending.timeout(Duration.zero);
+    }
+  }
+
   /// Leases hits of [key] from the coordinator: as many as the batch size
   /// or the attempts waiting for them, whichever is larger, up to
   /// [maxLease]. Stores the lease, or the block when none is left, unless
@@ -1157,7 +1201,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
     );
     final RateLimitGrant grant;
     try {
-      grant = await pending.timeout(timeout) as RateLimitGrant;
+      grant = await _inTime(pending) as RateLimitGrant;
     } on TimeoutException {
       // The request goes through uncounted (or refused, failing closed).
       // The coordinator grants nothing any more, but it may have done so
@@ -1407,8 +1451,7 @@ final class RateLimiter {
   /// database may find by both.
   static String storeKey(String key) => _hash(plainSpelling(key));
 
-  static String _hash(String text) =>
-      sha1.convert(utf8.encode(text)).toString();
+  static String _hash(String text) => sha1Hex(text);
 
   /// What [store] is given for [key]: its [storeKey], and how it was written
   /// when that is not the plain spelling.
@@ -1433,7 +1476,11 @@ final class RateLimiter {
   bool hasLimiter(String name) => _limiters.containsKey(name);
 
   /// Resolves the limits of named limiter [name] for [request].
-  Future<List<Limit>> limitsFor(String name, Request request) async {
+  Future<List<Limit>> limitsFor(String name, Request request) async =>
+      _limitsFor(name, request);
+
+  /// [limitsFor], at once when the resolver answers at once.
+  FutureOr<List<Limit>> _limitsFor(String name, Request request) {
     final resolver = _limiters[name];
     if (resolver == null) {
       throw StateError(
@@ -1441,16 +1488,21 @@ final class RateLimiter {
         "RateLimiter.define('$name', (request) => Limit.perMinute(60)).",
       );
     }
-    final resolved = await resolver(request);
-    return switch (resolved) {
-      null => const <Limit>[],
-      Limit() => <Limit>[resolved],
-      List<Object?>() => resolved.cast<Limit>(),
-      _ => throw StateError(
-        'Rate limiter [$name] must return a Limit, a List<Limit> or null.',
-      ),
-    };
+    final resolved = resolver(request);
+    return resolved is Future<Object?>
+        ? resolved.then((resolved) => _limitsIn(name, resolved))
+        : _limitsIn(name, resolved);
   }
+
+  static List<Limit> _limitsIn(String name, Object? resolved) =>
+      switch (resolved) {
+        null => const <Limit>[],
+        Limit() => <Limit>[resolved],
+        List<Object?>() => resolved.cast<Limit>(),
+        _ => throw StateError(
+          'Rate limiter [$name] must return a Limit, a List<Limit> or null.',
+        ),
+      };
 
   /// Records an attempt; [algorithm] counts it as [Limit.slidingWindow] or
   /// [Limit.gcra] where the store can, else as a fixed window. With
@@ -1462,9 +1514,39 @@ final class RateLimiter {
     Duration decay, {
     RateLimitAlgorithm algorithm = RateLimitAlgorithm.fixedWindow,
     bool failClosed = false,
-  }) async {
+  }) async => _attempt(key, maxAttempts, decay, algorithm, failClosed);
+
+  /// [attempt], at once where the store counts in this isolate.
+  FutureOr<RateLimitResult> _attempt(
+    String key,
+    int maxAttempts,
+    Duration decay,
+    RateLimitAlgorithm algorithm,
+    bool failClosed,
+  ) {
     final store = this.store;
     final stored = _keyOf(key);
+    final result = switch (store) {
+      ProcessRateLimitStore() => store._attemptHere(stored, maxAttempts, decay),
+      MemoryRateLimitStore() => store.attemptSync(stored, maxAttempts, decay),
+      _ => null,
+    };
+    if (result != null) {
+      return failClosed && result.degraded
+          ? RateLimitResult.refusedUncounted(maxAttempts)
+          : result;
+    }
+    return _attemptIn(store, stored, maxAttempts, decay, algorithm, failClosed);
+  }
+
+  static Future<RateLimitResult> _attemptIn(
+    RateLimitStore store,
+    String stored,
+    int maxAttempts,
+    Duration decay,
+    RateLimitAlgorithm algorithm,
+    bool failClosed,
+  ) async {
     final result =
         algorithm != RateLimitAlgorithm.fixedWindow &&
             store is AlgorithmRateLimitStore &&
@@ -1526,7 +1608,8 @@ final class ThrottleRequestsException extends HttpException {
 /// `throttle:60,1` (max attempts, decay minutes) or `throttle:api`
 /// (named limiter). Adds `X-RateLimit-Limit`/`X-RateLimit-Remaining` to
 /// responses and answers 429 with `Retry-After` when exceeded.
-final class ThrottleMiddleware implements PrioritizedMiddleware {
+final class ThrottleMiddleware
+    implements PrioritizedMiddleware, MiddlewareStep {
   @override
   MiddlewarePriority get priority => MiddlewarePriority.throttle;
 
@@ -1596,7 +1679,14 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
   final bool failClosed;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  /// Counts [request]: at once where its limits, their keys and the counters
+  /// are there at once, as with the counters in this isolate.
+  @internal
+  @override
+  FutureOr<Response?> before(Request request) {
     final limiter =
         this.limiter ??
         Container.current.tryMake<RateLimiter>() ??
@@ -1604,59 +1694,144 @@ final class ThrottleMiddleware implements PrioritizedMiddleware {
     final name = limiterName;
     final limits = name == null
         ? <Limit>[Limit(maxAttempts: maxAttempts, decay: decay)]
-        : await limiter.limitsFor(name, request);
-    final headers = <String, String>{};
-    for (final limit in limits) {
+        : limiter._limitsFor(name, request);
+    return limits is Future<List<Limit>>
+        ? limits.then((limits) => _count(request, limiter, limits, 0, null))
+        : _count(request, limiter, limits, 0, null);
+  }
+
+  /// The headers of the strictest limit that [before] counted.
+  @internal
+  @override
+  Response after(Request request, Response response) {
+    // The last one of this middleware: one that stands behind it may have
+    // counted too, and its way back may have failed.
+    var counted = throttledOf[request];
+    while (counted != null && !identical(counted.by, this)) {
+      counted = counted.outer;
+    }
+    if (counted == null) {
+      return response;
+    }
+    throttledOf[request] = counted.outer;
+    if (counted.limit == null) {
+      return response;
+    }
+    final own = response.isOwn
+        ? response
+        : response.withOwnHeaders(response.headers.copy());
+    own.headers
+      ..setOwn('x-ratelimit-limit', '${counted.limit}')
+      ..setOwn('x-ratelimit-remaining', '${counted.remaining}');
+    return own;
+  }
+
+  /// Counts the attempt under [limits], from the one at [from] on; [strictest]
+  /// is the result with the fewest attempts left of those in front of it. The
+  /// refusal, or null to go on.
+  FutureOr<Response?> _count(
+    Request request,
+    RateLimiter limiter,
+    List<Limit> limits,
+    int from,
+    RateLimitResult? strictest,
+  ) {
+    var least = strictest;
+    for (var at = from; at < limits.length; at++) {
+      final limit = limits[at];
       if (limit.isUnlimited) {
         continue;
       }
-      var signature = limit.key;
-      if (signature == null) {
-        final found = _signature(request);
-        signature = found is Future<String> ? await found : found;
+      final FutureOr<String> signature = switch (limit.key) {
+        final key? => '$key',
+        null => _signature(request),
+      };
+      final FutureOr<RateLimitResult> result = signature is String
+          ? _attempt(limiter, limits, limit, signature)
+          : signature.then(
+              (signature) => _attempt(limiter, limits, limit, signature),
+            );
+      if (result is! RateLimitResult) {
+        final before = least;
+        return result.then(
+          (result) =>
+              _refusal(request, limit, result) ??
+              _count(
+                request,
+                limiter,
+                limits,
+                at + 1,
+                _stricter(before, result),
+              ),
+        );
       }
-      // Two limits with one key would share its counter: a request would
-      // count twice, in a window as long as the first one's. As Laravel's
-      // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them. One
-      // without a key always, for another may name what it counts under.
-      if (limits.length > 1 &&
-          (limit.key == null || _sharesKey(limit, limits))) {
-        signature =
-            '$signature:attempts:${limit.maxAttempts}'
-            ':decay:${limit.decay.inMilliseconds}';
+      final refusal = _refusal(request, limit, result);
+      if (refusal != null) {
+        return refusal;
       }
-      final key = '$prefix${name ?? ''}:$signature';
-      final result = await limiter.attempt(
-        key,
-        limit.maxAttempts,
-        limit.decay,
-        algorithm: limit.algorithm,
-        failClosed: failClosed || limit.failClosed,
-      );
-      if (!result.allowed) {
-        final retry = result.retryAfter ?? Duration.zero;
-        final seconds = (retry.inMilliseconds / 1000).ceil();
-        final blocked = <String, String>{
-          'retry-after': '$seconds',
-          'x-ratelimit-limit': '${result.limit}',
-          'x-ratelimit-remaining': '0',
-          'x-ratelimit-reset':
-              '${result.resetAt.millisecondsSinceEpoch ~/ 1000}',
-        };
-        final builder = limit.responseBuilder;
-        if (builder != null) {
-          return builder(request, blocked);
-        }
-        throw ThrottleRequestsException(headers: blocked);
-      }
-      final current = int.tryParse(headers['x-ratelimit-remaining'] ?? '');
-      if (current == null || result.remaining < current) {
-        headers['x-ratelimit-limit'] = '${result.limit}';
-        headers['x-ratelimit-remaining'] = '${result.remaining}';
-      }
+      least = _stricter(least, result);
     }
-    final response = await next(request);
-    return headers.isEmpty ? response : response.withHeaders(headers);
+    throttledOf[request] = Throttled(
+      this,
+      least?.limit,
+      least?.remaining,
+      throttledOf[request],
+    );
+    return null;
+  }
+
+  static RateLimitResult _stricter(
+    RateLimitResult? least,
+    RateLimitResult result,
+  ) => least == null || result.remaining < least.remaining ? result : least;
+
+  FutureOr<RateLimitResult> _attempt(
+    RateLimiter limiter,
+    List<Limit> limits,
+    Limit limit,
+    String signature,
+  ) {
+    // Two limits with one key would share its counter: a request would
+    // count twice, in a window as long as the first one's. As Laravel's
+    // `Limit::fallbackKey`, which `RateLimiter::limiter` gives them. One
+    // without a key always, for another may name what it counts under.
+    final own =
+        limits.length > 1 && (limit.key == null || _sharesKey(limit, limits))
+        ? '$signature:attempts:${limit.maxAttempts}'
+              ':decay:${limit.decay.inMilliseconds}'
+        : signature;
+    return limiter._attempt(
+      '$prefix${limiterName ?? ''}:$own',
+      limit.maxAttempts,
+      limit.decay,
+      limit.algorithm,
+      failClosed || limit.failClosed,
+    );
+  }
+
+  /// The answer to an attempt over [limit]: null when it is not, and thrown
+  /// where the limit has no response of its own.
+  static Response? _refusal(
+    Request request,
+    Limit limit,
+    RateLimitResult result,
+  ) {
+    if (result.allowed) {
+      return null;
+    }
+    final retry = result.retryAfter ?? Duration.zero;
+    final seconds = (retry.inMilliseconds / 1000).ceil();
+    final blocked = <String, String>{
+      'retry-after': '$seconds',
+      'x-ratelimit-limit': '${result.limit}',
+      'x-ratelimit-remaining': '0',
+      'x-ratelimit-reset': '${result.resetAt.millisecondsSinceEpoch ~/ 1000}',
+    };
+    final builder = limit.responseBuilder;
+    if (builder != null) {
+      return builder(request, blocked);
+    }
+    throw ThrottleRequestsException(headers: blocked);
   }
 
   static bool _sharesKey(Limit limit, List<Limit> limits) => limits

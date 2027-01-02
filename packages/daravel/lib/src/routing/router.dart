@@ -818,11 +818,24 @@ final class Router {
   /// match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
-    final upper = method.toUpperCase();
-    final name = _hostName(host);
-    return _lookupIn(upper, path, name) ??
-        (upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null);
+    return _lookupOn(method.toUpperCase(), path, _hostName(host));
   }
+
+  /// [lookup] for [request], whose method is in upper case already. Its host
+  /// is only read where a route has a domain.
+  @internal
+  RouteMatch<RouteEntry>? lookupFor(Request request) {
+    _ensureCompiled();
+    return _lookupOn(
+      request.method,
+      request.path,
+      _hasDomains ? _hostName(request.host) : null,
+    );
+  }
+
+  RouteMatch<RouteEntry>? _lookupOn(String method, String path, String? host) =>
+      _lookupIn(method, path, host) ??
+      (method == 'GET' || method == 'HEAD' ? _fallbackOn(host) : null);
 
   /// The fallback routes in the order they are asked: a literal domain, one
   /// with parameters, none.

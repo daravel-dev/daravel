@@ -214,7 +214,7 @@ type ActivityLogger final class
 type ActivityQuery extension on ModelQuery<Activity>
 type ActivitylogCleanCommand final class extends DaravelCommand
 type CausesActivity base mixin on Model
-type CreateActivityLogTable final class extends Migration with ConnectionTables
+type CreateActivityLogTable final class extends Migration with ConnectionTables implements KeepsTables
 type LogBatch abstract final class
 type LogOptions final class
 type LogsActivity base mixin on Model

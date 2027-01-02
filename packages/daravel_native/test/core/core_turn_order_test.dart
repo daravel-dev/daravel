@@ -193,4 +193,69 @@ void main() {
 
     expect(said, ['begins', 'ends', 'failed']);
   }, skip: skip);
+
+  /// Has the core fail in the turn that comes at once after the answer to a
+  /// request, and runs [then] before anybody has heard of that.
+  Future<void> failUnheard(
+    Future<void> Function(ServerTransportListener server) then,
+  ) async {
+    final core = NativeCore.instance!;
+    final log = core.log;
+    core.log = (_) {};
+    addTearDown(() => core.log = log);
+    final done = Completer<void>();
+    late final ServerTransportListener server;
+    server = await serve((exchange) {
+      unawaited(exchange.respond(_whole('lost')));
+      core.fail();
+      scheduleMicrotask(() {
+        expect(core.holdsBatch, isTrue);
+        done.complete(then(server));
+      });
+    });
+    addTearDown(() => server.forceClose());
+    await send(server.port, _get(1)).then((_) {}, onError: (Object _) {});
+    await done.future;
+  }
+
+  test('a socket that connects before anybody has heard of a failure is on '
+      'the new core', () async {
+    final echo = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(echo.close);
+    echo.listen((peer) => peer.listen(peer.add, onError: (Object _) {}));
+    await failUnheard((_) async {
+      final socket = await CoreSocket.connect(
+        NativeCore.instance!,
+        InternetAddress.loopbackIPv4,
+        echo.port,
+      );
+      expect(
+        NativeCore.instance!.holdsBatch,
+        isFalse,
+        reason: 'it is told, and keeps no server',
+      );
+      addTearDown(socket.close);
+      socket.write([7]);
+      await socket
+          .firstWhere((event) => event == RawSocketEvent.read)
+          .timeout(const Duration(seconds: 5));
+    });
+  }, skip: skip);
+
+  test('a server that begins before anybody has heard of a failure listens '
+      'once', () async {
+    final core = NativeCore.instance!;
+    final logged = <String>[];
+    await failUnheard((first) async {
+      core.log = logged.add;
+      unawaited(first.forceClose());
+      final second = await serve(
+        (exchange) => unawaited(exchange.respond(_whole('second'))),
+      );
+      addTearDown(() => second.forceClose());
+      final answer = await send(second.port, _get(2, last: true));
+      expect(answer, endsWith('second'));
+    });
+    expect(logged, [contains('The native core failed')]);
+  }, skip: skip);
 }

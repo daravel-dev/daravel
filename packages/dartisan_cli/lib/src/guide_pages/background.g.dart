@@ -109,7 +109,8 @@ workers share the one of their process. Against `memory`, what changes:
   the same rule holds. A value that cannot be sent between isolates (a closure, a socket)
   fails with several isolates, at once, with the error of the send.
 - The store keeps `CACHE_PROCESS_MAX_ENTRIES` (10 000) values for the
-  whole server, the least recently used going first.
+  whole server. When it is full, expired ones make room; when there is none,
+  the least recently used goes.
 
 Locks, tags, `increment`, `remember`, `flexible`, the JWT denylist and
 sessions of the `cache` driver work on it as on `memory`; sessions read
@@ -353,6 +354,12 @@ fire until the loop ends.
   (`TINYINT UNSIGNED`) holds: a job reserved that often fails with
   `MaxAttemptsExceededException` without running, and the jobs behind it
   keep running (Laravel's increment fails there on MySQL).
+- A job that calls `ctx.release(delay)` and then throws, or runs out of time,
+  waits for that `delay` and not for its `backoff`, as in Laravel. On its last
+  try it fails.
+- `queue:retry all` leaves a job in `failed_jobs` that it cannot push back, such
+  as one on a queue connection that this application does not have, names it on
+  stderr and goes on with the others. It ends with exit code 1 then.
 - While the store of the `WithoutOverlapping` locks is down, its jobs do not
   run. Each try then waits 5 seconds before the next, later up to a minute (or
   the job's `backoff`, when that is longer), and does not count towards
@@ -579,10 +586,19 @@ does not stop:
   signal store on a full disk), the worker logs the first error with its
   stack trace and then at most one a minute, waits longer between polls
   (`--sleep`, doubled after each further error, up to a minute, with
-  jitter), and carries on once they are back. A `queue:pause` flag that
-  cannot be read counts as not paused. On PostgreSQL a `LISTEN` that cannot
-  be opened, or that drops, is opened again 30 seconds later
+  jitter), and carries on once they are back. While a `queue:pause`
+  flag cannot be read, what the worker read last holds; one that it never
+  read counts as not paused. On PostgreSQL a `LISTEN` that cannot be opened,
+  or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
+- When a job fails because what it needs is away for now (the database, Redis,
+  and what you name with `exceptions.unavailable<T>()`), the worker waits
+  before it takes the next one: `--sleep`, and longer for each further job in a
+  row that fails so, as above. The job itself has used up a try. Without the
+  wait an outage of some seconds would use up every try of every job that is
+  queued elsewhere, on Redis for one. With `--stop-when-empty` the worker ends
+  there and leaves the others to the next one. Laravel's worker ends in both
+  cases, and its process manager starts it again.
 - A push that fails releases the unique-job lock it took, so the next dispatch
   of the unique job is not skipped. When the connection to the database was lost
   during the push, the job may be on the queue all the same, and a further
@@ -610,17 +626,21 @@ does not stop:
   long as it takes jobs. A dispatch that is skipped
   because the lock is held is logged at `notice` level, once per id and hour in
   each isolate, and otherwise at `debug`.
-- `queue:clear` on the `database` queue gives back the unique locks of the jobs
-  that waited; a job that a worker has reserved keeps its lock until it is done,
-  and one that is pushed meanwhile stays, with its lock. A reservation older than
-  `retry_after` counts as a job that waits: a worker that blocks its isolate for
-  that long may be running it still, and the same id can then be dispatched
-  beside it. On Redis the locks stay until `uniqueFor` ends, as in Laravel.
+- `queue:clear` gives back the unique locks of the jobs that waited, which
+  Laravel's does not; a job that a worker has reserved keeps its lock until it
+  is done. When that worker is killed, or cannot tell the queue how the job ended,
+  before it has given the lock back, nobody does: it stays until `uniqueFor` has
+  passed, for a year when the job sets none. A job that is
+  pushed meanwhile stays, with its lock, on the `database` queue; on Redis it
+  stays, or goes and gives its lock back. A reservation older
+  than `retry_after` counts as a job that waits: a worker that blocks its
+  isolate for that long may be running it still, and the same id can then be
+  dispatched beside it.
 - `serve` refuses `QUEUE_UNIQUE_LOCK_STORE=memory` with several isolates or
   the embedded queue worker: each isolate would keep locks of its own.
 - `queue:work --memory=128` stops the worker with exit code 12 once the
   process uses that many megabytes, as Laravel's `--memory` does (no limit
-  by default).
+  by default, nor with `0`).
 
 For monitoring and operations (the hooks a Horizon-style dashboard builds
 on):
@@ -633,6 +653,8 @@ on):
   that queue (running jobs finish) until `dartisan queue:continue
   database:emails`; `QueueWorker.pause()` / `resume()` do the same for one
   worker.
+- `dartisan down` holds every worker until `dartisan up`, but not one with
+  `queue:work --force` ([Maintenance mode](deployment.md#maintenance-mode)).
 - `Queue.manager.route<SendEmail>(queue: 'emails')` says where a job type goes,
   in one place. `withoutDelay()` on a dispatch takes back its `delay(...)`.
 - `bool get deleteWhenMissingModels => true` drops a job whose model is gone. A
@@ -915,6 +937,14 @@ defaults: `twiceMonthly(1, 16, '13:00')`, `daysOfMonth([1, 10, 20])`,
 sets the day `L` of the cron expression, which is looked up in each month:
 Laravel writes the last day of the current month into the expression, which
 is right there because every minute declares the schedule again.
+
+While the application is down (`dartisan down`), a due task is skipped; add
+`evenInMaintenanceMode()` to one that has to run all the same
+([Maintenance mode](deployment.md#maintenance-mode)):
+
+```dart
+schedule.command('db:backup').hourly().evenInMaintenanceMode();
+```
 
 ### Sub-minute tasks
 

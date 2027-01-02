@@ -154,6 +154,7 @@ final class HorizonMaster {
     HorizonStore? horizonStore,
     this.failedJobs,
     this.signals,
+    this.isDownForMaintenance,
     this.name = 'horizon',
     this.onTerminate,
     this.restartAfterKill,
@@ -204,6 +205,11 @@ final class HorizonMaster {
   /// Where `horizon:pause`, `horizon:continue` and `horizon:terminate` are
   /// read from (`QueueManager.signalStore`); none without it.
   final CacheRepository? signals;
+
+  /// Whether the application is down (`QueueManager.isDownForMaintenance`):
+  /// an `auto` supervisor without `force` is not scaled then, since its
+  /// workers wait. Every one is scaled when null.
+  final Future<bool> Function()? isDownForMaintenance;
 
   /// This Horizon's name in [HorizonSignals] (`HORIZON_NAME`).
   final String name;
@@ -765,15 +771,19 @@ final class HorizonMaster {
       calm: _states[name]?.calm ?? 0,
     );
     // Paused, the queue grows because nobody works it, and more workers
-    // would not either: not scaled until it goes on, as in Laravel. A fixed
-    // pool has one evaluation only, which gives it its workers.
+    // would not either: not scaled until it goes on, as in Laravel. The same
+    // while the application is down. A fixed pool has one evaluation only,
+    // which gives it its workers.
+    if (plan.balance == BalanceStrategy.auto && !plan.force) {
+      await _lookIfDown();
+    }
     final paused = _scalingPaused(plan);
     final decision = paused
         ? ScalingDecision(
             total: previous.workers,
             perQueue: const {},
             shared: previous.workers,
-            reason: 'paused',
+            reason: _paused || _pausedPlans.contains(name) ? 'paused' : 'down',
             state: previous,
           )
         : decide(
@@ -880,10 +890,27 @@ final class HorizonMaster {
     }
   }
 
-  /// Whether [plan] is not scaled now: an `auto` one that is paused.
+  /// Whether [plan] is not scaled now: an `auto` one that is paused, or
+  /// whose workers wait because the application is down.
   bool _scalingPaused(SupervisorPlan plan) =>
       plan.balance == BalanceStrategy.auto &&
-      (_paused || _pausedPlans.contains(plan.name.value));
+      (_paused ||
+          _pausedPlans.contains(plan.name.value) ||
+          _down && !plan.force);
+
+  /// Whether the application was down at the last look ([_lookIfDown]).
+  bool _down = false;
+
+  /// One that fails or does not end leaves the state as it was.
+  Future<void> _lookIfDown() async {
+    try {
+      if (isDownForMaintenance?.call() case final asked?) {
+        _down = await _answer(asked, limit: const Duration(seconds: 5));
+      }
+    } on Object catch (error) {
+      logger.debug('Horizon: could not see whether it is down: $error');
+    }
+  }
 
   /// The delays of the workers of [plan] that are gone and wait to be
   /// replaced ([_replaceLater]).
@@ -921,6 +948,7 @@ final class HorizonMaster {
               : [for (final b in plan.backoff!) b.inSeconds],
           timeout: plan.timeout,
           sleep: plan.sleep,
+          force: plan.force,
           maxJobs: plan.maxJobs,
           maxTime: plan.maxTime,
           idleTransactionTimeout: workerIdleTransactionTimeout,
@@ -1043,7 +1071,10 @@ final class HorizonMaster {
       // what a payload without `timeout` reads as).
       null => w.plan.timeout ?? const Duration(minutes: 1),
     };
-    final limit = timeout + config.killGrace;
+    // 0 or less is no time limit: then only the reservation's end counts.
+    final limit = timeout > Duration.zero
+        ? timeout + config.killGrace
+        : const Duration(days: 365);
     final expiry = _reservationExpiry(w);
     if (expiry == null) {
       return limit;

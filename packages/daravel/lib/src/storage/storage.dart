@@ -151,6 +151,9 @@ final class LocalDisk implements Utf8Disk {
   /// Public URL prefix (`APP_URL/storage` for the public disk).
   final String? baseUrl;
 
+  /// A name in a path that Windows shortens.
+  static final RegExp _endsInDotOrSpace = RegExp(r'[. ](?:/|$)');
+
   /// Absolute filesystem path for [path] (guarded against traversal).
   String path(String path) {
     final relative = normalizeDiskPath(path);
@@ -273,14 +276,54 @@ final class LocalDisk implements Utf8Disk {
     // also with other isolates and processes.
     final turns = await _appendTurn(file);
     try {
-      final needsNewline = await file.exists() && await file.length() > 0;
-      await file.writeAsString(
-        needsNewline ? '\n$contents' : contents,
-        mode: FileMode.append,
-        flush: true,
-      );
+      final out = await file.open(mode: FileMode.append);
+      try {
+        final end = await out.length();
+        final bytes = utf8.encode(end > 0 ? '\n$contents' : contents);
+        try {
+          await out.setPosition(end);
+          await out.writeFrom(bytes);
+          await out.flush();
+        } on FileSystemException {
+          // Without a turn somebody else may have written behind it.
+          if (turns != null) {
+            await _cutBack(out, end, bytes);
+          }
+          rethrow;
+        }
+      } finally {
+        await out.close();
+      }
     } finally {
       await turns?.close();
+    }
+  }
+
+  /// Takes away what a full disk let through of [bytes], written to [out],
+  /// which ended at [end] before. On that handle: a log rotator may have given
+  /// the path to another file. And only if nothing else is there: who waited
+  /// too long for a turn writes without one. Never throws: the caller rethrows
+  /// that failure.
+  static Future<void> _cutBack(
+    RandomAccessFile out,
+    int end,
+    List<int> bytes,
+  ) async {
+    try {
+      await out.setPosition(end);
+      final tail = await out.read(bytes.length + 1);
+      // None: it was emptied meanwhile, and a cut would fill it up with zeros.
+      if (tail.isEmpty || tail.length > bytes.length) {
+        return;
+      }
+      for (var i = 0; i < tail.length; i++) {
+        if (tail[i] != bytes[i]) {
+          return;
+        }
+      }
+      await out.truncate(end);
+    } on FileSystemException {
+      // As it is, then.
     }
   }
 
@@ -525,8 +568,16 @@ final class LocalDisk implements Utf8Disk {
   @override
   Future<bool> deleteDirectory(String path) async {
     final dir = Directory(this.path(path));
-    if (normalizeDiskPath(path).isEmpty) {
+    final relative = normalizeDiskPath(path);
+    if (relative.isEmpty) {
       throw const StorageException('Refusing to delete the disk root.');
+    }
+    if (Platform.isWindows && _endsInDotOrSpace.hasMatch(relative)) {
+      // `...` is the disk root there, and `reports.` is `reports`.
+      throw StorageException(
+        'Refusing to delete [$path]: Windows drops a dot or a space at the '
+        'end of a name, so this is another directory.',
+      );
     }
     if (!await dir.exists()) {
       return false;
@@ -807,9 +858,9 @@ final class StorageConfig implements ConfigSection {
         ? appUrl.substring(0, appUrl.length - 1)
         : appUrl;
     return StorageConfig(
-      defaultDisk: env.string('FILESYSTEM_DISK', 'local'),
-      localRoot: env.string('FILESYSTEM_LOCAL_ROOT', 'storage/app/private'),
-      publicRoot: env.string('FILESYSTEM_PUBLIC_ROOT', 'storage/app/public'),
+      defaultDisk: env.filled('FILESYSTEM_DISK') ?? 'local',
+      localRoot: env.filled('FILESYSTEM_LOCAL_ROOT') ?? 'storage/app/private',
+      publicRoot: env.filled('FILESYSTEM_PUBLIC_ROOT') ?? 'storage/app/public',
       publicUrl: env.string('FILESYSTEM_PUBLIC_URL', '$base/storage'),
       sharedDisks: {
         for (final name
@@ -908,6 +959,28 @@ final class StorageManager {
       );
     }
     return _disks[resolved] = factory();
+  }
+
+  /// Remembers the disks of now. The function it returns puts back each one
+  /// that has been faked or registered since, and takes out the new ones
+  /// (`refreshDatabase`).
+  @internal
+  void Function() hold() {
+    final factories = {..._factories};
+    final disks = {..._disks};
+    return () {
+      for (final name in {...factories.keys, ..._factories.keys}) {
+        final factory = factories[name];
+        final disk = disks[name];
+        // One that the first use has made since is of the same registration.
+        if (identical(_factories[name], factory) &&
+            (disk == null || identical(_disks[name], disk))) {
+          continue;
+        }
+        factory == null ? _factories.remove(name) : _factories[name] = factory;
+        disk == null ? _disks.remove(name) : _disks[name] = disk;
+      }
+    };
   }
 
   /// Replaces [name] with an in-memory disk for tests.

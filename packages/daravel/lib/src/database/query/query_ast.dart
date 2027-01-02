@@ -488,6 +488,11 @@ final class QueryAst {
   /// The selected columns; empty means `*`.
   final List<Object> columns = <Object>[];
 
+  /// Whether `posts.*` in [columns] is the word of a relation, which has to
+  /// name its table beside the columns of a pivot, and not of the user.
+  @internal
+  bool isRelationsOwn = false;
+
   /// Whether the query is `SELECT DISTINCT`.
   bool distinct = false;
 
@@ -578,6 +583,7 @@ final class QueryAst {
     final copy = QueryAst(table)
       ..tableAlias = tableAlias
       ..fromSubQuery = fromSubQuery?.clone()
+      ..isRelationsOwn = isRelationsOwn
       ..distinct = distinct
       ..limit = limit
       ..offset = offset

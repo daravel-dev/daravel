@@ -91,7 +91,8 @@ final class Case {
 
   /// A status that ends with its headers (204, 304; for one
   /// below 200 see interim_status_socket_test.dart): no body, and
-  /// neither `Content-Length` nor `Transfer-Encoding`.
+  /// neither `Content-Length` nor `Transfer-Encoding`. Or a `HEAD` whose `GET`
+  /// has a length that nobody knows: no `Content-Length`.
   final bool bare;
 
   /// How often the request is made, each on a new connection.
@@ -159,11 +160,42 @@ const List<Case> cases = <Case>[
   ),
   Case('HEAD of bytes', 'HEAD /bytes', status: 200, length: 0),
   Case('HEAD of a stream', 'HEAD /stream', status: 200, length: 0),
+  // The length of its GET is not known, and 0 is not it (RFC 9110, 8.6).
+  Case(
+    'HEAD of a stream without a length',
+    'HEAD /stream-chunked',
+    status: 200,
+    length: 0,
+    bare: true,
+  ),
+  Case(
+    'HEAD of a stream without a length, to a request that owes a body',
+    'HEAD /stream-chunked',
+    headers: ['Transfer-Encoding: chunked'],
+    status: 200,
+    length: 0,
+    bare: true,
+    detached: true,
+  ),
+  Case(
+    'HEAD of a stream with a negative length',
+    'HEAD /negative-length-stream',
+    status: 200,
+    length: 0,
+    bare: true,
+  ),
   Case(
     'a stream with a negative length',
     'GET /negative-length-stream',
     status: 200,
     length: 2048,
+  ),
+  Case(
+    'a stream that was taken away, of a GET',
+    'GET /stream-emptied',
+    status: 200,
+    length: 0,
+    declares: 0,
   ),
   Case(
     'no body with a negative length',
@@ -506,7 +538,11 @@ Future<void> check(Target target, Case c) async {
       if (c.bare) {
         expect(answer.wireBody, isEmpty, reason: '$answer');
         expect(answer.headers, isNot(contains('content-length')));
-        expect(answer.headers, isNot(contains('transfer-encoding')));
+        // The answer to a HEAD may name the coding of its GET, as relic_native
+        // does.
+        if (c.status != 200) {
+          expect(answer.headers, isNot(contains('transfer-encoding')));
+        }
       }
       if (c.declares case final declared?) {
         expect(answer.headers['content-length'], '$declared');

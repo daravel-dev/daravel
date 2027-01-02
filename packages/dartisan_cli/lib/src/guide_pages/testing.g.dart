@@ -41,7 +41,11 @@ const String pageTesting = r'''# Testing
   SQL of its own (`COMMIT`, also in a script; on MySQL and MariaDB a
   `CREATE TABLE` too) fails with a `StateError`, for its rows would stay.
 - Fakes: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, with
-  `assertDispatched`, `assertPushed`, ...
+  `assertDispatched`, `assertPushed`, ... `refreshDatabase` takes those of
+  `Event` and `Queue` out after every test, and those of `Mail`,
+  `Notifications`, `Broadcast`, `Storage` and `Http` (since 1.38.0) that the
+  test or a `setUp` put in; what a `setUpAll` faked stays. Without
+  `refreshDatabase`, `Http.fake()` stays until `Http.factory.restore()`.
 - Outages: `Storm` takes Redis, the database or an upstream away for a test
   ([below](#when-something-fails)).
 - Time: `freezeTime()`, `travel(duration)`, `travelTo(time)`; domain time
@@ -363,10 +367,12 @@ final client = TestClient(app, transport: .socket); // one client
 The application sees the same request either way (host `localhost`, the
 same JSON, form and multipart bytes), `actingAs`, `withSession` and the
 session and guard assertions still work, redirects are followed only with
-`followingRedirects()` and gzip bodies are not unpacked. Two things stay in process:
-`withoutExceptionHandling()` (an exception cannot cross a socket) and
-headers `HttpClient` cannot send (non-ASCII values, as in fuzzing). Under
-`refreshDatabase` the server runs inside the test's transaction. Running
+`followingRedirects()` and gzip bodies are not unpacked. `terminate()` of a
+middleware and `request.defer` callbacks have run when the call returns, and an
+error that nobody awaited fails the call if it comes before that. Two things
+stay in process: `withoutExceptionHandling()` (an exception cannot cross a
+socket) and headers `HttpClient` cannot send (non-ASCII values, as in fuzzing).
+Under `refreshDatabase` the server runs inside the test's transaction. Running
 the suite both ways in CI catches what in-process tests cannot see.
 
 ## When something fails

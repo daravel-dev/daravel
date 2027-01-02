@@ -26,3 +26,15 @@ Future<String> compileProgram(String script, Directory directory) async {
   }
   return compiled;
 }
+
+/// How a test builds the server program [script] into [directory]: what it
+/// starts it with. Compiled by [compileProgram] unless a package whose build
+/// hook has a library builds it another way.
+typedef BuildProgram = Future<List<String>> Function(
+  String script,
+  Directory directory,
+);
+
+/// The [BuildProgram] of a script without a library of its own.
+Future<List<String>> kernelProgram(String script, Directory directory) async =>
+    [Platform.resolvedExecutable, await compileProgram(script, directory)];

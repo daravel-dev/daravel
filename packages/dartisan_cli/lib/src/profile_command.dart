@@ -568,6 +568,25 @@ final class _Request {
   }
 }
 
+/// What [reach] gives. Where it fails because the application ends just then,
+/// that tells why, in [gone], and not the connection that was lost with it: its
+/// end is only heard of a moment later.
+@visibleForTesting
+Future<T> orWhyItIsGone<T>(
+  Future<T> Function() reach,
+  Future<Never> gone, {
+  Duration within = const Duration(seconds: 5),
+}) async {
+  try {
+    return await reach();
+  } on Object catch (error, stackTrace) {
+    return gone.timeout(
+      within,
+      onTimeout: () => Error.throwWithStackTrace(error, stackTrace),
+    );
+  }
+}
+
 /// The process of the application, and its VM service.
 final class _Server {
   _Server._(
@@ -644,12 +663,12 @@ final class _Server {
     try {
       final (service, isolate, bound) = await Future.any([
         gone,
-        () async {
+        orWhyItIsGone(() async {
           final service = await _connect(await uri.future);
           final bound = await port.future;
           final isolates = (await service.getVM()).isolates!;
           return (service, isolates.first.id!, bound);
-        }(),
+        }, gone),
       ]).timeout(_startLimit);
       return _Server._(root, process, own, service, isolate, bound);
     } on Object catch (error) {

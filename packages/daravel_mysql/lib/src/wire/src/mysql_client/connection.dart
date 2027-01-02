@@ -17,7 +17,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' show ClientSockets, SqlDialect;
 import 'package:daravel/database_driver.dart'
-    show BodyEnds, TransactionEffect, TransactionLevel;
+    show BodyEnds, TransactionEffect, TransactionLevel, pgNow;
 
 import '../../mysql_protocol.dart';
 import '../../exception.dart';
@@ -233,10 +233,19 @@ class MySQLConnection {
   final int _autoPreparedStmtCacheCapacity;
   final LinkedHashMap<_StmtKey, PreparedStmt> _autoPreparedStmtCache =
       LinkedHashMap();
+
+  /// Daravel: how often one of them was asked for ([PreparedStmt._used]).
+  int _stmtUses = 0;
+
+  /// Daravel: the auto-prepared statements that go next, with the number of
+  /// the last use that each had then ([_longestUnused]).
+  final ListQueue<(_StmtKey, int)> _unused = ListQueue<(_StmtKey, int)>();
+  static const _unusedPerLook = 32;
   final ListQueue<int> _deferredStmtCloseIds = ListQueue<int>();
   int _autoPreparedCacheHits = 0;
   int _autoPreparedCacheMisses = 0;
   int _autoPreparedCacheEvictions = 0;
+  int _autoPreparedCacheLooks = 0;
   int _preparesSent = 0;
 
   Map<String, String> _connectAttributes = const {};
@@ -426,6 +435,13 @@ class MySQLConnection {
   /// Daravel: how often [autoPreparedStatementCacheStats] has changed what it
   /// counts apart from the hits.
   int get prepareAttempts => _autoPreparedCacheMisses + _preparesSent;
+
+  /// Daravel: how often all auto-prepared statements were gone through to
+  /// find the ones not used for longest ([_longestUnused]).
+  int get autoPreparedCacheLooks => _autoPreparedCacheLooks;
+
+  /// Daravel: how many of those are queued to go next. Each keeps its text.
+  int get autoPreparedCacheQueued => _unused.length;
 
   AutoPreparedStatementCacheStats get autoPreparedStatementCacheStats =>
       AutoPreparedStatementCacheStats(
@@ -1007,6 +1023,17 @@ class MySQLConnection {
     bytesRead += length;
 
     while (length - offset >= 4) {
+      if (_reply case final _BufferedReply reply
+          when reply._step == _BufferedReply._columns) {
+        final passed = reply.passColumns(buffer, offset);
+        if (_state == _MySQLConnectionState.closed) {
+          return;
+        }
+        if (passed != offset) {
+          offset = passed;
+          continue;
+        }
+      }
       final start = offset + 4;
       final end = start + MySQLPacket.getPayloadLength(buffer, offset);
       if (end > length) {
@@ -1404,7 +1431,7 @@ class MySQLConnection {
           return null;
         }
         values = _StmtParams.of(this, params);
-        stmt = _knownStmt((false, query, values.key));
+        stmt = _knownStmt(_StmtKey(query, values.key));
         if (stmt == null) {
           return null;
         }
@@ -2412,18 +2439,17 @@ class MySQLConnection {
     List<dynamic> params,
   ) async {
     final values = _StmtParams.of(this, params);
-    final key = (iterable, query, values.key);
+    final key = _StmtKey(query, values.key, iterable: iterable);
     if (_knownStmt(key) case final known?) {
       return (known, values);
     }
 
     _autoPreparedCacheMisses++;
     final stmt = await _prepareMakingRoom(query, iterable);
-    _autoPreparedStmtCache[key] = stmt;
+    _autoPreparedStmtCache[key] = stmt.._used = ++_stmtUses;
 
     if (_autoPreparedStmtCache.length > _autoPreparedStmtCacheCapacity) {
-      final oldestKey = _autoPreparedStmtCache.keys.first;
-      final oldestStmt = _autoPreparedStmtCache.remove(oldestKey);
+      final oldestStmt = _autoPreparedStmtCache.remove(_longestUnused());
       if (oldestStmt != null) {
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(oldestStmt._preparedPacket.stmtID);
@@ -2433,20 +2459,55 @@ class MySQLConnection {
     return (stmt, values);
   }
 
+  /// Daravel: the key of the auto-prepared statement not used for longest.
+  ///
+  /// A look through all of them finds the next [_unusedPerLook] as well. Each
+  /// goes in its turn unless it was used since, which its number tells: every
+  /// other statement has a higher number than they had, so the first that
+  /// still has its own is the lowest of all.
+  _StmtKey _longestUnused() {
+    while (true) {
+      while (_unused.isNotEmpty) {
+        final (key, used) = _unused.removeFirst();
+        if (_autoPreparedStmtCache[key]?._used == used) {
+          return key;
+        }
+      }
+      _autoPreparedCacheLooks++;
+      final lowest = <(_StmtKey, int)>[];
+      _autoPreparedStmtCache.forEach((key, stmt) {
+        final used = stmt._used;
+        if (lowest.length == _unusedPerLook) {
+          if (used > lowest.last.$2) {
+            return;
+          }
+          lowest.removeLast();
+        }
+        var at = lowest.length;
+        while (at > 0 && lowest[at - 1].$2 > used) {
+          at--;
+        }
+        lowest.insert(at, (key, used));
+      });
+      _unused.addAll(lowest);
+    }
+  }
+
   /// Daravel: the auto-prepared statement of [key], which becomes the most
   /// recently used; null as well when it is to be prepared again for its age
   /// ([PreparedStmt._isOld]), as of [at], or now.
   PreparedStmt? _knownStmt(_StmtKey key, {int? at}) {
-    final known = _autoPreparedStmtCache.remove(key);
+    final known = _autoPreparedStmtCache[key];
     if (known == null) {
       return null;
     }
     if (known._isOld(at ?? ReadBatch.now)) {
+      _autoPreparedStmtCache.remove(key);
       _deferPreparedStmtClose(known._preparedPacket.stmtID);
       return null;
     }
     _autoPreparedCacheHits++;
-    _autoPreparedStmtCache[key] = known;
+    known._used = ++_stmtUses;
     return known;
   }
 
@@ -2526,6 +2587,7 @@ class MySQLConnection {
       _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
     }
     _autoPreparedStmtCache.clear();
+    _unused.clear();
   }
 
   void _deferPreparedStmtClose(int stmtId) {
@@ -2822,14 +2884,14 @@ class MySQLConnection {
           _autoPreparedStmtCache.isEmpty) {
         rethrow;
       }
-      final keys = _autoPreparedStmtCache.keys
-          .take((_autoPreparedStmtCache.length + 1) ~/ 2)
-          .toList(growable: false);
-      for (final key in keys) {
+      final kept = _autoPreparedStmtCache.entries.toList(growable: false)
+        ..sort((a, b) => a.value._used.compareTo(b.value._used));
+      for (final MapEntry(:key) in kept.take((kept.length + 1) ~/ 2)) {
         final stmt = _autoPreparedStmtCache.remove(key)!;
         _autoPreparedCacheEvictions++;
         _deferPreparedStmtClose(stmt._preparedPacket.stmtID);
       }
+      _unused.clear();
       return _prepare(query, iterable);
     }
   }
@@ -3050,6 +3112,7 @@ class MySQLConnection {
   /// not one that a BIGINT holds, signed or not, since a BIT takes a text for
   /// bytes: it is an int, or from 2^63 to 2^64 - 1 stays what it is.
   static Object? _normalizeParam(Object? value) {
+    if (value == null || value is String || value is num) return value;
     if (value is Uint8List) return value;
     if (value is Map || value is List || value is Set) {
       try {
@@ -3780,6 +3843,10 @@ class PreparedStmt {
   /// statement can be different: it does not know the values yet.
   ResultColumns? _columns;
 
+  /// Daravel: the number of its last use among those of all that its
+  /// connection keeps: the lowest is dropped when there is no more room.
+  int _used = 0;
+
   /// Daravel: when it was prepared, by [ReadBatch.now].
   final int _since = ReadBatch.now;
 
@@ -3863,9 +3930,28 @@ class _NamedParamConversionResult {
   const _NamedParamConversionResult(this.query, this.paramNames);
 }
 
-/// Daravel: what an auto-prepared statement is kept by: whether its rows are
-/// streamed, the SQL, and the types of the parameters.
-typedef _StmtKey = (bool, String, String);
+/// Daravel: what an auto-prepared statement is kept by: the SQL, the types of
+/// the parameters, and whether its rows are streamed.
+final class _StmtKey {
+  _StmtKey(this.query, this.types, {this.iterable = false});
+
+  final String query;
+  final String types;
+  final bool iterable;
+
+  /// Of the hashes that the texts keep: that of a record goes through the
+  /// runtime for each part.
+  @override
+  int get hashCode =>
+      (query.hashCode * 31 + types.hashCode) * 2 + (iterable ? 1 : 0);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _StmtKey &&
+      other.query == query &&
+      other.types == types &&
+      other.iterable == iterable;
+}
 
 /// Daravel: the parameters of a statement as they are sent.
 final class _StmtParams {
@@ -3889,8 +3975,13 @@ final class _StmtParams {
   /// The code of the type of each of [values].
   final Uint8List types;
 
-  /// The same as one character each.
-  late final String key = String.fromCharCodes(types);
+  /// The same as one character each: asked once, to find the statement.
+  String get key =>
+      types.length == 1 ? _ofOne[types[0]] : String.fromCharCodes(types);
+
+  /// Of a single parameter, as most reads have it.
+  static final List<String> _ofOne =
+      List.generate(256, String.fromCharCode, growable: false);
 }
 
 /// Daravel: the turn of a command on its connection.
@@ -3954,7 +4045,7 @@ final class _BufferedReply implements _Reply {
     this.query,
     this.inTransaction = false,
     this.turn,
-  });
+  }) : _result = batch == null ? Completer<IResultSet>() : null;
 
   final MySQLConnection _connection;
 
@@ -3988,8 +4079,9 @@ final class _BufferedReply implements _Reply {
   /// it.
   final _Turn? turn;
 
-  late final Completer<IResultSet> _result = Completer<IResultSet>();
-  Future<IResultSet> get future => _result.future;
+  /// Null for a part of a [batch], which has one of its own.
+  final Completer<IResultSet>? _result;
+  Future<IResultSet> get future => _result!.future;
 
   /// Whether the server has answered, or cannot any more.
   bool _isOver = false;
@@ -4021,13 +4113,13 @@ final class _BufferedReply implements _Reply {
           ._stopCommand(answered.future, given, mayKill, query)
           .then<void>((result) {
         _endTurn();
-        _result.complete(result);
+        _result!.complete(result);
       }, onError: (Object error, StackTrace stackTrace) {
         if (inTransaction && turn != null) {
           _connection._noteAfterCallback(error, stackTrace);
         }
         _endTurn();
-        _result.completeError(error, stackTrace);
+        _result!.completeError(error, stackTrace);
       });
     }
 
@@ -4065,7 +4157,7 @@ final class _BufferedReply implements _Reply {
     }
     _endLimit();
     _endTurn();
-    _result.complete(_first);
+    _result!.complete(_first);
   }
 
   @override
@@ -4092,7 +4184,7 @@ final class _BufferedReply implements _Reply {
       }
     }
     _endTurn();
-    _result.completeError(error, stackTrace);
+    _result!.completeError(error, stackTrace);
   }
 
   // The steps of a reply.
@@ -4133,7 +4225,7 @@ final class _BufferedReply implements _Reply {
       case _rows:
         if (isEof) {
           _addRows();
-          _endResult(_eof(buffer, start, end).statusFlags);
+          _endResult(_statusOf(buffer, start, end));
         } else if (head == 0xff) {
           // It can end a result after some rows: an error raised while a row
           // is computed.
@@ -4154,18 +4246,10 @@ final class _BufferedReply implements _Reply {
         }
       case _columns:
         final columns = _columnsReader!.add(buffer, start, end);
-        if (columns != null) {
-          _resultColumns = columns;
-          _collector =
-              wanted?.collect?.call(columns, wanted!.known, binary: binary);
-          if (_collector == null) {
-            binary ? _binaryRows = [] : _textRows = [];
-          }
-          _step = _columnsEnd;
-        }
+        if (columns != null) _described(columns);
       case _columnsEnd:
         if (isEof) {
-          _eof(buffer, start, end);
+          _statusOf(buffer, start, end);
           _step = _rows;
         } else if (head == 0xff) {
           _refuse(buffer, start, end);
@@ -4198,8 +4282,38 @@ final class _BufferedReply implements _Reply {
     }
   }
 
-  static MySQLPacketEOF _eof(Uint8List buffer, int start, int end) =>
-      MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end));
+  /// Passes over the descriptions of all columns, when they are in [buffer]
+  /// from [offset] on, and the same as the last time. Gives where they end, or
+  /// [offset]: then [read] takes them one after the other.
+  int passColumns(Uint8List buffer, int offset) {
+    final end = _columnsReader!.pass(buffer, offset);
+    if (end != offset) {
+      try {
+        _described(_columnsReader!.known);
+      } catch (e) {
+        fail(e, StackTrace.current);
+        _connection._forceClose();
+      }
+    }
+    return end;
+  }
+
+  void _described(ResultColumns columns) {
+    _resultColumns = columns;
+    _collector = wanted?.collect?.call(columns, wanted!.known, binary: binary);
+    if (_collector == null) {
+      binary ? _binaryRows = [] : _textRows = [];
+    }
+    _step = _columnsEnd;
+  }
+
+  /// The status flags of an EOF packet, which begins with 0xfe and has fewer
+  /// than 9 bytes: behind them and the number of the warnings.
+  static int _statusOf(Uint8List buffer, int start, int end) => end - start < 5
+      // It says what is wrong with it.
+      ? MySQLPacketEOF.decode(Uint8List.sublistView(buffer, start, end))
+          .statusFlags
+      : buffer[start + 3] | buffer[start + 4] << 8;
 
   void _refuse(Uint8List buffer, int start, int end) {
     final packet =
@@ -4217,7 +4331,7 @@ final class _BufferedReply implements _Reply {
     if (batch == null) {
       stmt?._columns = columns;
     }
-    final count = BigInt.from(columns.packets.length);
+    final count = columns.count;
     final IResultSet result = binary
         ? PreparedStmtResultSet._(
             resultSetPacket: MySQLPacketBinaryResultSet(
@@ -4482,8 +4596,7 @@ final class ReadBatch implements _Reply {
   ReadBatch._(this._connection);
 
   /// The clock of [BatchedRead.begun], in microseconds.
-  static int get now => _clock.elapsedMicroseconds;
-  static final Stopwatch _clock = Stopwatch()..start();
+  static int get now => pgNow();
 
   final MySQLConnection _connection;
   final List<BatchedRead> _reads = [];
@@ -4516,7 +4629,7 @@ final class ReadBatch implements _Reply {
   bool add(BatchedRead read) {
     final values = _StmtParams.of(_connection, read.params);
     final stmt =
-        _connection._knownStmt((false, read.query, values.key), at: _since);
+        _connection._knownStmt(_StmtKey(read.query, values.key), at: _since);
     if (stmt == null ||
         stmt._columns == null ||
         stmt.numOfParams != read.params.length) {

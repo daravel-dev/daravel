@@ -64,6 +64,43 @@ Future<void> _endBoth((int, List<SocketDirection>) of) async {
   directions.forEach(socket.shutdown);
 }
 
+/// Writes until its only socket takes no more, closes it as the peer says
+/// something, and is busy until there is a file at the path it is given: then
+/// the peer has read what the system had. Then it says one thing more, for a
+/// socket that is gone. Tells how much was taken, when the socket is closed,
+/// and whether the core held the isolate then and once the next turn is over.
+Future<void> _closeAndSpeak((int, SendPort, String) at) async {
+  final (port, told, path) = at;
+  final core = NativeCore.instance!;
+  final socket = await CoreSocket.connect(core, '127.0.0.1', port);
+  socket.listen((event) {
+    if (event != RawSocketEvent.read) return;
+    unawaited(socket.close());
+    told.send('closed');
+    final waited = Stopwatch()..start();
+    while (!File(path).existsSync()) {
+      if (waited.elapsed > const Duration(seconds: 20)) {
+        return told.send('The peer did not read.');
+      }
+      sleep(const Duration(milliseconds: 5));
+    }
+    final before = core.holdsIsolate;
+    core.shutdownSocket(0);
+    scheduleMicrotask(() => told.send((before, core.holdsIsolate)));
+  });
+  var taken = 0;
+  // Once is not enough: the buffers of the system grow for a while, and would
+  // take what the socket has left.
+  for (var refused = 0; ;) {
+    final n = socket.write(Uint8List(1 << 18));
+    taken += n;
+    refused = n == 0 ? refused + 1 : 0;
+    if (refused == 10) break;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  told.send(taken);
+}
+
 /// Opens a core for which there is no memory, and has nothing more to do.
 void _openWithoutRoom(SendPort told) {
   try {
@@ -230,6 +267,44 @@ void main() {
       await ended.first.timeout(_soon);
     });
   }
+
+  test('a closed socket whose end comes with the turn that is taken at once '
+      'holds no isolate from then on', () async {
+    // Its end may come to nobody else: the helper thread says nothing of what
+    // a turn has taken before it looked.
+    final told = ReceivePort();
+    final heard = StreamIterator(told);
+    final ended = ReceivePort();
+    final folder = await Directory.systemTemp.createTemp('daravel_drained_');
+    addTearDown(() => folder.delete(recursive: true));
+    final drained = File('${folder.path}/drained');
+    await Isolate.spawn(_closeAndSpeak, (
+      database.port,
+      told.sendPort,
+      drained.path,
+    ), onExit: ended.sendPort);
+    expect(await connections.moveNext(), isTrue);
+    await heard.moveNext();
+    final taken = heard.current as int;
+    connections.current.write('x');
+    await heard.moveNext();
+    expect(heard.current, 'closed');
+    // The rest is with the socket, which gives it to the system in a turn.
+    var left = taken - (256 << 10);
+    if (left <= 0) drained.createSync();
+    connections.current.listen((bytes) {
+      if (left > 0 && (left -= bytes.length) <= 0) drained.createSync();
+    });
+    await heard.moveNext();
+    // On macOS the system may have taken the rest before the close: the end is
+    // known at once then.
+    expect(
+      heard.current,
+      Platform.isMacOS ? anyOf((true, false), (false, false)) : (true, false),
+    );
+    await ended.first.timeout(_soon);
+    told.close();
+  });
 
   test(
     'an isolate that just ends closes its connections and its server',

@@ -126,6 +126,23 @@ void main() {
     }),
   );
 
+  test('stats and the page say that the application is down', () async {
+    await boot({
+      'APP_MAINTENANCE_DRIVER': 'cache',
+      'APP_MAINTENANCE_STORE': 'memory',
+    });
+    // Before the state is read: it is kept for a second.
+    await app.maintenanceMode.activate(
+      MaintenanceModeDriver.payload(except: const ['horizon*']),
+    );
+    final response = await client.get('/horizon/api/stats');
+    expect(response.status, 200, reason: response.body);
+    expect(response.jsonMap['down'], isTrue);
+    expect(response.jsonMap['status'], 'inactive', reason: 'as Laravel has it');
+    final page = await client.get('/horizon');
+    expect(page.body, contains("s.status+(s.down?' (down)':"));
+  });
+
   test('stats: Laravel Horizon\'s fields', () async {
     await boot();
     await record('c1', 'completed');
@@ -134,6 +151,7 @@ void main() {
     expect(response.status, 200, reason: response.body);
     final stats = response.jsonMap;
     expect(stats['status'], 'inactive');
+    expect(stats['down'], isFalse);
     expect(stats['jobsPerMinute'], 2);
     expect(stats['recentJobs'], 2);
     expect(stats['failedJobs'], 1);
@@ -393,6 +411,38 @@ void main() {
       contains('still in the queue [a]'),
     );
     expect((await client.get('/horizon/api/jobs/failed/x1')).status, 200);
+  });
+
+  test("a failed job of Laravel's on a connection that is not shared: retry "
+      'answers 409 and retry-all skips it, both with the command that retries '
+      'it', () async {
+    await boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'sqs',
+        queue: 'a',
+        payload: jsonEncode({
+          'uuid': 'l1',
+          'displayName': r'App\Jobs\SendInvoice',
+          'job': r'Illuminate\Queue\CallQueuedHandler@call',
+          'data': {
+            'commandName': r'App\Jobs\SendInvoice',
+            'command': r'O:20:"App\Jobs\SendInvoice":0:{}',
+          },
+        }),
+        exception: 'RuntimeException',
+      ),
+    );
+    final one = await client.post('/horizon/api/jobs/retry/l1');
+    expect(one.status, 409);
+    expect(one.jsonMap['message'], contains('`php artisan queue:retry l1`'));
+    final all = (await client.post('/horizon/api/jobs/retry-all')).jsonMap;
+    expect(all['retried'], 0);
+    expect(
+      ((all['skipped']! as List).single as Map)['reason'],
+      contains('`php artisan queue:retry l1`'),
+    );
+    expect((await client.get('/horizon/api/jobs/failed/l1')).status, 200);
   });
 
   test('retry-all: at most 1000 a request, continued with after and up_to; '

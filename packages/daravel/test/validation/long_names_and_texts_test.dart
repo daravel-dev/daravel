@@ -266,14 +266,16 @@ void main() {
     }
 
     test('is read again by a rule that reads it in another way', () async {
-      // The one asks for its number, the other for its length.
+      // The one asks for its number, the other for its length. A number is
+      // shown as it was sent, as Laravel's `getSize` gives it.
+      final other = '${'0' * 70}5';
       expect(
         await Validator(
-          {'other': '${'0' * 70}5', 'number': 3, 'text': 'x' * 20},
+          {'other': other, 'number': 3, 'text': 'x' * 20},
           {'number': 'numeric|gt:other', 'text': 'string|gt:other'},
         ).run(),
         {
-          'number': ['The number field must be greater than 5.'],
+          'number': ['The number field must be greater than $other.'],
           'text': ['The text field must be greater than 71 characters.'],
         },
       );

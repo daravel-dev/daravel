@@ -6,9 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -28,6 +29,16 @@ void main() {
   });
   tearDownAll(() => deleteTempDirectory(programs));
 
+  sideBySide(
+    'a process whose boot never ends',
+    atOnce: 3,
+    (cases) => replaced(cases, () => program),
+  );
+}
+
+void replaced(Cases cases, String Function() program) {
+  final Cases(:test) = cases;
+
   Future<_Server> start({String? hang}) async {
     final directory = await Directory.systemTemp.createTemp('daravel_hang_');
     final port = await freePort(6);
@@ -35,7 +46,7 @@ void main() {
     if (hang != null) {
       server.write('hang', hang);
     }
-    await server.start(program);
+    await server.start(program());
     addTearDown(server.kill);
     return server;
   }
@@ -272,6 +283,9 @@ final class _Server {
       // No IOException: macOS says so of a connection that was reset.
       return null;
     } on SocketException {
+      return null;
+    } on HttpException {
+      // One that was reset once the request was out.
       return null;
     } finally {
       client.close(force: true);

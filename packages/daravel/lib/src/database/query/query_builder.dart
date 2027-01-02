@@ -22,6 +22,7 @@ import 'paginator.dart';
 import 'query_ast.dart';
 import 'query_grammar.dart';
 import 'sql_tokens.dart';
+import 'write_texts.dart';
 
 /// The type of [QueryBuilder.absent].
 final class _Absent {
@@ -95,9 +96,13 @@ final class QueryBuilder implements Subquery {
   /// The dialect of the connection the query runs on, read from its
   /// configuration; null for a driver Daravel does not name.
   @internal
-  SqlDialect? get dialect {
+  SqlDialect? get dialect => dialectIn(_db, _connection);
+
+  /// [dialect] of the queries on [connection] of [db].
+  @internal
+  static SqlDialect? dialectIn(DatabaseManager db, [String? connection]) {
     try {
-      return _db.dialectOf(_connection);
+      return db.dialectOf(connection);
     } on UnsupportedError {
       return null;
     }
@@ -182,9 +187,10 @@ final class QueryBuilder implements Subquery {
   QueryBuilder select(List<Object> columns) {
     // Copied first: it may be the list of this query.
     final selected = [for (final column in columns) _kept(column)];
-    _ast.columns
-      ..clear()
-      ..addAll(selected);
+    _ast
+      ..isRelationsOwn = false
+      ..columns.clear()
+      ..columns.addAll(selected);
     return this;
   }
 
@@ -1328,10 +1334,33 @@ final class QueryBuilder implements Subquery {
   Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
 
   /// [get] of a builder no caller holds.
-  Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
-    final executor =
-        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
-    // An eager load's limit per parent (ModelQuery.getPerParent).
+  Future<List<Map<String, Object?>>> _get({bool positional = false}) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as nearly every read is.
+    final QueryExecutor? ready;
+    try {
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && _ast.groupLimit == null) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileSelect(_ast);
+        return positional
+            ? ColumnSelect.run(ready, compiled.sql, compiled.bindings)
+            : ready.select(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    return _getInSteps(ready, positional: positional);
+  }
+
+  /// [_get] of a query with a limit per parent, or whose connection has to be
+  /// opened: [ready] is null.
+  Future<List<Map<String, Object?>>> _getInSteps(
+    QueryExecutor? ready, {
+    required bool positional,
+  }) async {
+    final executor = ready ?? await _db.executor(_connection);
+    // An eager load's limit per parent (ModelQuery.readPerParent).
     final grouped = _ast.groupLimit != null;
     if (grouped) {
       await _requireWindowFunctions(executor);
@@ -1491,7 +1520,17 @@ final class QueryBuilder implements Subquery {
   /// argument (`q.value<String>('title')`). `final title = await
   /// q.value('title');` gives it none.
   Future<T?> value<T>(Object column) async {
-    final row = await clone().select([columnName(column, 'column')]).first();
+    final name = columnName(column, 'column');
+    // As it is now, for the second query too.
+    final query = clone().limit(1);
+    if (_readsSelected([name])) {
+      final row = (await query._get()).firstOrNull;
+      final key = _nameInRow(name);
+      if (row == null || row.containsKey(key)) {
+        return row?[key] as T?;
+      }
+    }
+    final row = (await query.select([name])._get()).firstOrNull;
     return row?.values.first as T?;
   }
 
@@ -1505,22 +1544,127 @@ final class QueryBuilder implements Subquery {
 
   Future<Object> _pluck(String column, String? key) async {
     final value = _namedPath(column, 'pluck_value');
-    final by = key == null ? null : _namedPath(key, 'pluck_key');
-    final rows = await clone().select([value, ?by])._get();
     final columnName = _nameInRow(value);
-    if (by == null) {
+    var by = key == null ? null : _namedPath(key, 'pluck_key');
+    if (by != null &&
+        _nameInRow(by) == columnName &&
+        _withTable(by) != _withTable(value)) {
+      // The rows would have one name for both (`posts.id`, `users.id`).
+      final other = columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key';
+      by = '${by.split(_as).first.trim()} as $other';
+    }
+    // As it is now, for the second query too.
+    final query = clone();
+    var isSelected = _readsSelected([value, ?by]);
+    if (!isSelected && by != null && _selectsAlias(value, beside: by)) {
+      // The rows have another column under the name of the key, and [value] is
+      // nowhere but in this select: the key is asked for beside it once more.
+      by = '$by as ${columnName == 'pluck_key' ? 'pluck_by' : 'pluck_key'}';
+      query.addSelect([by]);
+      isSelected = true;
+    }
+    final keyName = by == null ? null : _nameInRow(by);
+    List<Map<String, Object?>>? rows;
+    if (isSelected) {
+      rows = await query._get();
+      if (rows.isNotEmpty &&
+          !(rows.first.containsKey(columnName) &&
+              (keyName == null || rows.first.containsKey(keyName)))) {
+        rows = null;
+      }
+    }
+    rows ??= await query.select([value, ?by])._get();
+    if (keyName == null) {
       return [for (final row in rows) row[columnName]];
     }
-    final keyName = _nameInRow(by);
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
 
-  /// [column] as [name] when it is a JSON path (`meta->lang`) without an
-  /// alias: each database names the column of a path in its own way.
-  static String _namedPath(String column, String name) =>
-      column.contains('->') && !_as.hasMatch(column)
+  /// Whether [select] gives something the alias [name], and has the column
+  /// [beside], written with its table, which has another name.
+  bool _selectsAlias(String name, {required String beside}) {
+    final dot = beside.lastIndexOf('.');
+    final column = beside.substring(dot + 1);
+    if (dot < 0 ||
+        column.toLowerCase() == name.toLowerCase() ||
+        _ast.unions.isNotEmpty ||
+        !_readsSelected([name])) {
+      return false;
+    }
+    final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
+    return selected.isAlias(name) &&
+        (selected.sources[beside] == column ||
+            selected.wildcards.contains(beside.substring(0, dot)));
+  }
+
+  /// Whether [select] names one of [columns], and gives the others with it:
+  /// then [pluck] and [value] read its rows, as Laravel does, for it may be
+  /// the alias of an expression (`count(*) as n`). Otherwise [columns] are
+  /// selected in its place. So is one with its table when the rows have its
+  /// name for another column as well, which Laravel would give.
+  bool _readsSelected(List<String> columns) {
+    if (_ast.columns.isEmpty) {
+      return false;
+    }
+    final selected = Projection(_ast.columns, _ast.tableName, dialect: dialect);
+    var isNamed = false;
+    for (final column in columns) {
+      final bool isListed;
+      if (column.contains('->') || _as.hasMatch(column)) {
+        // Of two entries with one name the rows have the later.
+        final at = _ast.columns.lastIndexOf(column);
+        isListed = at >= 0;
+        if (!isListed ||
+            (at + 1 < _ast.columns.length &&
+                Projection(
+                  _ast.columns.sublist(at + 1),
+                  _ast.tableName,
+                  dialect: dialect,
+                ).mayName(_nameInRow(column)))) {
+          return false;
+        }
+      } else if (column.contains('.')) {
+        isListed = selected.sources.containsKey(column);
+        if (!selected.holdsAlone(column, hasJoins: _ast.joins.isNotEmpty)) {
+          return false;
+        }
+      } else {
+        isListed = selected.outputs.contains(column);
+        if (!isListed && selected.wildcards.isEmpty) {
+          return false;
+        }
+      }
+      isNamed = isNamed || isListed || !_ast.isRelationsOwn;
+    }
+    return isNamed;
+  }
+
+  /// Whether the rows have [column], written with its table, under its name for
+  /// certain: what a scope selects under the same name may be another column.
+  @internal
+  bool showsColumn(String column) => Projection(
+    _ast.columns.isEmpty ? const ['*'] : _ast.columns,
+    _ast.tableName,
+    dialect: dialect,
+  ).holdsAlone(column, hasJoins: _ast.joins.isNotEmpty);
+
+  /// [column] as [name] when it is a JSON path (`meta->lang`), or the number of
+  /// a row in SQLite, without an alias: each database names the column of a path
+  /// in its own way, and SQLite that number by the key of the table.
+  String _namedPath(String column, String name) =>
+      (column.contains('->') ||
+              Projection.rowNumber.hasMatch(column) &&
+                  dialect == SqlDialect.sqlite) &&
+          !_as.hasMatch(column)
       ? '$column as $name'
       : column;
+
+  /// [column] with the table of this query before it unless it names one, and
+  /// without its alias.
+  String _withTable(String column) {
+    final path = column.split(_as).first.trim();
+    return path.contains('.') ? path : '${_ast.tableName}.$path';
+  }
 
   /// What a row calls [column]: its alias, or its name without the table.
   static String _nameInRow(String column) {
@@ -1556,6 +1700,41 @@ final class QueryBuilder implements Subquery {
   /// group; [paginate] tells the number of groups.
   Future<int> count([Object column = '*']) async =>
       (_numeric(await _aggregate('count', column)) ?? 0).toInt();
+
+  /// `where(column, value)`, and `where(except, '<>', excepted)` where [except]
+  /// is given, `.count()` on [table] of [db]: what `exists` and `unique` ask
+  /// with every request, without a query made for it. The rows are for
+  /// [countIn]. The values are texts or numbers.
+  @internal
+  static Future<List<Map<String, Object?>>> countRowsWith(
+    DatabaseManager db,
+    String table,
+    String column,
+    Object value, [
+    String? except,
+    Object? excepted,
+  ]) {
+    Future<List<Map<String, Object?>>> ask(QueryExecutor executor) {
+      final dialect = executor.dialect;
+      final sql = WriteTexts.of(dialect).count(table, column, except, () {
+        final query = QueryBuilder(db, table)..where(column, value);
+        if (except != null) {
+          query.where(except, '<>', excepted);
+        }
+        query._ast.aggregate = const AggregateClause('count', '*');
+        return QueryGrammar.forDialect(dialect).compileSelect(query._ast).sql;
+      })!;
+      return executor.select(sql, [value, if (except != null) excepted]);
+    }
+
+    final ready = db.readyExecutor();
+    return ready == null ? db.executor().then(ask) : ask(ready);
+  }
+
+  /// The count in the [rows] of [countRowsWith].
+  @internal
+  static int countIn(List<Map<String, Object?>> rows) =>
+      rows.isEmpty ? 0 : (_numeric(rows.first['aggregate']) ?? 0).toInt();
 
   /// The sum of [column], `0` without rows (Laravel's `sum`: `$result ?: 0`).
   ///
@@ -2486,22 +2665,74 @@ final class QueryBuilder implements Subquery {
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
-  }) async {
-    _refuseConditions('insertGetId');
+  }) {
+    // Without a future of its own on a connection that is open, as in
+    // [insertInto].
+    final QueryExecutor? ready;
+    try {
+      _refuseConditions('insertGetId');
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && ready.dialect != SqlDialect.sqlite) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileInsertGetId(_ast.table, row, _ast.ownColumn(idColumn));
+        return ready.insertGetId(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future<Object?>.error(error, stack);
+    }
+    return _insertGetId(ready, row, idColumn);
+  }
+
+  /// [insertGetId] into [table] of [db], for a model: without a query made for
+  /// it, on a connection that is open.
+  @internal
+  static Future<Object?> insertInto(
+    DatabaseManager db,
+    String table,
+    Map<String, Object?> row, {
+    required String idColumn,
+    String? connection,
+  }) {
+    final QueryExecutor? ready;
+    try {
+      ready = db.readyExecutor(connection);
+      if (ready != null &&
+          ready.dialect != SqlDialect.sqlite &&
+          !idColumn.contains('.')) {
+        final compiled = QueryGrammar.forDialect(ready.dialect)
+            .compileInsertGetId(table, row, idColumn);
+        return ready.insertGetId(compiled.sql, compiled.bindings);
+      }
+    } catch (error, stack) {
+      return Future<Object?>.error(error, stack);
+    }
+    return QueryBuilder(
+      db,
+      table,
+      connection: connection,
+    )._insertGetId(ready, row, idColumn);
+  }
+
+  /// [insertGetId] on SQLite, or on a connection that has to be opened:
+  /// [ready] is null.
+  Future<Object?> _insertGetId(
+    QueryExecutor? ready,
+    Map<String, Object?> row,
+    String idColumn,
+  ) async {
     // As they are now: the caller may change both while this waits.
     final table = _ast.table;
     final id = _ast.ownColumn(idColumn);
-    final ready = _db.readyExecutor(_connection);
     // SQLite may be asked a second time.
     final again = ready?.dialect == SqlDialect.sqlite && !row.containsKey(id);
     final written = ready == null || again ? _copyOf(row) : row;
     final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(table, written, id);
-    if (!grammar.supportsReturning) {
+    if (executor.dialect != SqlDialect.sqlite) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
-    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
+    if (written.containsKey(id)) {
       final rows = await executor.select(compiled.sql, compiled.bindings);
       return rows.firstOrNull?.values.first;
     }
@@ -2631,14 +2862,18 @@ final class QueryBuilder implements Subquery {
   /// On PostgreSQL such a write is two statements in a transaction (inside
   /// an open one, a savepoint): the first locks the rows, the second writes
   /// them.
-  Future<int> update(Map<String, Object?> values) {
-    final query = _ast.clone();
-    final written = {...values};
-    return _write(
-      query,
-      (grammar, locked) => grammar.compileUpdateOf(locked, query, written),
-    );
-  }
+  Future<int> update(Map<String, Object?> values) =>
+      _update(_ast.clone(), {...values});
+
+  /// [update] for the models: of a builder and with [values] that nobody else
+  /// holds, so neither is copied.
+  @internal
+  Future<int> updateHeld(Map<String, Object?> values) => _update(_ast, values);
+
+  Future<int> _update(QueryAst query, Map<String, Object?> values) => _write(
+    query,
+    (grammar, locked) => grammar.compileUpdateOf(locked, query, values),
+  );
 
   /// Runs the write of [query] that [compile] gives, after the statement
   /// that locks its rows where there is one. [query] is a copy: the caller's
@@ -2648,9 +2883,32 @@ final class QueryBuilder implements Subquery {
     CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
     compile, {
     bool delete = false,
+  }) {
+    // Without a future of its own for one statement on a connection that is
+    // open, as each save of a model is.
+    final QueryExecutor? ready;
+    try {
+      ready = _db.readyExecutor(_connection);
+      if (ready != null && !QueryGrammar.isNarrowed(query)) {
+        final write = compile(QueryGrammar.forDialect(ready.dialect), null);
+        return ready.execute(write.sql, write.bindings);
+      }
+    } catch (error, stack) {
+      return Future<int>.error(error, stack);
+    }
+    return _writeInSteps(ready, query, compile, delete: delete);
+  }
+
+  /// [_write] of a query that may need more than one statement, or whose
+  /// connection has to be opened: [ready] is null.
+  Future<int> _writeInSteps(
+    QueryExecutor? ready,
+    QueryAst query,
+    CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
+    compile, {
+    required bool delete,
   }) async {
-    final executor =
-        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
+    final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
     final write = compile(grammar, null);

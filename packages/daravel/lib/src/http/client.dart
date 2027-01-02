@@ -23,6 +23,7 @@ import 'headers.dart';
 import 'http_exceptions.dart' show HttpException;
 import 'request.dart' show Request;
 import 'response.dart' show Response;
+import 'unzipped.dart';
 
 /// Outgoing HTTP requests, like Laravel's `Http` facade:
 ///
@@ -276,7 +277,8 @@ final class HttpClientFactory {
     io.HttpClient Function()? clientFactory,
     math.Random? random,
     Future<void> Function(Duration wait)? sleep,
-  }) : _clientFactory = clientFactory ?? io.HttpClient.new,
+  }) : _clientFactory = clientFactory ?? _plainClient,
+       _unzips = clientFactory == null,
        _random = random ?? math.Random(),
        _sleep = sleep ?? _delay;
 
@@ -286,6 +288,14 @@ final class HttpClientFactory {
   static Future<void> _delay(Duration wait) => Future<void>.delayed(wait);
 
   final io.HttpClient Function() _clientFactory;
+
+  /// Whether the client gives the answers as they were sent, to be
+  /// uncompressed here ([Unzipped]).
+  final bool _unzips;
+
+  static io.HttpClient _plainClient() =>
+      io.HttpClient()..autoUncompress = false;
+
   io.HttpClient? _client;
   HttpFake? _fake;
   bool _preventStray = false;
@@ -316,6 +326,40 @@ final class HttpClientFactory {
     _fake = null;
     _preventStray = false;
     breakers.clear();
+  }
+
+  /// Remembers the fake in place, its stubs, how far a [ResponseSequence] of
+  /// them has come, what the fake has recorded and [preventStrayRequests]; the
+  /// returned function puts them back. A fake that
+  /// goes takes the failures with it that [PendingRequest.breaker] counted
+  /// (`refreshDatabase` of `daravel_test`).
+  @internal
+  void Function() hold() {
+    final fake = _fake;
+    final stubs = {...?fake?._stubs};
+    final putBack = [
+      for (final sequence in stubs.values.whereType<ResponseSequence>().toSet())
+        sequence._hold(),
+    ];
+    final recorded = [...?fake?.recorded];
+    final preventStray = _preventStray;
+    return () {
+      if (_fake != null) {
+        breakers.clear();
+      }
+      // A second fake() adds its stubs to the fake that is there.
+      fake?._stubs
+        ?..clear()
+        ..addAll(stubs);
+      for (final sequence in putBack) {
+        sequence();
+      }
+      fake?.recorded
+        ?..clear()
+        ..addAll(recorded);
+      _fake = fake;
+      _preventStray = preventStray;
+    };
   }
 
   final List<({String pattern, Uri to, Object id})> _diversions = [];
@@ -555,9 +599,10 @@ final class HttpClientFactory {
       final followed = <(Uri, bool)>[];
       while (followRedirects && incoming.isRedirect) {
         redirected?.call();
-        // To its end, so that the connection can be used again.
+        // To its end, so that the connection can be used again. What it says is
+        // of no interest.
         await _readBody(
-          _decoded(incoming),
+          _unzips ? incoming : _decoded(incoming),
           restFor(incoming),
           null,
           request.url,
@@ -884,13 +929,21 @@ final class HttpClientFactory {
   /// The body of [incoming]. One that is not compressed as its
   /// `Content-Encoding` says fails with a [FormatException] in dart:io: it is
   /// a failure of the server like any other, as in Laravel.
-  static Stream<List<int>> _decoded(io.HttpClientResponse incoming) =>
-      incoming.handleError(
-        (Object _) => throw const io.HttpException(
-          'The body is not compressed as its Content-Encoding says',
-        ),
-        test: (error) => error is FormatException,
-      );
+  Stream<List<int>> _decoded(io.HttpClientResponse incoming) {
+    final isZipped =
+        _unzips &&
+        incoming.compressionState ==
+            io.HttpClientResponseCompressionState.compressed;
+    final body = isZipped
+        ? Stream<List<int>>.eventTransformed(incoming, Unzipped.new)
+        : incoming;
+    return body.handleError(
+      (Object _) => throw const io.HttpException(
+        'The body is not compressed as its Content-Encoding says',
+      ),
+      test: (error) => error is FormatException,
+    );
+  }
 
   /// Closes the connection of a response whose body nobody listens to.
   static void _closeUnread(io.HttpClientResponse incoming) => unawaited(
@@ -2194,6 +2247,18 @@ final class ResponseSequence {
   /// Whether every response was used.
   bool get isEmpty => _responses.isEmpty;
 
+  /// Remembers what is left; the returned function puts it back.
+  void Function() _hold() {
+    final left = [..._responses];
+    final whenEmpty = _whenEmpty;
+    return () {
+      _responses
+        ..clear()
+        ..addAll(left);
+      _whenEmpty = whenEmpty;
+    };
+  }
+
   /// The next response; throws when there is none left.
   ClientResponse next() {
     if (_responses.isNotEmpty) {
@@ -2393,21 +2458,43 @@ final class _FileSink implements _Sink {
     final temp = io.File(
       '${file.path}.${_random.nextInt(1 << 32).toRadixString(36)}.part',
     );
-    final out = temp.openWrite();
+    // Not openWrite(), as in `LocalDisk`: its sink says it is closed when the
+    // body fails before the file is open, and the file is there after that.
+    final out = await temp.open(mode: io.FileMode.write);
+    final chunks = StreamIterator(body);
     try {
-      await out.addStream(body);
+      while (await chunks.moveNext()) {
+        await out.writeFrom(chunks.current);
+      }
       await out.close();
       await temp.rename(file.path);
     } on Object {
+      chunks.cancel().ignore();
       try {
         await out.close();
       } on Object {
-        // Already closed by the failure.
+        // Closed already, or it cannot be.
       }
-      if (await temp.exists()) {
-        await temp.delete();
-      }
+      await _discard(temp);
       rethrow;
+    }
+  }
+
+  /// Deletes [temp]; the failure before it is what the caller hears of.
+  /// Windows refuses while a virus scanner has the file open.
+  static Future<void> _discard(io.File temp) async {
+    for (var pause = 50; ; pause *= 2) {
+      try {
+        await temp.delete();
+        return;
+      } on io.PathNotFoundException {
+        return;
+      } on Object {
+        if (pause > 400) {
+          return;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: pause));
     }
   }
 }

@@ -81,8 +81,9 @@ side own the schema while both run:
   run against the shared database. Daravel's `bootstrap/migrations.dart`
   still builds the schema for its own tests and local databases, so mirror
   the Laravel tables there. Migration names only match where Daravel uses
-  Laravel's (`0001_01_01_000001_create_cache_table`, `..._create_jobs_table`);
-  others, such as a `users` migration or the Sanctum migration that
+  Laravel's (`0001_01_01_000001_create_cache_table`, `..._create_jobs_table`,
+  which under Laravel 10 and older have other names, but keep the tables they
+  find); others, such as a `users` migration or the Sanctum migration that
   `php artisan install:api` publishes with a fresh timestamp, would be
   treated as pending and fail on the existing tables. Never run
   `dartisan migrate:fresh` or `migrate:reset` there: they drop or roll back
@@ -125,6 +126,13 @@ diff laravel.internal.json daravel.internal.json
 
 In Daravel's tests, the matchers from `package:daravel_test/conformance.dart`
 assert the Laravel shapes directly.
+
+Where an answer can still be another one, the reference says so: for
+[rules](validation.md#where-daravel-differs-from-laravel), for
+[models](orm.md#differences-from-laravel) and for
+[JSON columns](database.md#json-columns). Look there first for an endpoint that
+returns rows without a model, has `exclude_if` in front of a rule that names the
+same field, or gives an eager load a constraint with `orWhere`.
 
 ## 4. Route it at the proxy
 
@@ -219,7 +227,12 @@ multipart `POST` to a path that has a `PUT`, `PATCH` or `DELETE` route in
 Daravel is read whole to find its `_method`, also when it then goes to
 Laravel. A `bodyLimit` of those routes counts for it (the largest one), so an
 upload to Laravel above it gets `413`. With `middleware.methodOverride = false`
-it streams too, up to `HTTP_MAX_BODY`, and `_method` is no longer read. Laravel receives the client's address in
+it streams too, up to `HTTP_MAX_BODY`, and `_method` is no longer read.
+A global middleware of your own that reads a multipart form (`request.all()`) or
+`request.bodyStream()` uses the body up: such a request does not go on to Laravel, but
+is a `500` whose cause is in the log (since 1.38.0). Have it call `await request.bytes()`
+first, which keeps the body in memory, or pass over the paths of Laravel; a JSON body
+goes on as it came. Laravel receives the client's address in
 `X-Forwarded-For`, `-Proto`, `-Host` and `-Port`, so trust Daravel in its
 `TrustProxies` middleware (`$middleware->trustProxies(at: '127.0.0.1')`).
 If Laravel does not answer, the client gets 502; if it is too slow

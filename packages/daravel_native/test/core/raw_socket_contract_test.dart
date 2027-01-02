@@ -448,9 +448,10 @@ void unixConnects(Connect connect) {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(isThere, isFalse);
     final peers = <RawSocket>[];
-    final got = Completer<Uint8List?>();
+    final (all, got) = (Completer<void>(), Completer<Uint8List?>());
     server.listen((peer) {
       peers.add(peer);
+      if (peers.length == 7) all.complete();
       peer.listen((event) {
         if (event == RawSocketEvent.read) got.complete(peer.read());
       });
@@ -458,6 +459,8 @@ void unixConnects(Connect connect) {
     final sockets = await Future.wait(next);
     sockets.first.write([1, 2, 3]);
     expect(await got.future, [1, 2, 3]);
+    // The server may take the last of them after it has read from the first.
+    await all.future.timeout(const Duration(seconds: 10), onTimeout: () {});
     expect(peers, hasLength(7));
     for (final socket in [...before, ...sockets, ...peers]) {
       await socket.close();

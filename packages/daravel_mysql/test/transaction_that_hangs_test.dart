@@ -3,8 +3,9 @@ import 'dart:async';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/database_driver.dart' show SavepointExecutor, SeenEnds;
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../../daravel/test/support/side_by_side.dart';
 import 'support/fake_mysql.dart';
 
 /// A server for [driver], which has one connection and a second for a
@@ -42,7 +43,10 @@ Future<Object?> _errorOf(Future<Object?> work, {int seconds = 12}) => work
     .timeout(Duration(seconds: seconds), onTimeout: () => 'no end');
 
 /// A server that stops answering without closing the connection.
-void main() {
+void main() => sideBySide('a transaction that hangs', atOnce: 6, transactions);
+
+void transactions(Cases cases) {
+  final Cases(:test, :alone, :group) = cases;
   const query = 0x03, prepare = 0x16;
 
   // MySqlDriver.backstopGrace is five seconds: both ways at once.
@@ -227,7 +231,8 @@ void main() {
     expect(server.texts, contains('COMMIT'));
   }, timeout: const Timeout(Duration(seconds: 25)));
 
-  test('what may take longer in a transaction ends with the time of the work '
+  // Alone: who ends it first is a matter of half a second.
+  alone('what may take longer in a transaction ends with the time of the work '
       'it belongs to: the undo of a nested transaction, and a write that is '
       'prepared first', () async {
     Future<void> lose(
@@ -300,7 +305,8 @@ void main() {
     ]);
   }, timeout: const Timeout(Duration(seconds: 25)));
 
-  test('a SELECT that has waited for its turn ends with the work it belongs '
+  // Alone: its turn comes a tenth of a second before its limit would do.
+  alone('a SELECT that has waited for its turn ends with the work it belongs '
       'to', () async {
     Future<void> lose(
       Future<Object?> Function(QueryExecutor tx) second, {

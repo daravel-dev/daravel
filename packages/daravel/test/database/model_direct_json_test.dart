@@ -286,5 +286,111 @@ void main() {
         'seen': true,
       });
     });
+
+    test('is written by the casts and accessors its definition has now', () {
+      final casts = <String, Cast>{'id': Cast.integer, 'n': Cast.integer};
+      late final ModelDefinition<GraphModel> definition;
+      definition = ModelDefinition<GraphModel>(
+        table: 'notes',
+        factory: () => GraphModel(definition),
+        casts: casts,
+        accessors: {'body': (_) => 'x'},
+        guarded: const [],
+      );
+      Object? written() {
+        final model = definition.hydrate({'id': 1, 'n': 7, 'body': 'b'});
+        final json = jsonDecode(utf8.decode(itself(model)!));
+        expect(json, jsonDecode(Response.encodeJson(model.toJson())));
+        return json;
+      }
+
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      casts['n'] = Cast.string;
+      expect(written(), {'id': 1, 'n': '7', 'body': 'x'});
+      // As many as before, under another name.
+      casts
+        ..remove('n')
+        ..['body'] = Cast.string;
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      casts
+        ..remove('body')
+        ..['n'] = Cast.integer;
+      expect(written(), {'id': 1, 'n': 7, 'body': 'x'});
+      definition.accessors
+        ..clear()
+        ..['n'] = (_) => 'y';
+      expect(written(), {'id': 1, 'n': 'y', 'body': 'b'});
+    });
+
+    test('with one relation has each name once, whatever is appended, and '
+        'reads it as often as toJson does', () {
+      var calls = 0;
+      Object? read(Model _) => 'appended ${calls++}';
+      final definition = notes(accessors: {'parent': read, 'body': read});
+      for (final name in ['parent', 'body']) {
+        (String, int) answer(String Function(Object?) write) {
+          calls = 0;
+          final model = definition.hydrate({...row})
+            ..append([name])
+            ..setRelation('parent', notes().hydrate({'id': 7}));
+          return (write(model), calls);
+        }
+
+        final (text, times) = answer(_response);
+        expect((text, times), answer(_before));
+        expect('"$name":'.allMatches(text), hasLength(1));
+      }
+    });
+
+    test('whose accessor loads another relation has what it has then', () {
+      Model model() => notes(
+        accessors: {
+          'body': (model) {
+            model
+              ..setRelation('parent', notes().hydrate({'id': 8}))
+              ..setRelation('next', null);
+            return 'x';
+          },
+        },
+      ).hydrate({...row})..setRelation('parent', notes().hydrate({'id': 7}));
+      final written = jsonDecode(utf8.decode(itself(model())!));
+      expect(written, jsonDecode(Response.encodeJson(model().toJson())));
+      expect(written, containsPair('parent', {'id': 8}));
+      expect(written, containsPair('next', null));
+    });
+
+    test('whose accessor changes relations that somebody else holds, or '
+        'gives it the first one, has what it has then', () {
+      for (final hasOne in [true, false]) {
+        final held = <Map<String, Object?>>[];
+        Model model() {
+          final model = notes(
+            accessors: {
+              'body': (model) {
+                model
+                  ..setRelation('parent', null)
+                  ..setRelation('next', notes().hydrate({'id': 8}));
+                return 'x';
+              },
+            },
+          ).hydrate({...row});
+          if (hasOne) {
+            model.setRelation('parent', notes().hydrate({'id': 7}));
+            held.add(model.relations);
+          }
+          return model;
+        }
+
+        final reason = hasOne ? 'relations was read' : 'it had none';
+        final written = jsonDecode(utf8.decode(itself(model())!));
+        expect(
+          written,
+          jsonDecode(Response.encodeJson(model().toJson())),
+          reason: reason,
+        );
+        expect(written, containsPair('parent', null), reason: reason);
+        expect(written, containsPair('next', {'id': 8}), reason: reason);
+      }
+    });
   });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -129,6 +130,41 @@ void main() {
       expect(response.headers['x-trace-global'], 'done');
     },
   );
+
+  test('a request handled inside another leaves its log context', () async {
+    for (final others in [0, 20]) {
+      await app.container.runScoped('request', (scope) async {
+        for (var i = 0; i < others; i++) {
+          scope.put('$i', name: '$i');
+        }
+        final outer = LogContext({'request_id': 'outer'});
+        scope.put(outer);
+        final response = await app.kernel.handle(
+          Request.fake(path: '/api/text', id: 'inner-1'),
+        );
+        expect(response.status, 200);
+        expect(scope.get<LogContext>(), same(outer));
+      });
+      await app.container.runScoped('request', (scope) async {
+        for (var i = 0; i < others; i++) {
+          scope.put('$i', name: '$i');
+        }
+        await app.kernel.handle(Request.fake(path: '/api/text', id: 'own-id'));
+        expect(scope.get<LogContext>()!.values, {'request_id': 'own-id'});
+      });
+    }
+  });
+
+  test('a request handled where a scope has ended is answered', () async {
+    // By what a job or a request left running.
+    late Zone left;
+    await app.container.runScoped('job', (_) async => left = Zone.current);
+    final response = await left.run(
+      () => app.kernel.handle(Request.fake(path: '/api/text')),
+    );
+    expect(response.status, 200);
+    expect(await response.bodyText(), 'hello');
+  });
 
   test('Request.current inside a request; async renderers', () async {
     expect(Request.current, isNull, reason: 'outside a request');

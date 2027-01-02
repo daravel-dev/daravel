@@ -29,8 +29,9 @@ final class SessionConfig implements ConfigSection {
   /// `COMPAT_LARAVEL_VERSION=13`: only the laravel/laravel 13 skeleton sets
   /// `'serialization' => 'json'`, the framework's own default stays `php`.
   /// `SESSION_SECURE_COOKIE`, when it is not set, is `true` for an `https`
-  /// `APP_URL` and `false` for any other. It, `SESSION_HTTP_ONLY` and
-  /// `SESSION_DOMAIN` count as not set when they are empty or `null`.
+  /// `APP_URL` and `false` for any other. It, `SESSION_HTTP_ONLY`,
+  /// `SESSION_DOMAIN`, and the driver, directory, table, name and path count as
+  /// not set when they are empty or `null`.
   factory SessionConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     // In any case, as Symfony's cookie takes it.
@@ -45,13 +46,15 @@ final class SessionConfig implements ConfigSection {
       'null',
       '(null)',
     }.contains((env.maybeString(key) ?? '').trim().toLowerCase());
+    String text(String key, String fallback) =>
+        unset(key) ? fallback : env.string(key);
     bool flag(String key, bool fallback) =>
         unset(key) ? fallback : env.boolean(key);
     return SessionConfig(
-      driver: env.string('SESSION_DRIVER', 'database'),
+      driver: text('SESSION_DRIVER', 'database'),
       lifetime: Duration(minutes: env.integer('SESSION_LIFETIME', 120)),
       expireOnClose: env.boolean('SESSION_EXPIRE_ON_CLOSE', false),
-      files: env.string('SESSION_FILES', 'storage/framework/sessions'),
+      files: text('SESSION_FILES', 'storage/framework/sessions'),
       connection: switch (env.maybeString('SESSION_CONNECTION')) {
         null || '' => null,
         final name => name,
@@ -60,9 +63,9 @@ final class SessionConfig implements ConfigSection {
         null || '' => null,
         final store => store,
       },
-      table: env.string('SESSION_TABLE', 'sessions'),
-      cookie: env.string('SESSION_COOKIE', '${slug(appName)}_session'),
-      path: env.string('SESSION_PATH', '/'),
+      table: text('SESSION_TABLE', 'sessions'),
+      cookie: text('SESSION_COOKIE', '${slug(appName)}_session'),
+      path: text('SESSION_PATH', '/'),
       domain: unset('SESSION_DOMAIN') ? null : env.string('SESSION_DOMAIN'),
       secure: flag(
         'SESSION_SECURE_COOKIE',

@@ -151,6 +151,18 @@ default queue, the sessions or the locks (with `--production` it is a note). The
 Give the cache a Redis of its own, and the others one with `noeviction`: a push
 that finds it full fails then, where somebody sees it.
 
+A Redis that keeps no file (`appendonly no` without `save`, as a cache often
+runs) comes back empty after a crash or a restart, and tells nobody either:
+jobs that waited are gone, also those of requests that were answered, sessions
+and the answers of [`.idempotent()`](routing.md#safe-retries) are forgotten, and
+locks are free while their holders still work. Set `appendonly yes` for a Redis
+that holds more than a cache. With `appendfsync everysec`, its default, a process
+that is killed loses next to nothing (what it held back for up to two seconds
+because the disk was busy), and a power failure takes about the last second. A
+job that must not be lost belongs in the `database` queue, in the transaction of
+the rows it is about (`beforeCommit()`), or let a scheduled task look for the
+rows whose job has not run and dispatch it again.
+
 ## Sentinel and Cluster
 
 ```dotenv
@@ -450,7 +462,8 @@ CLI.
   `RedisLock`. They are single-instance locks, not Redlock: a failover with
   asynchronous replication can lose one. For work that must never run twice
   (billing), lock in the database.
-- **Jobs run at least once:** a job reserved by a worker that died runs
+- **Jobs run at least once,** for as long as Redis
+  [keeps its data](#configuration): a job reserved by a worker that died runs
   again after `QUEUE_RETRY_AFTER`. Handlers should be idempotent, as in
   Laravel. A job's payload stays exactly what was pushed.
 - **Pub/Sub is at most once:** an event published while a server

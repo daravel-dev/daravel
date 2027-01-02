@@ -51,13 +51,13 @@ It starts in about 11 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.37.0 brought `dartisan profile`, which shows where the time of a
-> route goes, a time limit for clients that stop reading their answer, a `schema:diff` that compares
-> keys, indexes and foreign keys, middleware in Laravel's order, and more than 400 mends in queues,
-> databases, migrations and the add-on packages ([roadmap](#roadmap)). To upgrade from 1.36, name
-> `^1.37.0` for `daravel` and for every other Daravel package the application uses, and read
-> [Upgrading to 1.37](docs/guide/upgrading.md) first: it says what to look for in scripts that roll
-> migrations back, in calls of `truncate()` and in routes with `throttle` and `auth`.
+> This README describes `main`. With 1.38.0 a request costs less work than with 1.37, a server goes on
+> answering in a storm of requests, jobs outlast a database or Redis that is away for a moment,
+> settings that cannot be right are named at the start, and `dartisan down` holds the queue workers
+> and the scheduler too ([roadmap](#roadmap)). To upgrade from 1.37, name `^1.38.0` for `daravel` and
+> for every other Daravel package the application uses, and read
+> [Upgrading to 1.38](docs/guide/upgrading.md) first: it says what to look for in queued mailables, in
+> deploy scripts and in `.env`.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -90,7 +90,7 @@ production, with no runtime to install.
 | **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
-> `<!-- release -->1.37.0<!-- /release -->`, published on
+> `<!-- release -->1.38.0<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. Daravel stays on `1.x`: a patch release never breaks code, and a
 > breaking change to the Dart API comes only in a minor release, with an upgrade note and a
@@ -696,7 +696,7 @@ or `NO_COLOR` for no colour):
 | Serve & build | `serve [--host] [--port] [--isolates] [--watch] [--embed-queue] [--embed-scheduler]`, `build [--output] [--with-cli] [--docker] [--no-sqlite]`, `test [--conformance] [--security] [--coverage]`, `route:list [--path] [--method] [--name] [--json]`, `openapi:generate`, `lint [--json]`, `mcp:serve [--allow-write]`, `mcp:install`, `coordinator:stats` |
 | Database | `migrate [--seed]`, `migrate:status`, `migrate:rollback [--step]`, `migrate:reset`, `migrate:fresh [--seed] [--force]`, `db:seed [--class] [--all]`, `model:sync [Model] [--dry-run]`, `model:show <Model> [--json]`, `db:show`, `db:table <table> [--limit]` |
 | Generators | `make:model [-m -f -s -c -p -r --api --all]`, `make:migration`, `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`, `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`, `make:listener [--event]`, `make:resource`, `make:rule`, `make:observer`, `make:provider`, `make:command`, `make:test [--unit]` |
-| Queue | `queue:work [--queue --tries --backoff --timeout --max-jobs --once]`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart` |
+| Queue | `queue:work [--queue --tries --backoff --timeout --max-jobs --once --force]`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart` |
 | Schedule | `schedule:run`, `schedule:work`, `schedule:list` |
 | Cache & files | `cache:clear [store]`, `storage:link`, `static:hash` |
 
@@ -745,7 +745,7 @@ created lib/app/http/resources/post_resource.dart
 | Stage | Scope | State |
 | :-- | :-- | :-- |
 | **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
-| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.37.0<!-- /release -->** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.38.0<!-- /release -->** | ✅ done |
 | **1.28** | Released in `1.28.0`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | ✅ done |
 | **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
 | **1.30** | Released in `1.30.0`: one HTTP isolate for each processor by default (at most 8; one with SQLite) and a cache they share, `SIGHUP` to swap a server of several processes to a new release, guests of an `auth` route sent to the login page, an error page with the source under `APP_DEBUG`, a limit in an eager load per parent, ES256 for JWTs, `TRUSTED_PROXIES`, schedules every few seconds, file uploads and streamed downloads in the HTTP client, `dartisan route:explain`, `schema:diff` and `doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, and Pulse data of every server in one database | ✅ done |
@@ -756,6 +756,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.35** | Released in `1.35.0`: paths, `Accept`, parameters that take several segments, resources, model events and validation rules as in Laravel, MySQL's `TINYINT(1)` and `BIT` read as numbers, `UUID` columns on MariaDB, connections to databases and Redis that the system watches, `db:transfer` by the whole primary key and to the last digit, presence channels that compare their members (`REVERB_SCALING_RECONCILE`), every frequency of Laravel's scheduler, images in mail (`embed`), Laravel's names of log channels, and MCP 2026-07-28 in `daravel_mcp` | ✅ done |
 | **1.36** | Released in `1.36.0`: a swap to a new release for a server of one process (`SERVER_SWAP`), `bin/server serve:swap`, whose exit code tells a deploy script which release serves, an exit code for a stop that cut work off (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` and `Cast.encryptedJson`, policies that answer 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` for UUIDs and ULIDs beside the key, a model's query as a subquery, `useCurrentOnUpdate()`, `charset()` and `collation()` in migrations, `async` closures in a query refused, dates of the 1904 system in Excel imports, and the memory of large uploads given back to the system | ✅ done |
 | **1.37** | Released in `1.37.0`: `dartisan profile`, which shows where the time of one route goes, `HTTP_SEND_TIMEOUT` for clients that stop reading their answer, a `schema:diff` that compares keys, indexes and foreign keys, middleware in the order of Laravel's `$middlewarePriority`, `migrate:rollback --step` that counts migrations, `truncate()` on PostgreSQL without `CASCADE`, jobs and scheduled tasks on Pulse's card of query storms, the metrics of embedded workers in `/metrics`, fewer instructions for a request on the native engine, and mends in queues, transactions, migrations, sessions, files, payments and the add-on packages | ✅ done |
+| **1.38** | Released in `1.38.0`: 5 to 56 % less work for a request, a worker that keeps to `HTTP_MAX_QUEUE_DELAY` in a storm of requests and answers health checks within milliseconds, queue workers that wait while the database or Redis is away, `dartisan down` for workers and the scheduler too (`queue:work --force`, `evenInMaintenanceMode()`), stores, mailers and settings that cannot be right named at the start, a second server beside the first refused, `Schema.drop` on PostgreSQL without `CASCADE`, a `db:transfer` that reads its source as it was at one moment, version 0.2.0 of the native core, and mends in queues, validation, settings, backups, gzip, broadcasting and the add-on packages | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

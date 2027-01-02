@@ -464,7 +464,12 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     };
     final relic.Body body;
     if (!response.hasBody) {
-      body = relic.Body(bodyType: type);
+      // relic declares the length 0 of an empty body, but for a status without
+      // one: a HEAD answer whose length nobody knows is a stream to it.
+      body = relic.Body(
+        stream: method == 'HEAD' ? const Stream.empty() : null,
+        bodyType: type,
+      );
     } else if (response.bytes case final bytes?
         when declared == null || bytes.length == declared) {
       body = relic.Body(bytes: _uint8(bytes), bodyType: type);

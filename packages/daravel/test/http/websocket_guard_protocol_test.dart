@@ -7,17 +7,21 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import 'support/raw_ws_client.dart';
 import 'support/websocket_counts.dart';
 
 /// The guard checks every frame a client sends by RFC 6455 itself, whether
 /// the handler reads or not, and answers a CLOSE within the protocol.
 void main() {
-  // First, so it runs last: after every tear-down of the tests.
   tearDown(expectWebSocketCountsReleased);
+  sideBySide('the frames of a client', atOnce: 16, protocol);
+}
 
+void protocol(Cases cases) {
+  final Cases(:test, :group, :setUp, :tearDown) = cases;
   late Application app;
   late ServerEngine engine;
 

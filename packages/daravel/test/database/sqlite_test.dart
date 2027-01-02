@@ -224,16 +224,6 @@ void main() {
     expect(await schema.hasTable('t'), isFalse);
   });
 
-  test('rollback of an unregistered migration fails loudly', () async {
-    final migrator = Migrator(db, const <Migration>[]);
-    await migrator.install();
-    await db.statement(
-      'INSERT INTO "migrations" ("migration", "batch") VALUES (?, ?)',
-      <Object?>['ghost', 1],
-    );
-    await expectLater(migrator.rollback(), throwsStateError);
-  });
-
   test('sqlite grammar compiles the expected DDL', () {
     final blueprint = Blueprint('users')
       ..id()

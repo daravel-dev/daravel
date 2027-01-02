@@ -8,6 +8,8 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../database/database_manager.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
@@ -465,9 +467,9 @@ final class CacheConfig implements ConfigSection {
         'CACHE_PREFIX',
         '${appName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}_cache_',
       ),
-      path: env.string('CACHE_PATH', 'storage/framework/cache'),
-      table: env.string('CACHE_TABLE', 'cache'),
-      lockTable: env.string('CACHE_LOCK_TABLE', 'cache_locks'),
+      path: env.filled('CACHE_PATH') ?? 'storage/framework/cache',
+      table: env.filled('CACHE_TABLE') ?? 'cache',
+      lockTable: env.filled('CACHE_LOCK_TABLE') ?? 'cache_locks',
       maxEntries: env.integer('CACHE_MAX_ENTRIES', 10000),
       processMaxEntries: env.integer('CACHE_PROCESS_MAX_ENTRIES', 10000),
       jwtDenylistMaxEntries: env.integer('JWT_DENYLIST_MAX_ENTRIES', 100000),
@@ -783,13 +785,20 @@ final class CacheRepository {
   /// across its `await` for an event, so that a hit allocates and costs
   /// what it did before it was counted (#689; inlined [get] included).
   Future<T?> _get<T>(String key, T? fallback) async {
-    final value = await store.get(_key(key));
+    final value = _getHere(key) ?? await store.get(_key(key));
     _counted(value);
     return value is T ? value : fallback;
   }
 
+  /// The value of [key] when the store has it in this isolate
+  /// ([ProcessStore.getHere]); null says nothing.
+  Object? _getHere(String key) {
+    final store = this.store;
+    return store is ProcessStore ? store.getHere(_key(key)) : null;
+  }
+
   Future<T?> _getHeard<T>(String key, T? fallback) async {
-    final value = await store.get(_key(key));
+    final value = _getHere(key) ?? await store.get(_key(key));
     if (_counted(value)) {
       await _dispatchRead(key, value);
     }
@@ -821,11 +830,16 @@ final class CacheRepository {
     return _hitListened;
   }
 
-  Future<void> _dispatchRead(String key, Object? value) => events!.dispatch(
-    value == null
-        ? CacheMissed(name, key, tags: _tagNames)
-        : CacheHit(name, key, value, tags: _tagNames),
-  );
+  /// Tells [events] of a read, not before the call that reads has given its
+  /// future, wherever the value was: a listener may want that very read.
+  Future<void> _dispatchRead(String key, Object? value) async {
+    await null;
+    await events!.dispatch(
+      value == null
+          ? CacheMissed(name, key, tags: _tagNames)
+          : CacheHit(name, key, value, tags: _tagNames),
+    );
+  }
 
   /// A read of the repository's own (a re-check under a lock), not counted.
   Future<T?> _recheck<T>(String key) async {
@@ -1183,7 +1197,10 @@ final class CacheRepository {
     FutureOr<T> Function() compute, {
     Duration lockTimeout = const Duration(seconds: 10),
   }) async {
-    final (value: cached, :down) = await _probe(key);
+    final here = _getHere(key);
+    final (value: cached, :down) = here != null
+        ? (value: here, down: false)
+        : await _probe(key);
     if (_counted(cached)) {
       await _dispatchRead(key, cached);
     }
@@ -1287,7 +1304,7 @@ final class CacheRepository {
     Duration lockTimeout, {
     bool Function(T value)? usable,
   }) async {
-    final guard = lock('remember:$key', ttl: lockTimeout);
+    final guard = _lock('remember:$key', lockTimeout);
     // Wall time, not `Clock`: a frozen clock must not make waiting endless.
     final waited = Stopwatch()..start();
     var interval = 10;
@@ -1624,12 +1641,20 @@ final class CacheRepository {
     }
   }
 
-  /// An atomic lock named [name].
+  /// An atomic lock named [name], for [ttl]. [Duration.zero] is a lock that is
+  /// held until it is released, as Laravel's of 0 seconds: 365 days here, as
+  /// for a unique job, so that one left behind ends.
   Lock lock(
     String name, {
     Duration ttl = const Duration(seconds: 10),
     String? owner,
-  }) => Lock(
+  }) => _lock(
+    name,
+    ttl == Duration.zero ? const Duration(days: 365) : ttl,
+    owner: owner,
+  );
+
+  Lock _lock(String name, Duration ttl, {String? owner}) => Lock(
     lockStore ?? store,
     '${_lockPrefix ?? prefix}$name',
     ttl: ttl,
@@ -1953,8 +1978,9 @@ final class CacheManager {
 
 /// Creates Laravel's `cache` and `cache_locks` tables (the schema and the
 /// migration name of its own `cache.stub`, `expiration` a big integer since
-/// Laravel 12.55).
-final class CreateCacheTable extends Migration {
+/// Laravel 12.55). Those that are there are kept: up to Laravel 10 its
+/// migration of them has another name.
+final class CreateCacheTable extends Migration implements KeepsTables {
   /// The migration creating `cache` and `cache_locks`, as Laravel's.
   const CreateCacheTable();
 
@@ -1963,21 +1989,33 @@ final class CreateCacheTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.create('cache', (table) {
-      table.string('key').primary();
-      table.mediumText('value');
-      table.bigInteger('expiration').index();
-    });
-    await schema.create('cache_locks', (table) {
-      table.string('key').primary();
-      table.string('owner');
-      table.bigInteger('expiration').index();
-    });
+    await schema.createIfNotExists('cache', _define);
+    await schema.createIfNotExists('cache_locks', _defineLocks);
   }
 
+  static void _define(Blueprint table) {
+    table.string('key').primary();
+    table.mediumText('value');
+    table.bigInteger('expiration').index();
+  }
+
+  static void _defineLocks(Blueprint table) {
+    table.string('key').primary();
+    table.string('owner');
+    table.bigInteger('expiration').index();
+  }
+
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) async => [
+    ...await schema.lacking('cache', _define),
+    ...await schema.lacking('cache_locks', _defineLocks),
+  ];
+
+  /// As [CreateJobsTable] does.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('cache');
-    await schema.dropIfExists('cache_locks');
+    await schema.dropUnlessFilled('cache', by: name);
+    await schema.dropUnlessFilled('cache_locks', by: name, madeWith: 'cache');
   }
 }

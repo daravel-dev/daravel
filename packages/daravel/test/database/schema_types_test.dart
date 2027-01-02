@@ -52,7 +52,7 @@ void schemaTypeTests(DatabaseOpener open) {
     const tables = ['cache', 'cache_locks'];
     final schema = await freshSchema(db, tables);
     await const CreateCacheTable().up(schema);
-    addTearDown(() => const CreateCacheTable().down(schema));
+    addTearDown(() => freshSchema(db, tables));
     const later = 0x80000000;
     await db.table('cache').insert({
       'key': 'k',

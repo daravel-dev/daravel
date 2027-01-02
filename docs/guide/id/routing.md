@@ -577,7 +577,7 @@ ditulis dengan cara berbeda, percobaan itu tetap dihitung: orang yang login
 sebagai `Ana@x.io` tidak membebaskan orang yang mencoba `ana@x.io`.
 
 ## Percobaan ulang yang aman
-<!-- sha256:267f6ffeb403 -->
+<!-- sha256:241390cf28a2 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -732,7 +732,8 @@ jawabannya sudah hilang dijalankan lagi:
 - `process`, yang menjadi default, tidak menjanjikannya. Store ini dibagi
   oleh isolate dalam satu proses, melupakan semuanya saat restart, berarti di
   setiap deployment, dan bila sudah berisi `CACHE_PROCESS_MAX_ENTRIES`
-  (10 000) entri jenis apa pun, ia membuang yang paling lama tidak dipakai.
+  (10 000) entri jenis apa pun, dan tidak ada yang kedaluwarsa, ia membuang
+  yang paling lama tidak dipakai.
   Server mencatat peringatan saat pertama kali yang terbuang adalah jawaban
   tersimpan.
 - `memory` sama seperti itu untuk tiap isolate sendiri, tanpa peringatan
@@ -813,7 +814,15 @@ Handler bisa berjalan dua kali untuk satu key bila
 - proses dimatikan setelah pesanan tersimpan dan sebelum jawabannya tersimpan,
 - lock-nya hilang selagi handler masih berjalan: store dimulai ulang dalam
   keadaan kosong, membuangnya, atau tidak bisa dihubungi lebih lama dari umur
-  lock itu, atau
+  lock itu,
+- server diam lebih lama dari umur lock itu, misalnya mesin virtual yang dijeda,
+  atau handler yang menghitung selama itu tanpa `await`: selama itu tidak ada
+  yang memperpanjang lock-nya. Pekerjaan seperti itu tempatnya di
+  [`Concurrency.run`](background.md) atau di sebuah job,
+- lock-nya ada di store `database`, yang memakai jam server masing-masing, dan jam
+  satu server lebih maju dari jam server lain sebanyak lebih dari dua pertiga
+  `lockFor:` (default 20 detik): lock itu dikiranya sudah habis. Samakan jam semua
+  server (NTP). `redis` memakai jamnya sendiri, atau
 - store mati setelah handler selesai, lebih lama dari waktu server terus
   mencoba.
 

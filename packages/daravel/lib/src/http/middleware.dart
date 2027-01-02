@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
 import '../routing/router.dart';
+import '../support/request_id.dart';
 import 'middleware/trust_proxies.dart';
 import 'middleware_chain.dart';
 import 'request.dart';
@@ -427,11 +428,14 @@ final class RequestIdMiddleware implements MiddlewareStep {
   @internal
   @override
   Response after(Request request, Response response) {
+    final id = request.id;
     if (response.isOwn) {
-      response.headers.setChecked('x-request-id', request.id);
+      RequestId.isLast(id)
+          ? response.headers.setOwn('x-request-id', id)
+          : response.headers.setChecked('x-request-id', id);
       return response;
     }
-    return response.withHeader('x-request-id', request.id);
+    return response.withHeader('x-request-id', id);
   }
 }
 

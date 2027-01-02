@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
@@ -214,18 +215,17 @@ final class IdempotentMiddleware implements Middleware {
     /// around it may fail when it ends, with an error of any driver or
     /// client; one that was lost before has an error of its own. What the
     /// application throws, in the transaction or after it, is its own.
-    HttpException refusal([
+    HttpException refusal({
       int status = 503,
       String message = 'Service Unavailable',
-    ]) {
+      Object? cause,
+    }) {
       request.lostWithRefusal = (error) =>
           error is LostTransaction ||
           (around?.isEndOfTransaction(error) ?? false);
-      return HttpException(
-        status,
-        message,
-        headers: const {'retry-after': '1'},
-      );
+      return cause == null
+          ? HttpException(status, message, headers: const {'retry-after': '1'})
+          : ServiceUnavailableHttpException(message, cause);
     }
 
     Future<T> reach<T>(Future<T> Function() call) async {
@@ -234,6 +234,12 @@ final class IdempotentMiddleware implements Middleware {
       } on OperationCancelledException {
         rethrow; // The request ran past its timeout: not the store's fault.
       } on Object catch (error, stackTrace) {
+        // The exception handler logs the cause: once a second, for every
+        // request of an outage has it.
+        if (!DatabaseManager.isUnknownCommit(error)) {
+          Error.throwWithStackTrace(refusal(cause: error), stackTrace);
+        }
+        // It would take that for a write of this request, which has not run.
         logger?.error(
           'Idempotency: the cache store could not be reached; the request '
           'was refused before it ran.',
@@ -280,8 +286,8 @@ final class IdempotentMiddleware implements Middleware {
     final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
       throw refusal(
-        409,
-        'A request with this Idempotency-Key is still running.',
+        status: 409,
+        message: 'A request with this Idempotency-Key is still running.',
       );
     }
     var settled = false;
@@ -292,14 +298,16 @@ final class IdempotentMiddleware implements Middleware {
         container.tryMake<HttpKernel>()?.defaultTimeout ??
         Duration.zero;
     final longest = timeout > lockFor * 30 ? timeout : lockFor * 30;
-    final heartbeat = _keepAlive(lock, longest, (why) {
-      if (running) {
-        logger?.warning(
-          'Idempotency: the lock of a running request expired$why; a repeat '
-          'of it can run beside it.',
-        );
-      }
-    });
+    Timer extend({bool atOnce = false}) =>
+        _keepAlive(lock, held, longest, atOnce: atOnce, (why) {
+          if (running) {
+            logger?.warning(
+              'Idempotency: the lock of a running request expired$why; a '
+              'repeat of it can run beside it.',
+            );
+          }
+        });
+    var heartbeat = extend();
     Future<void> giveBack() async {
       heartbeat.cancel();
       try {
@@ -400,6 +408,15 @@ final class IdempotentMiddleware implements Middleware {
         settled = true;
         Future<void> keep(String value) async {
           running = false;
+          // How long it is tried is another matter ([_storeLater]): until then
+          // the lock is extended, however long the handler took.
+          held
+            ..stop()
+            ..reset();
+          if (!heartbeat.isActive) {
+            // It took longer than that. The lock may not have run out yet.
+            heartbeat = extend(atOnce: true);
+          }
           Future<void> write() =>
               _write(cache, record, value, replaces: isForOthers);
           if (await _store(write, longest, logger)) {
@@ -593,19 +610,27 @@ final class IdempotentMiddleware implements Middleware {
   /// How often a held lock is extended: three times per [lockFor].
   Duration get _beat => lockFor ~/ 3;
 
-  /// Extends [lock] at each [_beat] until it is cancelled, for [longest] at
-  /// most: a handler that never ends must not keep its key for ever. An
+  /// Extends [lock] at each [_beat] until it is cancelled, or [held] is at
+  /// [longest]: a handler that never ends must not keep its key for ever. An
   /// error is tried again at the next one; a lock that is gone (the isolate
   /// stood still for longer than [lockFor]) cannot be taken back, and
-  /// [onLost] is told why. Not cancelled with the request: its handler runs
-  /// on.
+  /// [onLost] is told why. A no that comes after the next beat has asked is
+  /// none yet: the store may have taken so long that it could not say yes any
+  /// more, and that beat is told. Two of them are one, unless a beat after the
+  /// first was told yes. Not cancelled with the request: its handler runs on.
+  /// [atOnce]: the first time now, and not after a [_beat].
   Timer _keepAlive(
     Lock lock,
+    Stopwatch held,
     Duration longest,
-    void Function(String why) onLost,
-  ) {
-    final held = Stopwatch()..start();
-    return LockExtensions.periodic(_beat, (timer) async {
+    void Function(String why) onLost, {
+    bool atOnce = false,
+  }) {
+    // The last beats that were told so.
+    var yes = -1;
+    var no = -1;
+    Future<void> extend(Timer timer) async {
+      final beat = timer.tick;
       if (held.elapsed >= longest) {
         timer.cancel();
         onLost(
@@ -619,14 +644,24 @@ final class IdempotentMiddleware implements Middleware {
         final extended = await DatabaseManager.outsideEndedTransactions.run(
           () => CancellationToken.uncancellable(lock.refresh),
         );
-        if (!extended && timer.isActive) {
+        if (extended) {
+          yes = math.max(yes, beat);
+        } else if (beat < timer.tick && math.min(beat, no) <= yes) {
+          no = math.max(no, beat);
+        } else if (timer.isActive) {
           timer.cancel();
           onLost('');
         }
       } on Object {
         // The next beat.
       }
-    });
+    }
+
+    final timer = LockExtensions.periodic(_beat, extend);
+    if (atOnce) {
+      unawaited(extend(timer));
+    }
+    return timer;
   }
 
   /// Whether [response] ends the matter. A refusal (4xx, also one rendered

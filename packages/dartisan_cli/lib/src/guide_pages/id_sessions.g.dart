@@ -132,7 +132,11 @@ tabelnya sudah ada. Dengan driver `database`, tabelnya dibuat di
 `SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Rollback
 menghapus tabelnya hanya bila kosong, di koneksi mana pun. Bila berisi baris,
 tabelnya dibiarkan, sebab baris itu bisa milik Laravel, dan keluarannya (atau
-log, untuk koneksi tersendiri) menyebut perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
+log, untuk koneksi tersendiri) menyebut perintah untuk menghapusnya. Tabel yang
+kosong juga dibiarkan selama `migrations` mencatat sebuah
+`..._create_users_table`, seperti di project buatan `dartisan new`
+([yang ditinggalkan rollback](database.md#migrasi)).
+Aplikasi yang menjalankan migrasi ini sebelum
 memilih koneksi tersebut punya tabelnya di koneksi default dan migrasinya
 sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: request lalu
 gagal, dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from

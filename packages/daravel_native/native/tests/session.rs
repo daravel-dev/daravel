@@ -250,7 +250,9 @@ fn what_a_forced_end_cuts_off() {
 
 #[test]
 fn clients_that_leave_are_gone_but_for_who_was_being_answered() {
-    let mut lab = Lab::new();
+    // None of them is ended by the clock, however long the large answer takes.
+    let long = Duration::from_secs(30);
+    let mut lab = Lab::with(|l| (l.idle, l.head, l.body, l.stall) = (long, long, long, long));
     let (unused, mut idle, mut half, mut asked) = (lab.client(), lab.client(), lab.client(), lab.client());
     let mut writing = lab.client();
     idle.write_all(GET).unwrap();
@@ -1136,6 +1138,41 @@ fn a_reset_is_heard_while_reading_rests() {
     assert_ne!(end.number, 0);
 }
 
+/// Dart may wait for a write to one that left HTTP, and read nothing meanwhile:
+/// it hears that the write failed, whichever of the two it said first. No event
+/// says so, for the one of the reset came while there was more to read than one
+/// go takes. Without a write, all that the client had said comes before the end,
+/// once Dart reads on.
+#[test]
+fn a_pause_hides_no_write_that_failed() {
+    let write = record(6, &[&9u64.to_le_bytes()[..], &1u32.to_le_bytes(), &[0; 4], b"x"].concat());
+    let (pause, reads_on) = (numbered(8, 9, 1, None), numbered(8, 9, 0, None));
+    for says in [&[&write, &pause][..], &[&pause, &write], &[&pause]] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let request = lab.until(1).id;
+        lab.say = record(13, &[&request.to_le_bytes()[..], &9u64.to_le_bytes(), &[0; 8]].concat());
+        lab.turn();
+        fill(&mut c);
+        reset(c);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(lab.turn().iter().all(|s| s.kind == 5));
+        assert!(lab.core.is_queued(9, true), "nothing is left to read");
+        lab.say = says.iter().flat_map(|one| one.iter().copied()).collect();
+        let is_read = says.len() == 1;
+        if is_read {
+            assert!((0..5).all(|_| lab.turn().is_empty()));
+            lab.say = reads_on.clone();
+        }
+        let said: Vec<_> = (0..5).flat_map(|_| lab.turn()).collect();
+        let (end, rest) = said.split_last().expect("nothing is told");
+        assert_eq!((end.kind, end.id, end.number != 0), (6, 9, true));
+        assert!(rest.iter().all(|s| s.kind == 5) && rest.is_empty() != is_read, "{} more", rest.len());
+        assert_eq!(lab.core.sockets(true), 0);
+    }
+}
+
 /// A read that comes back short ends the turn of a socket, unless the event said
 /// that there is an end or an error behind it: no other event says so again.
 #[test]
@@ -1227,6 +1264,28 @@ fn a_crowd_is_accepted_over_several_turns() {
     lab.turn();
     assert_eq!(lab.core.open_connections(), 300);
     drop(crowd);
+}
+
+/// Also when others connect while it accepts, which the poll tells of anew.
+#[test]
+fn a_turn_accepts_its_share_and_no_more() {
+    let _alone = CROWD.lock();
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    let _crowd: Vec<_> = (0..300).map(|_| lab.client()).collect();
+    let (addr, (begun, begins)) = (lab.addr, std::sync::mpsc::channel());
+    let others = std::thread::spawn(move || {
+        let connect = |_| {
+            let c = TcpStream::connect(addr).unwrap();
+            begun.send(()).unwrap();
+            c
+        };
+        (0..100).map(connect).collect::<Vec<_>>()
+    });
+    begins.recv().unwrap();
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 256);
+    let _others = others.join().unwrap();
+    lab.until_open(400);
 }
 
 /// Turns until one more client is heard, while everybody else has much more
@@ -2102,10 +2161,14 @@ fn the_last_word_arrives_though_only_the_clock_sent_it() {
     let mut from = TcpStream::connect(l.local_addr().unwrap()).unwrap();
     let _to = l.accept().unwrap().0;
     from.set_nonblocking(true).unwrap();
-    let mut takes = 0;
-    while let Ok(n) = from.write(&[b'x'; 65536]) {
-        takes += n;
-        std::thread::sleep(Duration::from_millis(1));
+    let (mut takes, mut full) = (0, 0);
+    while full < 3 {
+        // It makes more room for a while yet after it has taken no more once.
+        match from.write(&[b'x'; 65536]) {
+            Ok(n) => (takes, full) = (takes + n, 0),
+            Err(_) => full += 1,
+        }
+        std::thread::sleep(Duration::from_millis(if full == 0 { 1 } else { 50 }));
     }
     let mut lab = Lab::new();
     let mut c = lab.client();
@@ -2113,10 +2176,12 @@ fn the_last_word_arrives_though_only_the_clock_sent_it() {
     let id = lab.until(1).id;
     lab.say = record(13, &[&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat());
     lab.turn();
-    let all = takes;
+    // It may take a little more the next time.
+    let all = takes + (32 << 10);
     let b = [&5u64.to_le_bytes()[..], &(all as u32).to_le_bytes(), &[0; 4], &vec![b'x'; all]].concat();
     lab.say = [record(6, &b), record(7, &5u64.to_le_bytes())].concat();
     pause(&mut lab, Duration::from_millis(9500));
+    assert_eq!(lab.core.sockets(true), 1, "the system took all {all} of it, and nothing waits");
     let mut got = vec![0; 100 << 10];
     c.read_exact(&mut got).unwrap();
     pause(&mut lab, Duration::from_millis(1000));
@@ -2344,6 +2409,46 @@ fn who_still_sends_its_body_reads_the_end_of_its_answer() {
     lab.say = answer(id, 0, 2, b"ok");
     pause(&mut lab, Duration::from_millis(3500));
     assert_eq!(lab.core.open_connections(), 0);
+}
+
+/// It says that it sends no more, and reads on. Some of what it sent is not read
+/// yet when both sides have ended: a connection that is closed with something
+/// unread is reset, and the rest of the answer is lost with it.
+#[test]
+fn who_ends_behind_a_long_body_reads_the_end_of_its_answer() {
+    // The body it announced, and one that it breaks off.
+    for length in [3 << 20, 9 << 20] {
+        let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_secs(30)));
+        // It takes little ahead: most of the answer waits in the system.
+        let c = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        c.set_recv_buffer_size(16 << 10).unwrap();
+        c.connect(&lab.addr.into()).unwrap();
+        let mut c = TcpStream::from(c);
+        c.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        write!(c, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n").unwrap();
+        let mut sends = c.try_clone().unwrap();
+        let sender = std::thread::spawn(move || {
+            // Once the answer has been read nobody takes the rest of it.
+            sends.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+            let (body, mut sent) = (vec![b'x'; 3 << 20], 0);
+            while let Ok(n @ 1..) = sends.write(&body[sent..]) {
+                sent += n;
+            }
+            let _ = sends.shutdown(Shutdown::Write);
+            sent
+        });
+        // Dart does not read the body, and answers.
+        let id = lab.until(1).id;
+        pause(&mut lab, Duration::from_millis(200));
+        let body = vec![b'y'; 1 << 20];
+        lab.say = answer(id, 0, body.len() as u64, &body);
+        pause(&mut lab, Duration::from_millis(500));
+        let got = lab.rest(&mut c);
+        // More than is taken of a body that nobody reads.
+        let sent = sender.join().unwrap();
+        assert!(sent > 1 << 20, "{sent}");
+        assert!(is_whole(&got, body.len()), "of {length}: {} {:?}", got.len(), &got[got.len() - 30..]);
+    }
 }
 
 /// It has sent on in time, and only the turn of the others came first.
@@ -2942,4 +3047,33 @@ mod local {
             assert!(lab.turn().is_empty());
         }
     }
+}
+
+/// A turn that accepts somebody looks at the poll again: a request that lies
+/// there comes with it, and of one that says nothing yet no event is left that
+/// would wake Dart, though the poll tells of the room to write of each new
+/// socket.
+#[test]
+#[cfg(target_os = "linux")]
+fn who_connects_wakes_dart_once() {
+    use std::os::fd::AsRawFd;
+
+    let mut lab = Lab::new();
+    let mut to = [0; 4096];
+    let mut turn = |lab: &mut Lab| lab.core.turn(&[], &mut to, Duration::ZERO);
+    let has_event = |lab: &Lab| {
+        let mut p = libc::pollfd { fd: lab.core.poll.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut p, 1, 0) > 0 }
+    };
+    let quiet = lab.client();
+    assert!(has_event(&lab));
+    assert_eq!(turn(&mut lab), 0);
+    assert_eq!(lab.core.open_connections(), 1);
+    assert!(!has_event(&lab));
+
+    let mut asks = lab.client();
+    asks.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    assert!(turn(&mut lab) > 0);
+    assert!(!has_event(&lab));
+    drop(quiet);
 }

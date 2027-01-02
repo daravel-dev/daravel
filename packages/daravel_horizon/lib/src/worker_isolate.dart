@@ -27,6 +27,7 @@ final class HorizonWorkerStart {
     this.backoffSeconds,
     this.timeout,
     this.sleep = const Duration(seconds: 3),
+    this.force = false,
     this.maxJobs,
     this.maxTime,
     this.idleTransactionTimeout,
@@ -64,6 +65,9 @@ final class HorizonWorkerStart {
 
   /// The wait of an idle worker between polls.
   final Duration sleep;
+
+  /// Whether it takes jobs in maintenance mode too.
+  final bool force;
 
   /// The worker exits after this many jobs, for a fresh one.
   final int? maxJobs;
@@ -288,6 +292,7 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
               : [for (final s in start.backoffSeconds!) Duration(seconds: s)],
           timeout: start.timeout,
           sleep: start.sleep,
+          force: start.force,
           maxJobs: start.maxJobs,
           maxTime: start.maxTime,
           // At once, before fromJson, JobProcessing or the handler can block

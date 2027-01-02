@@ -774,6 +774,9 @@ final class RouteEntry {
   ]) {
     // The lookup's hot path: nothing allocated (failedConstraint is the
     // same check, for route:explain).
+    if (params.isEmpty || _wheres.isEmpty && globalPatterns.isEmpty) {
+      return true;
+    }
     for (final entry in params.entries) {
       final pattern = _wheres[entry.key] ?? globalPatterns[entry.key];
       if (pattern != null && !pattern.hasMatch(entry.value)) {

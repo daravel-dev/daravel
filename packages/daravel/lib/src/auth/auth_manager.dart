@@ -57,15 +57,29 @@ final class AuthConfig implements ConfigSection {
     return algorithm == .rs256 ? throw _rs256Guard : algorithm;
   }
 
+  /// `AUTH_TOKEN_EXPIRATION`: 0 is no lifetime, as in Sanctum. Anything else
+  /// that no token can outlive would let [TokenGuard.pruneExpired] delete them
+  /// all: one below 0, and one past what a date holds. The most is about 950
+  /// years, so that the date it asks for is one of every database.
+  static Duration? _tokenExpiration(Env env) {
+    const most = 500000000;
+    final minutes = env.integer('AUTH_TOKEN_EXPIRATION', 0);
+    if (minutes < 0 || minutes > most) {
+      throw ConfigException(
+        'AUTH_TOKEN_EXPIRATION must be a number of minutes from 1 to $most, or '
+        '0 for tokens without a lifetime, got $minutes.',
+      );
+    }
+    return minutes == 0 ? null : Duration(minutes: minutes);
+  }
+
   /// The settings in `AUTH_*`, `JWT_*` and `SANCTUM_*`.
   factory AuthConfig.fromEnv(Env env) => AuthConfig(
-    defaultGuard: env.string('AUTH_GUARD', 'token'),
-    tokenExpiration: env.has('AUTH_TOKEN_EXPIRATION')
-        ? Duration(minutes: env.integer('AUTH_TOKEN_EXPIRATION'))
-        : null,
-    tokenTable: env.string('AUTH_TOKEN_TABLE', 'personal_access_tokens'),
+    defaultGuard: env.filled('AUTH_GUARD') ?? 'token',
+    tokenExpiration: _tokenExpiration(env),
+    tokenTable: env.filled('AUTH_TOKEN_TABLE') ?? 'personal_access_tokens',
     tokenPrefix: env.string('SANCTUM_TOKEN_PREFIX', ''),
-    jwtSecret: env.maybeString('JWT_SECRET'),
+    jwtSecret: env.filled('JWT_SECRET'),
     jwtPreviousSecrets: _splitPreviousSecrets(
       env.maybeString('JWT_PREVIOUS_SECRETS'),
     ),
@@ -90,7 +104,8 @@ final class AuthConfig implements ConfigSection {
   /// The guard used when none is named (`AUTH_GUARD`, `token`).
   final String defaultGuard;
 
-  /// Sanctum-style global token lifetime (`AUTH_TOKEN_EXPIRATION` minutes).
+  /// Sanctum-style global token lifetime (`AUTH_TOKEN_EXPIRATION` minutes, 0
+  /// for none).
   final Duration? tokenExpiration;
 
   /// The personal access tokens table, shared with Sanctum.
@@ -586,8 +601,23 @@ final class AuthManager {
   void useForRequest(String name) => AuthScope.state().activeGuard = name;
 
   /// The authenticated user of the guard, or null.
-  Future<T?> user<T extends Authenticatable>({String? guard}) async =>
-      await this.guard(guard).user() as T?;
+  Future<T?> user<T extends Authenticatable>({String? guard}) async {
+    final asked = this.guard(guard);
+    if (asked is RequestGuard<Authenticatable> && _keepsUser(asked)) {
+      final state = AuthScope.state();
+      if (state.resolved.contains(asked.name)) {
+        return asked.heldIn(state) as T?;
+      }
+    }
+    return await asked.user() as T?;
+  }
+
+  /// Whether [guard] is one of the framework's that have [RequestGuard.user]
+  /// as it is: the user it found is the one that the request holds under its
+  /// name. A guard of an application may answer in a way of its own.
+  static bool _keepsUser(Guard<Authenticatable> guard) =>
+      guard is TokenGuard<Authenticatable> ||
+      guard is JwtGuard<Authenticatable>;
 
   /// The authenticated user, for code that also runs where there is nobody
   /// to ask (a log, a feature flag, a policy): null for a guest, and also
@@ -771,7 +801,10 @@ final class AuthenticateMiddleware
     final auth = Container.current.make<AuthManager>();
     final names = guards.isEmpty ? <String>[auth.defaultGuard] : guards;
     for (final name in names) {
-      if (await auth.guard(name).check()) {
+      final guard = auth.guard(name);
+      if (AuthManager._keepsUser(guard)
+          ? await guard.user() != null
+          : await guard.check()) {
         auth.useForRequest(name);
         return null;
       }

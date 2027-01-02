@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mcp/daravel_mcp.dart';
@@ -86,6 +87,89 @@ void main() {
     store.readOnly = true;
     (await mcp.ping()).assertSuccessful();
     expect(await status('GET'), 503);
+  });
+
+  test('a session that cannot be saved fails the call that changed it, not '
+      'the calls beside it in the batch, which have run', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final level = McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {
+      'level': 'error',
+    });
+    final batch = await mcp.post([
+      level,
+      McpTestClient.jsonRpcRequest(2, 'tools/call', {
+        'name': 'add',
+        'arguments': {'a': 2, 'b': 3},
+      }),
+    ]);
+    expect(batch.status, 200);
+    final [failed, done] = batch.json! as List<Object?>;
+    expect(failed, {
+      'jsonrpc': '2.0',
+      'id': 1,
+      'error': {'code': -32603, 'message': 'Internal error'},
+    });
+    expect(done, containsPair('id', 2));
+    expect(jsonEncode(done), contains('Sum: 5'));
+
+    // Nothing else has run: the client may send all of it again.
+    expect((await mcp.post(level)).status, 503);
+    expect((await mcp.post([level])).status, 503);
+
+    // An error that the save has nothing to do with stays what it is.
+    final wrong = McpTestClient.jsonRpcRequest(3, 'logging/setLevel', {
+      'level': 'bogus',
+    });
+    for (final others in [
+      [McpTestClient.jsonRpcRequest(4, 'ping')],
+      const <Object?>[],
+    ]) {
+      final mixed = await mcp.post([level, wrong, ...others]);
+      expect(mixed.status, 200);
+      final [first, second, ...] = mixed.json! as List<Object?>;
+      expect(first, containsPair('error', containsPair('code', -32603)));
+      expect(second, containsPair('error', containsPair('code', -32602)));
+    }
+  });
+
+  test('nor is a batch sent again whose other call has run and was '
+      'cancelled', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final answer = mcp.post([
+      McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {'level': 'error'}),
+      McpTestClient.jsonRpcRequest(2, 'tools/call', {
+        'name': 'slow',
+        'arguments': <String, Object?>{},
+      }),
+    ]);
+    await slowStarted.future;
+    await mcp.notify('notifications/cancelled', {'requestId': 2});
+    final batch = await answer;
+    expect(batch.status, 200);
+    expect(batch.json, [allOf(containsPair('id', 1), contains('error'))]);
+  });
+
+  test('nor one with a notification, which has been taken', () async {
+    await boot();
+    mcp.protocolVersion = '2025-03-26';
+    await mcp.initialize();
+    store.readOnly = true;
+    final batch = await mcp.post([
+      McpTestClient.jsonRpcRequest(1, 'logging/setLevel', {'level': 'error'}),
+      {
+        'jsonrpc': '2.0',
+        'method': 'notifications/cancelled',
+        'params': {'requestId': 7},
+      },
+    ]);
+    expect(batch.status, 200);
+    expect(batch.json, [allOf(containsPair('id', 1), contains('error'))]);
   });
 
   test('a damaged session has ended: 404, on which the client starts a new '

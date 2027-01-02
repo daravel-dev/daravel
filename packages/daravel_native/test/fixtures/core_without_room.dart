@@ -2,14 +2,16 @@ import 'dart:io';
 
 import 'package:daravel_native/native_core.dart';
 
-/// The threads of the cores of this process.
-int threads() => Directory('/proc/self/task').listSync().where((task) {
-  try {
-    return File('${task.path}/comm').readAsStringSync() == 'daravel-idle\n';
-  } on FileSystemException {
-    return false; // It has ended meanwhile.
-  }
-}).length;
+/// The threads of the cores of this process. With links followed the listing
+/// looks at each of them, and fails for one that has ended meanwhile.
+int threads() =>
+    Directory('/proc/self/task').listSync(followLinks: false).where((task) {
+      try {
+        return File('${task.path}/comm').readAsStringSync() == 'daravel-idle\n';
+      } on FileSystemException {
+        return false; // It has ended meanwhile.
+      }
+    }).length;
 
 /// Prints how many threads there are with one core, and how many after five
 /// more that found no memory for their buffers.

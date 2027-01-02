@@ -105,9 +105,10 @@ Sebuah `SupervisorPlan` menjelaskan satu supervisor:
 | `minProcesses`, `maxProcesses` | `1`, `1` | Jumlah worker paling sedikit dan paling banyak. `minProcesses: 0` membiarkan pool `auto` yang menganggur tanpa worker |
 | `balanceMaxShift` | `1` | Jumlah worker paling banyak yang ditambah atau dikurangi per evaluasi |
 | `balanceCooldown` | 3 detik | Jarak waktu antara dua evaluasi pool `auto` |
-| `maxJobs`, `maxTime` | tidak ada | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
+| `maxJobs`, `maxTime` | tidak ada (`0` juga) | Worker keluar setelah sebanyak itu job atau selama itu, lalu worker baru berjalan |
 | `tries`, `backoff`, `timeout` | tidak ada | Menggantikan nilai milik job |
 | `sleep` | 3 detik | Jeda worker yang menganggur di antara dua poll |
+| `force` | `false` | Worker tetap mengambil job selama mode maintenance ([Mode maintenance](deployment.md#mode-maintenance)) |
 | `nice` | `0` | Diterima demi kesetaraan dengan Laravel Horizon; tidak berpengaruh pada isolate |
 
 `plans:` adalah supervisor untuk setiap environment (`defaults` di
@@ -278,7 +279,7 @@ database-nya sendiri: hitung `maxProcesses` setiap supervisor ke dalam
 - **`horizon:pause`** membuat setiap worker berhenti mengambil job
   sementara job yang berjalan diselesaikan; `horizon:continue` membuatnya
   mengambil job lagi. Supervisor `auto` mempertahankan jumlah worker-nya
-  selama dijeda.
+  selama dijeda, dan, kecuali punya `force`, selama aplikasi sedang down.
 
 ### Di bawah orchestrator
 
@@ -529,7 +530,7 @@ route sebuah tab dashboard. Path berada di bawah
 
 | Method dan path | Jawaban |
 | :-- | :-- |
-| `GET /stats` | Status, job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
+| `GET /stats` | Status, apakah aplikasi sedang `down` (`null` bila maintenance store-nya tidak menjawab dalam satu detik), job per menit, job satu jam terakhir, job gagal satu minggu terakhir, worker, perkiraan waktu tunggu per queue |
 | `GET /workload` | Setiap queue dari setiap supervisor: job menunggu, worker, perkiraan waktu tunggu dalam detik |
 | `GET /masters` | State master dan worker setiap supervisor |
 | `GET /stream` | Server-sent events: `stats` dan `workload` setiap detik |
@@ -545,7 +546,7 @@ route sebuah tab dashboard. Path berada di bawah
 | Perintah | Fungsi |
 | :-- | :-- |
 | `horizon [--dashboard=[host]:port]` | Menjalankan supervisor di proses ini |
-| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`; exit code 1 bila inactive |
+| `horizon:status` | Mencetak apakah Horizon `running`, `paused`, atau `inactive`, dan apakah worker-nya menunggu karena aplikasi sedang down, atau bahwa hal itu tidak diketahui; exit code 1 bila inactive |
 | `horizon:list` | Worker: nama, supervisor, queue, job yang diproses, sibuk; lalu percobaan terakhir yang dibunuh karena melewati timeout |
 | `horizon:supervisors` | Setiap supervisor: queue, worker dari `minProcesses..maxProcesses`, balance, dan apakah ia `running`, `paused`, atau `inactive` |
 | `horizon:pause`, `horizon:continue` | Setiap worker berhenti mengambil job; mengambilnya lagi |

@@ -1337,6 +1337,11 @@ final class _Generator {
                 message,
                 file: fileKeys.contains(path),
                 array: list.any((rule) => rule is ArrayRule),
+                sizeOf: list.any((r) => r is NumericRule || r is IntegerRule)
+                    ? 'numeric'
+                    : list.any((r) => r is ArrayRule || r is ListRule)
+                    ? 'array'
+                    : null,
               );
         if (check == null) {
           skipped.add(rule.name);
@@ -1506,22 +1511,27 @@ final class _Generator {
   /// The `Check` expression of [rule], or `null` when only the server can
   /// check it (database lookups, dates, files, closures, ...). [file]: the
   /// field is a file, whose size rules count kilobytes. [array]: it has the
-  /// `array` rule, with which `in` is about each element.
+  /// `array` rule, with which `in` is about each element. [sizeOf]: the rules
+  /// say what the message of a size is about, whatever is sent: a number
+  /// (`numeric`) or items (`array`).
   String? _check(
     Rule rule,
     String path,
     String Function(String key) m, {
     bool file = false,
     bool array = false,
+    String? sizeOf,
   }) {
     String pattern(String name, RegExp regex, {bool negate = false}) =>
         'Check.pattern(${_str(name)}, ${_str(regex.pattern)}, ${m(name)}'
         '${regex.isUnicode ? ', unicode: true' : ''}'
         '${regex.isCaseSensitive ? '' : ', caseSensitive: false'}'
         '${negate ? ', negate: true' : ''})';
-    String sizes(String name) =>
-        "{'string': ${m('$name.string')}, 'numeric': ${m('$name.numeric')}, 'array': ${m('$name.array')}"
-        "${file ? ", 'file': ${m('$name.file')}" : ''}}";
+    String sizes(String name) => sizeOf != null
+        // The one that a check falls back to.
+        ? "{'string': ${m('$name.$sizeOf')}}"
+        : "{'string': ${m('$name.string')}, 'numeric': ${m('$name.numeric')}, 'array': ${m('$name.array')}"
+              "${file ? ", 'file': ${m('$name.file')}" : ''}}";
     return switch (rule) {
       RequiredRule() => 'Check.required(${m('required')})',
       StringRule() => "Check.type('string', ${m('string')})",

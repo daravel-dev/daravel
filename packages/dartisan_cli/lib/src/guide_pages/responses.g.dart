@@ -127,6 +127,12 @@ an unknown name is ignored, as in Laravel. For a resource a route returns, the
 kernel loads what the query asks for before it writes the response, a page at a
 time. Called anywhere else, what is not loaded is left out.
 
+`included` holds an object once, however many parents name it. A many-to-many
+relation is the exception, as in Laravel: the same object with other content
+for another parent, such as pivot data in `meta`, is there again. The
+`resolver:` of a relationship gives its models, a `JsonApiResource` or a
+`JsonApiCollection`.
+
 `toType` has no default, because naming it after the class would need reflection.
 `toId` defaults to the model's key. `toLinks` and `toMeta` add those members, and
 `JsonApiResource.configure(version: '1.1')` adds `jsonapi`. `maxRelationshipDepth`
@@ -841,6 +847,11 @@ up among the files found, so no part of the URL reaches the file system: `..`,
 missing directory aborts the boot. Several `withStatic` calls add directories;
 `asset` uses the first that has the file, and `prefix: '/'` serves from the root
 without hiding your routes.
+
+That is the other way round than under Laravel, where the web server looks into
+`public/` first and a file always wins. Here `get('/{slug}', ...)` answers
+`/app.js` too, wherever it is registered: keep such names out of the parameter,
+with `.where('slug', '[^.]+')`, and the file answers.
 
 For a single page application whose build is served from the root,
 `get('/{any}', page).where('any', '[^.]*')` gives the page for every path without a

@@ -122,7 +122,8 @@ Dibanding `memory`, yang berubah:
   socket) gagal bila ada beberapa isolate, saat itu juga, dengan error
   dari pengirimannya.
 - Penyimpanan ini menyimpan `CACHE_PROCESS_MAX_ENTRIES` (10 000) nilai
-  untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu.
+  untuk seluruh server. Bila penuh, nilai yang kedaluwarsa dibuang lebih dulu;
+  bila tidak ada, yang paling lama tidak dipakai.
 
 Lock, tag, `increment`, `remember`, `flexible`, denylist JWT, dan sesi
 driver `cache` berjalan di atasnya sama seperti di `memory`; sesi membaca
@@ -391,6 +392,12 @@ di sekitar loop itu (`timeout`, batas waktu) baru menyala setelah loop selesai.
   UNSIGNED`): job yang direservasi sesering itu gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, dan job di belakangnya
   tetap berjalan (increment Laravel gagal di titik itu pada MySQL).
+- Job yang memanggil `ctx.release(delay)` lalu melempar exception, atau kehabisan
+  waktu, menunggu selama `delay` itu, bukan selama `backoff`-nya, seperti di
+  Laravel. Pada percobaan terakhirnya job itu gagal.
+- `queue:retry all` membiarkan di `failed_jobs` job yang tidak bisa dikembalikan
+  ke antrean, misalnya job di koneksi queue yang tidak dimiliki aplikasi ini,
+  menyebutnya di stderr, lalu melanjutkan ke job lainnya. Exit code-nya lalu 1.
 - Selama store untuk lock `WithoutOverlapping` mati, job yang memakainya tidak
   berjalan. Setiap percobaan lalu menunggu 5 detik sebelum percobaan
   berikutnya, makin lama sampai satu menit (atau `backoff` milik job bila itu
@@ -639,27 +646,38 @@ berhenti:
   trace-nya lalu paling banyak satu per menit, menunggu lebih lama di antara
   polling (`--sleep`, dua kali lipat setelah setiap error berikutnya, paling
   lama satu menit, dengan jitter), dan melanjutkan begitu keduanya pulih.
-  Flag `queue:pause` yang tidak bisa dibaca dianggap tidak di-pause. Di
+  Selama flag `queue:pause` tidak bisa dibaca, yang terakhir dibaca worker
+  tetap berlaku; yang belum pernah terbaca dianggap tidak di-pause. Di
   PostgreSQL, `LISTEN` yang tidak bisa dibuka, atau yang terputus, dibuka
   lagi 30 detik kemudian (`DatabaseQueue(listenRetry:)`); sementara itu
   worker melakukan polling.
+- Bila sebuah job gagal karena yang dibutuhkannya sedang tidak ada (database,
+  Redis, dan apa yang Anda sebut dengan `exceptions.unavailable<T>()`), worker
+  menunggu sebelum mengambil job berikutnya: selama `--sleep`, dan lebih lama
+  untuk setiap job berikutnya yang berturut-turut gagal dengan cara itu, seperti
+  di atas. Job itu sendiri sudah memakai satu percobaan. Tanpa jeda ini, outage
+  beberapa detik menghabiskan semua percobaan dari semua job yang antre di
+  tempat lain, misalnya di Redis. Dengan `--stop-when-empty` worker berakhir di
+  situ dan meninggalkan job lainnya untuk worker berikutnya. Worker Laravel
+  berakhir dalam kedua keadaan itu, lalu process manager menjalankannya lagi.
 - Push yang gagal melepas unique lock yang diambilnya, sehingga dispatch
   berikutnya dari unique job tidak dilewati. Bila koneksi ke database terputus
   di tengah push, job-nya bisa saja sudah masuk queue, dan dispatch berikutnya
-  memasukkan satu lagi. Dispatch debounced baru
-  menggantikan dispatch sebelumnya setelah ia sendiri masuk queue: bila
-  push-nya gagal, yang sebelumnya tetap berjalan; bila store gagal tepat
-  setelah push, hal itu dicatat di log dan keduanya bisa berjalan; di dalam
-  transaction pada koneksi tabel cache, bila itu bukan koneksi default, error-nya
-  dilempar sehingga transaction itu di-rollback. Bila penyimpanan lock saat itu juga mati (queue dan lock
-  berada di satu database yang hilang tepat setelah commit), order-nya
-  tersimpan, job-nya tidak masuk queue, dan unique lock-nya untuk sementara
-  tetap ada. Dispatch berikutnya untuk order itu di isolate yang sama tetap masuk
-  queue. Untuk isolate lain, isolate tadi mencoba melepas lock-nya lagi selama
-  satu jam, setiap kali ia melakukan push atau worker-nya mencari job. Bila ia
-  berhenti sebelum itu, atau tidak melakukan keduanya, lock-nya tetap ada sampai
-  `uniqueFor` lewat, dan dispatch di tempat lain dilewati sampai saat itu,
-  selama setahun bila job tidak menetapkan `uniqueFor`.
+  memasukkan satu lagi. Dispatch debounced baru menggantikan dispatch
+  sebelumnya setelah ia sendiri masuk queue: bila push-nya gagal, yang
+  sebelumnya tetap berjalan; bila store gagal tepat setelah push, hal itu
+  dicatat di log dan keduanya bisa berjalan; di dalam transaction pada koneksi
+  tabel cache, bila itu bukan koneksi default, error-nya dilempar sehingga
+  transaction itu di-rollback. Bila penyimpanan lock saat itu juga mati (queue
+  dan lock berada di satu database yang hilang tepat setelah commit),
+  order-nya tersimpan, job-nya tidak masuk queue, dan unique lock-nya untuk
+  sementara tetap ada. Dispatch berikutnya untuk order itu di isolate yang
+  sama tetap masuk queue. Untuk isolate lain, isolate tadi mencoba melepas
+  lock-nya lagi selama satu jam, setiap kali ia melakukan push atau worker-nya
+  mencari job. Bila ia berhenti sebelum itu, atau tidak melakukan keduanya,
+  lock-nya tetap ada sampai `uniqueFor` lewat, dan dispatch di tempat lain
+  dilewati sampai saat itu, selama setahun bila job tidak menetapkan
+  `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
 - Unique job yang selesai mengembalikan lock-nya bersama barisnya bila queue dan
@@ -671,20 +689,23 @@ berhenti:
   jam, selama worker itu masih mengambil job. Dispatch
   yang dilewati karena lock-nya dipegang dicatat di level `notice`, sekali per id
   dan per jam di setiap isolate, dan selebihnya di level `debug`.
-- `queue:clear` pada antrean `database` mengembalikan kunci unik dari job yang
-  masih menunggu; job yang sedang direservasi worker menyimpan kuncinya sampai
-  selesai, dan job yang di-push sementara itu tetap ada, beserta kuncinya.
-  Reservasi yang lebih tua dari `retry_after` dihitung sebagai job yang
-  menunggu: worker yang memblokir isolate-nya selama itu mungkin masih
-  menjalankannya, dan id yang sama lalu dapat di-dispatch di sampingnya. Di
-  Redis kunci-kunci itu tetap ada sampai `uniqueFor` berakhir, seperti di
-  Laravel.
+- `queue:clear` mengembalikan kunci unik dari job yang masih menunggu, yang
+  tidak dilakukan Laravel; job yang sedang direservasi worker menyimpan
+  kuncinya sampai selesai. Bila worker itu mati, atau tidak dapat memberi tahu
+  antrean bagaimana job itu berakhir, sebelum mengembalikan kuncinya, tidak ada
+  lagi yang mengembalikannya: kunci itu tetap ada sampai `uniqueFor` lewat,
+  setahun bila job tidak mengaturnya. Job yang di-push sementara itu tetap
+  ada, beserta kuncinya, pada antrean `database`; di Redis job itu tetap ada,
+  atau terhapus dan kuncinya dikembalikan. Reservasi yang lebih tua dari
+  `retry_after` dihitung sebagai job yang menunggu: worker yang memblokir
+  isolate-nya selama itu mungkin masih menjalankannya, dan id yang sama lalu
+  dapat di-dispatch di sampingnya.
 - `serve` menolak `QUEUE_UNIQUE_LOCK_STORE=memory` dengan beberapa isolate
   atau dengan queue worker embedded: setiap isolate akan menyimpan lock-nya
   sendiri.
 - `queue:work --memory=128` menghentikan worker dengan exit code 12 begitu
   prosesnya memakai sebanyak itu megabyte, seperti `--memory` di Laravel
-  (tanpa batas secara default).
+  (tanpa batas secara default, juga dengan `0`).
 
 Untuk monitoring dan operasional (hook yang menjadi dasar dashboard ala
 Horizon):
@@ -697,6 +718,9 @@ Horizon):
   mengambil job dari queue itu (job yang sedang berjalan tetap selesai)
   sampai `dartisan queue:continue database:emails`; `QueueWorker.pause()` /
   `resume()` melakukan hal yang sama untuk satu worker.
+- `dartisan down` menahan setiap worker sampai `dartisan up`, kecuali yang
+  dijalankan dengan `queue:work --force`
+  ([Mode maintenance](deployment.md#mode-maintenance)).
 - `Queue.manager.route<SendEmail>(queue: 'emails')` menentukan tujuan satu tipe job,
   di satu tempat. `withoutDelay()` pada dispatch membatalkan `delay(...)`-nya.
 - `bool get deleteWhenMissingModels => true` membuang job yang modelnya sudah hilang.
@@ -922,46 +946,47 @@ string apa adanya, sebagai namanya di `schedule:list` dan lock
 `onOneServer`, dan scheduler yang diberi command runner sendiri menerima
 string itu apa adanya.
 
-`schedule:work` dan scheduler embedded mulai dari menit yang sedang
-berjalan, sehingga restart yang lama tidak menghilangkan satu menit pun
-(`schedule:work` di Laravel menunggu menit penuh berikutnya). Setiap task
-pada menit itu dicatat saat dimulai, dan scheduler yang dijalankan di mesin
-yang sama dalam menit tersebut, setelah scheduler lama atau di sampingnya,
-hanya menjalankan task yang belum dimulai; scheduler lama, selama masih
-bekerja, melewati task yang sudah dimulai scheduler baru. Task yang sudah dimulai tidak
-dijalankan lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak
-menunggu task yang masih berjalan di scheduler lama: task yang membutuhkan
-hasil task sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store
-default, jadi store itu harus tetap ada setelah proses berakhir (`file`,
-`database`, atau `redis`); mesin yang memakainya bersama harus memiliki nama
-host yang berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik
-satu proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi
-daripada tidak sama sekali: store yang sedang mati, container baru (nama host-nya lain), closure tanpa nama (beri nama dengan
-`named()`), scheduler lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga task tetap satu kali dalam semua keadaan
-ini.
+`schedule:work` dan scheduler embedded mulai dari menit yang sedang berjalan,
+sehingga restart yang lama tidak menghilangkan satu menit pun (`schedule:work`
+di Laravel menunggu menit penuh berikutnya). Setiap task pada menit itu
+dicatat saat dimulai, dan scheduler yang dijalankan di mesin yang sama dalam
+menit tersebut, setelah scheduler lama atau di sampingnya, hanya menjalankan
+task yang belum dimulai; scheduler lama, selama masih bekerja, melewati task
+yang sudah dimulai scheduler baru. Task yang sudah dimulai tidak dijalankan
+lagi, juga bila terpotong di tengah jalan, dan scheduler baru tidak menunggu
+task yang masih berjalan di scheduler lama: task yang membutuhkan hasil task
+sebelumnya harus memeriksanya sendiri. Catatannya ada di cache store default,
+jadi store itu harus tetap ada setelah proses berakhir (`file`, `database`,
+atau `redis`); mesin yang memakainya bersama harus memiliki nama host yang
+berbeda. Catatan itu disimpan satu hari, atau dua menit di store milik satu
+proses. Bila sebuah task tidak dapat dikenali, task itu dijalankan lagi
+daripada tidak sama sekali: store yang sedang mati, container baru (nama
+host-nya lain), closure tanpa nama (beri nama dengan `named()`), scheduler
+lama yang tertahan task lambat lebih dari satu hari. `onOneServer()` menjaga
+task tetap satu kali dalam semua keadaan ini.
 
-Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded
-tidak memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di background,
-paling lama 30 detik sejak sinyal (`Scheduler.stop(drain:)`; scheduler
-embedded memakai tiga perempat dari sisa shutdown timeout). Lock `withoutOverlapping` dari task
-yang masih berjalan setelah itu dilepas dan task tersebut berakhir bersama
-prosesnya, alih-alih menghalangi run berikutnya sampai lock-nya kedaluwarsa;
-`dartisan schedule:clear-cache` melepas lock overlap yang tertinggal dari
-scheduler yang di-kill. Task yang filter-nya (`when`, `skip`) atau lock-nya
-melempar exception dicatat ke log dan dilewati (`ScheduledTaskSkipped`
-dengan alasan `error`), dan task lain di menit itu tetap berjalan; begitu juga task yang
-store lock-nya tidak menjawab dalam 30 detik, dan task yang berjalan beberapa
-kali dalam satu menit mencoba lagi pada waktu berikutnya. Event
-listener yang melempar exception dicatat ke log, dan task-nya tetap
-berjalan. Seperti di Laravel, lock `onOneServer` memakai ekspresi dan
-nama task serta menit saat run dimulai, sehingga task lambat sebelumnya
-tidak bisa menggesernya ke menit berikutnya di satu server. Lock itu disimpan 23 jam sejak menit
-tersebut (di Laravel satu jam), jadi server yang baru sampai ke task itu
-berjam-jam kemudian tidak menjalankannya lagi. Server yang terlambat lebih
-dari 23 jam melewatkan task itu dan mencatatnya di log, sebab tidak ada lagi
-yang memberi tahu apakah server lain sudah menjalankannya. Job tanpa nama
-dari class yang sama dibedakan lewat datanya, dan closure tanpa nama
-membutuhkan `named(...)`.
+Saat `SIGTERM`, `schedule:work`, `schedule:run`, dan scheduler embedded tidak
+memulai task baru dan menunggu task yang sedang berjalan, termasuk yang di
+background, paling lama 30 detik sejak sinyal (`Scheduler.stop(drain:)`;
+scheduler embedded memakai tiga perempat dari sisa shutdown timeout). Lock
+`withoutOverlapping` dari task yang masih berjalan setelah itu dilepas dan
+task tersebut berakhir bersama prosesnya, alih-alih menghalangi run berikutnya
+sampai lock-nya kedaluwarsa; `dartisan schedule:clear-cache` melepas lock
+overlap yang tertinggal dari scheduler yang di-kill. Task yang filter-nya
+(`when`, `skip`) atau lock-nya melempar exception dicatat ke log dan dilewati
+(`ScheduledTaskSkipped` dengan alasan `error`), dan task lain di menit itu
+tetap berjalan; begitu juga task yang store lock-nya tidak menjawab dalam 30
+detik, dan task yang berjalan beberapa kali dalam satu menit mencoba lagi pada
+waktu berikutnya. Event listener yang melempar exception dicatat ke log, dan
+task-nya tetap berjalan. Seperti di Laravel, lock `onOneServer` memakai
+ekspresi dan nama task serta menit saat run dimulai, sehingga task lambat
+sebelumnya tidak bisa menggesernya ke menit berikutnya di satu server. Lock
+itu disimpan 23 jam sejak menit tersebut (di Laravel satu jam), jadi server
+yang baru sampai ke task itu berjam-jam kemudian tidak menjalankannya lagi.
+Server yang terlambat lebih dari 23 jam melewatkan task itu dan mencatatnya di
+log, sebab tidak ada lagi yang memberi tahu apakah server lain sudah
+menjalankannya. Job tanpa nama dari class yang sama dibedakan lewat datanya,
+dan closure tanpa nama membutuhkan `named(...)`.
 
 Ekspresi cron dibaca dalam `SCHEDULE_TIMEZONE` (`app.schedule_timezone`
 dari Laravel), atau dalam UTC bila tidak di-set, kecuali sebuah task
@@ -1007,6 +1032,14 @@ Setiap frekuensi scheduler Laravel punya method-nya, dengan default Laravel:
 setiap bulan: Laravel menulis tanggal terakhir bulan berjalan ke dalam
 ekspresinya, dan di sana itu benar karena setiap menit jadwalnya
 dideklarasikan ulang.
+
+Selama aplikasi dalam mode maintenance (`dartisan down`), task yang jatuh tempo
+dilewati; tambahkan `evenInMaintenanceMode()` pada task yang harus tetap
+berjalan ([Mode maintenance](deployment.md#mode-maintenance)):
+
+```dart
+schedule.command('db:backup').hourly().evenInMaintenanceMode();
+```
 
 ### Task sub-menit
 

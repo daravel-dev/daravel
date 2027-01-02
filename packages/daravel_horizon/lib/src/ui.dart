@@ -106,14 +106,14 @@ const ago=t=>{if(t==null)return'-';const s=Math.max(0,Math.round((Date.now()-t)/
 const status=t=>{document.getElementById('status').textContent=t;};
 function xsrf(){const m=document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/);return m?{'X-XSRF-TOKEN':decodeURIComponent(m[1])}:{};}
 async function api(path,opts){const r=await fetch(base+'/api'+path,Object.assign({credentials:'same-origin',headers:Object.assign({accept:'application/json','content-type':'application/json'},xsrf())},opts||{}));
-if(!r.ok)throw new Error('HTTP '+r.status);return r.status===204?null:r.json();}
+if(!r.ok){const a=await r.json().catch(()=>null);throw new Error(a&&a.message||'HTTP '+r.status);}return r.status===204?null:r.json();}
 function table(box,cols,rows,empty){box.replaceChildren();if(!rows||!rows.length){box.append(el('div','empty',empty));return;}
 const t=el('table'),h=el('tr');for(const c of cols)h.append(el('th',c.n?'n':'',c.label));const hd=el('thead');hd.append(h);t.append(hd);
 const b=el('tbody');for(const r of rows){const tr=el('tr');for(const c of cols){const td=el('td',c.n?'n':'');const v=c.cell(r);if(v instanceof Node)td.append(v);else td.textContent=v==null?'':String(v);tr.append(td);}b.append(tr);}t.append(b);box.append(t);}
 function two(main,sub,code){const d=el('div');d.append(el('div',code?'code':'',main));if(sub)d.append(el('div','sub',sub));return d;}
 function tags(list){const d=el('div');for(const t of list||[])d.append(el('span','tag',t));return d;}
 function stats(s){const box=document.getElementById('view-dashboard');const st=el('div','stats');
-for(const [v,l] of [[s.status,'status'],[fmt(s.jobsPerMinute),'jobs / minute'],[fmt(s.recentJobs),'jobs past hour'],[fmt(s.failedJobs),'failed past week'],[fmt(s.processes),'processes']]){const c=el('div','stat');c.append(el('div','v',v),el('div','l',l));st.append(c);}
+for(const [v,l] of [[s.status+(s.down?' (down)':s.down===null?' (down: not known)':''),'status'],[fmt(s.jobsPerMinute),'jobs / minute'],[fmt(s.recentJobs),'jobs past hour'],[fmt(s.failedJobs),'failed past week'],[fmt(s.processes),'processes']]){const c=el('div','stat');c.append(el('div','v',v),el('div','l',l));st.append(c);}
 const w=el('div');box.replaceChildren(st,w);return w;}
 function workload(rows,box){table(box,[{label:'Queue',cell:x=>two(x.name,x.connection+' · '+x.supervisor,true)},{label:'Jobs',n:1,cell:x=>fmt(x.length)},{label:'Processes',n:1,cell:x=>fmt(x.processes)},{label:'Wait',n:1,cell:x=>x.wait==null?'-':x.wait+' s'}],rows,'No queues.');}
 function live(d){if(tab==='dashboard')workload(d.workload,stats(d.stats));if(tab==='workload')workload(d.workload,document.getElementById('view-workload'));}
@@ -126,7 +126,7 @@ function jobRows(box,jobs,failed){table(box,[{label:'Job',cell:x=>{const d=two(x
 if(failed){const det=el('details'),s=el('summary','sub','Details');det.append(s);det.addEventListener('toggle',async()=>{if(!det.open||det.dataset.loaded)return;det.dataset.loaded='1';
 try{const j=await api('/jobs/failed/'+encodeURIComponent(x.uuid));det.append(el('div','sub','Exception'),el('pre','',j.exception||x.error||''),el('div','sub','Payload'),el('pre','',j.payload||''));}catch(e){det.append(el('div','sub',e.message));}});d.append(det);}return d;}},
 {label:failed?'Failed':'When',cell:x=>ago(x.at||(x.pushed_at?x.pushed_at*1000:null))},{label:'Runtime',n:1,cell:x=>ms(x.duration_ms)},
-...(failed?[{label:'',cell:x=>{const b=el('button','','Retry');b.addEventListener('click',async()=>{b.disabled=true;try{await api('/jobs/retry/'+encodeURIComponent(x.uuid),{method:'POST'});b.textContent='Retried';}catch(e){b.textContent=e.message;}});return b;}}]:[])],jobs,'No jobs.');}
+...(failed?[{label:'',cell:x=>{const d=el('div'),b=el('button','','Retry'),why=el('div','sub');d.append(b,why);b.addEventListener('click',async()=>{b.disabled=true;why.textContent='';try{await api('/jobs/retry/'+encodeURIComponent(x.uuid),{method:'POST'});b.textContent='Retried';}catch(e){b.disabled=false;why.textContent=e.message;}});return d;}}]:[])],jobs,'No jobs.');}
 async function show(name){tab=name;stopLive();for(const s of document.querySelectorAll('.tab'))s.hidden=s.id!=='tab-'+name;
 for(const a of document.querySelectorAll('nav a'))a.toggleAttribute('aria-current',a.dataset.tab===name);
 const box=document.getElementById('view-'+name);

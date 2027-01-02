@@ -23,6 +23,14 @@ Put a value with a `#` in quotes. Without them Laravel ends the value at any
 the two read different values. `dartisan doctor` names such keys, not their
 values (since 1.35.0).
 
+A name without a value (`APP_ENV=`, `CACHE_PATH=`) is the default where
+nothing else can be meant: `APP_ENV` (`production`), directories, tables,
+hosts, the paths of the dashboards, and the names of a disk, guard or queue.
+`null` reads the same there. `CACHE_PREFIX=`, `REDIS_PREFIX=` and
+`SESSION_SAME_SITE=` do mean none. In the process environment, quotes around a
+whole value are dropped, as in Laravel: `docker run --env-file` passes those
+of the file on.
+
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
 `APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
 (`serve`, `bin/server`) does not start without an `APP_KEY`; commands that
@@ -171,8 +179,8 @@ frozen after boot.
 | `DB_TERMINATE_ORPHANED_SESSIONS` | `true` | Whether the server ends the database sessions of a worker isolate (`APP_ISOLATES` above 1) or an embedded worker that it kills or that crashes; set `false` behind ProxySQL, MaxScale or PgBouncer in transaction or statement mode ([Database](database.md#transactions-left-open)) |
 | `DB_LOG_CONNECTIONS` | `false` | Whether a database connection that opens or closes is logged, at `debug`; since 1.31.0, before which both lines were always written |
 | `CACHE_STORE`, `CACHE_PREFIX` | `process`, `<app name>_cache_` | Cache store (`process`, shared by the isolates of a server through its coordinator, JSON-shaped values crossing as JSON, typed ones as objects; `memory`, in each isolate; `file`, `database`, `redis`; Laravel's `array` is `memory`) and key prefix ([Cache](background.md#cache)) |
-| `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Entries the `process` store keeps for the whole server; the least recently used go first, so raise it when it holds many keys that must last until they expire (per-client counters), or keep those in `database` or Redis |
-| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Revoked JWT ids kept for the whole server when the cache store is in memory, in a store of their own that application keys cannot evict; when it is full expired ids are removed first, though not at every new id, and dropping a live one logs a warning once ([Authentication](auth.md)) |
+| `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Entries the `process` store keeps for the whole server; when it is full, expired ones go first, then the least recently used, so raise it when it holds many keys that must last until they expire (per-client counters), or keep those in `database` or Redis |
+| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Revoked JWT ids kept for the whole server when the cache store is in memory, in a store of their own that application keys cannot evict; when it is full expired ids are removed first, and dropping a live one logs a warning once ([Authentication](auth.md)) |
 | `CACHE_PROCESS_L1_TTL` | `0` (off) | With the `process` store, how long each worker isolate reuses a value it read (`250ms`) before asking the coordinator again, never longer than the value's own TTL; sessions of the `cache` driver always ask it. A value that is not plain JSON (a `List<String>`, an object) is then shared within an isolate, not copied: do not change it after you cache or read it |
 | `CACHE_LIMITER` | coordinator | Cache store for rate limits (Laravel's `cache.limiter`); `database` shares them between machines, with one statement per attempt |
 | `QUEUE_CONNECTION` | `sync` | `sync`, `memory`, `database` or `redis` ([Redis](redis.md)) |
@@ -208,7 +216,7 @@ frozen after boot.
 | `HTTP_MULTIPART_MAX_FIELD_BYTES` | `1048576` (1 MiB) | One field's value; `413` above it. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADER_BYTES` | `16384` (16 KiB) | One part's header block, as busboy; `400` above it, before it is buffered. `0` for none |
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Header lines of one part; `400` above it. `0` for none |
-| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` while a worker's event loop is this late or its queries keep waiting this long for a pooled database connection, or above this many requests at once |
+| `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` in production, off elsewhere (`0` or `off` turns it off), off | [Load shedding](deployment.md#load-shedding): `503` for a request that would wait this long for its worker, but for a [burst](deployment.md#a-burst-and-a-storm) that is soon over; while the worker's queries keep waiting this long for a pooled database connection; or above this many requests at once |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Handler concurrency](deployment.md#handler-concurrency): the most requests whose handler one worker runs at once; the others wait their turn. `auto` lets each worker set it, and the limit it sets no longer counts a handler that was given 100 connections (its upper bound still does); a number fixes it, `0` or `off` turns it off |
 | `DARAVEL_ENGINE` | `io` | What reads and writes HTTP: `io` is `dart:io`; `native` is the [native engine](deployment.md#native-http-engine-experimental) of `daravel_native`, experimental, once the application registers it with `withNativeEngine()`. Any other value stops the start. Its own settings, `HTTP_NATIVE_BACKEND` (not set: `core` where the build has its library, else `relic`), `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, no cap) and `HTTP_NATIVE_SEND_TIMEOUT` (not set: `HTTP_SEND_TIMEOUT` counts), are described there |
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | How long a body of 1 MiB or more waits for a worker isolate of `CompressResponseMiddleware`, a new one's start included; past it the body is sent uncompressed. `0` never waits for a busy worker, only for one it starts, however long that takes ([Compression](responses.md#caching-and-compression)) |

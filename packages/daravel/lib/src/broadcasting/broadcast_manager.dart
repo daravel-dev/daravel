@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../database/database_manager.dart';
@@ -117,6 +119,10 @@ final class BroadcastManager {
 
   /// Undoes [fake].
   void restore() => _fake = null;
+
+  /// Puts [fake] in place, one that was there before (`refreshDatabase`).
+  @internal
+  set faked(BroadcastFake? fake) => _fake = fake;
 
   /// The fake recording now, if any.
   BroadcastFake? get faked => _fake;
@@ -390,6 +396,32 @@ final class BroadcastAuthorization {
   final ChannelRegistry channels;
   final AuthManager _auth;
 
+  /// Writes the details of a member: each value by a `toJson()` of its own,
+  /// as `jsonEncode` does, for it may leave out what others must not see.
+  /// Without one it is what a response writes; and what PHP has as an array
+  /// may be a set here, or what `where` gives. A `List` or a `Map` never comes
+  /// here: the encoder writes its elements, whatever `toJson()` it has.
+  static final JsonEncoder _userInfo = JsonEncoder((Object? value) {
+    if (_ownJson(value) case final toJson?) {
+      return toJson();
+    }
+    return value is Iterable<Object?>
+        ? value.toList()
+        : Response.jsonValue(value);
+  });
+
+  /// The `toJson` of [value], or null when it has none. Not called here: an
+  /// error of its own is no lack of it.
+  static Object? Function()? _ownJson(Object? value) {
+    try {
+      // ignore: avoid_dynamic_calls (as jsonEncode does)
+      final Object? toJson = (value as dynamic).toJson;
+      return toJson is Object? Function() ? toJson : null;
+    } on NoSuchMethodError {
+      return null;
+    }
+  }
+
   /// Answers `POST /broadcasting/auth` with a signed authorization, or 403.
   Future<Response> handle(Request request) async {
     final input = await request.all();
@@ -442,10 +474,24 @@ final class BroadcastAuthorization {
       });
     }
     // As pusher-php-server: the user id as a string, user_info when given.
-    final channelData = jsonEncode({
-      'user_id': '${user!.authIdentifier}',
-      if (result is! bool) 'user_info': result,
-    });
+    final String channelData;
+    try {
+      channelData = _userInfo.convert({
+        'user_id': '${user!.authIdentifier}',
+        if (result is! bool) 'user_info': result,
+      });
+    } on JsonUnsupportedObjectError catch (error, stackTrace) {
+      // A 500 as in Laravel, where json_encode cannot take it either.
+      Error.throwWithStackTrace(
+        StateError(
+          'The callback for the channel [$channel] gave a value of type '
+          '${error.unsupportedObject.runtimeType}, which has no JSON: the '
+          "user's details are true, or a map of strings, numbers, booleans, "
+          'dates, lists, maps and objects with a toJson().',
+        ),
+        stackTrace,
+      );
+    }
     return Response.json(
       PusherSignature.authorizeChannel(
         key: config.appKey,

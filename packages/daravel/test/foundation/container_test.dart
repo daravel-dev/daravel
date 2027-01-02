@@ -22,6 +22,13 @@ class B {
   final A a;
 }
 
+final B _noB = B(_NoA());
+
+class _NoA implements A {
+  @override
+  B get b => throw UnimplementedError();
+}
+
 void main() {
   extraTests();
   setUp(() {
@@ -146,6 +153,79 @@ void main() {
       );
       expect(results.every((ok) => ok), isTrue);
       expect(Counter.instances, 200);
+    });
+
+    test('another container in a scope changes neither what is current there '
+        'nor the scope', () async {
+      final app = Container();
+      final other = Container();
+      final seen = <String, (Container, Scope?)>{};
+      void look(String where) =>
+          seen[where] = (Container.current, app.currentScope);
+      other
+        ..singleton<A>((c) {
+          look('its singleton');
+          return A(_noB);
+        })
+        ..singleton<B>((c) {
+          look('its singleton that keeps scoped values');
+          return _noB;
+        }, keepsScoped: true);
+      app.singleton<Counter>((c) {
+        look('a singleton');
+        other.make<B>();
+        return Counter();
+      });
+      late final Scope scope;
+      await app.runScoped('test', (own) async {
+        scope = own;
+        look('the scope');
+        other.make<A>();
+        app.make<Counter>();
+        other.runBound(() => look('bound'));
+        await other.runScoped('test', (inner) {
+          expect(Container.current, same(other));
+          expect(other.currentScope, same(inner));
+          app.runBound(() {
+            expect(Container.current, same(app));
+            expect(app.currentScope, same(inner));
+          });
+        });
+        look('after them');
+      });
+      expect(seen, {
+        'the scope': (app, scope),
+        'its singleton': (app, scope),
+        'a singleton': (app, scope),
+        'its singleton that keeps scoped values': (app, scope),
+        'bound': (other, scope),
+        'after them': (app, scope),
+      });
+    });
+
+    test('a scope finds what it holds, however much that is', () async {
+      final container = Container()
+        ..scoped<Counter>((c) => Counter(), name: 'made');
+      for (final count in [0, 1, 2, 7, 8, 9, 30]) {
+        await container.runScoped('test', (scope) {
+          final made = container.make<Counter>(name: 'made');
+          for (var i = 0; i < count; i++) {
+            scope
+              ..put<String>('first $i', name: 'n$i')
+              ..put<int>(i, name: 'n$i')
+              // Takes the place of the one before it.
+              ..put<String>('$i', name: 'n$i');
+            for (var j = 0; j <= i; j++) {
+              expect(scope.get<String>(name: 'n$j'), '$j', reason: '$count');
+              expect(scope.get<int>(name: 'n$j'), j, reason: '$count');
+            }
+            expect(scope.get<String>(name: 'n${i + 1}'), isNull);
+            expect(scope.get<double>(name: 'n$i'), isNull);
+          }
+          expect(scope.get<String>(), isNull);
+          expect(container.make<Counter>(name: 'made'), same(made));
+        });
+      }
     });
 
     test('dispose callbacks run LIFO after the body completes', () async {

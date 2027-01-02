@@ -92,19 +92,20 @@ final class CoreFields {
       ..add(value);
   }
 
-  void _forEach(void Function(String name, String value) each) {
+  void _writeTo(NativeCore core) {
     _headers?.forEachList((name, values) {
+      if (values.length == 1 && core._begins(name, values[0])) return;
       if (name == 'content-length' ||
           name == 'transfer-encoding' ||
           (_close && name == 'connection')) {
         return;
       }
       for (var i = 0; i < values.length; i++) {
-        each(name, values[i]);
+        core._field(name, values[i]);
       }
     });
     for (var i = 0; i < _all.length; i += 2) {
-      each(_all[i], _all[i + 1]);
+      core._field(_all[i], _all[i + 1]);
     }
   }
 }
@@ -359,9 +360,9 @@ final class NativeCore implements Finalizable {
     _schedule();
   }
 
-  /// Answers request [id]: whole, or with [part]s to follow. Throws a
-  /// [FormatException], and has sent nothing, for a field that cannot be
-  /// written.
+  /// Answers request [id]: whole, or with no [body] and [part]s to follow.
+  /// Throws a [FormatException], and has sent nothing, for a field that cannot
+  /// be written.
   void answer(
     int id,
     int status,
@@ -375,7 +376,10 @@ final class NativeCore implements Finalizable {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
     try {
-      fields._forEach(_field);
+      _first.begin();
+      _isFirst = true;
+      fields._writeTo(this);
+      if (_isFirst) _copyFirst();
     } catch (_) {
       _length = at;
       rethrow;
@@ -402,7 +406,25 @@ final class NativeCore implements Finalizable {
     _end(at);
   }
 
+  static final FirstFields _first = FirstFields(_names);
+
+  /// Whether every field of the answer so far is one of [_first].
+  bool _isFirst = false;
+
+  /// Whether this field is one of [_first]: never one that the core writes.
+  bool _begins(String name, String value) =>
+      _isFirst && _first.takes(name, value);
+
+  void _copyFirst() {
+    _isFirst = false;
+    final length = _first.length;
+    _ensure(length);
+    _out.setRange(_length, _length + length, _first.bytes);
+    _length += length;
+  }
+
   void _field(String name, String value) {
+    if (_isFirst) _copyFirst();
     final known = _names[name];
     if (known == null) {
       _name(name);
@@ -502,6 +524,7 @@ final class NativeCore implements Finalizable {
     Duration timeout,
     CoreSocketEvents events,
   ) {
+    _hearFailure();
     _core; // Of a closed one nobody would hear.
     checkPort(port);
     final id = _nextSocket++;
@@ -608,6 +631,8 @@ final class NativeCore implements Finalizable {
 
   /// Whether [_port] keeps the isolate alive.
   bool _isAlive = false;
+  @visibleForTesting
+  bool get holdsIsolate => _isAlive;
 
   bool _endsIdle = false;
   bool _isEnding = false;
@@ -653,28 +678,33 @@ final class NativeCore implements Finalizable {
     required Duration body,
     required Duration stall,
   }) {
+    _hearFailure();
     // The end of the server before this one, if it waits to be said.
     _say();
-    final core = _core;
+    // Before the core is taken: an address may be of an application's making.
     final raw = address.rawAddress;
     final at = dnAlloc(raw.length);
-    at.asTypedList(raw.length).setAll(0, raw);
-    final n = dnListen(
-      core,
-      at,
-      raw.length,
-      port,
-      shared,
-      headBytes,
-      headFields,
-      inlineBody,
-      maxConnections,
-      idle.inMilliseconds,
-      head.inMilliseconds,
-      body.inMilliseconds,
-      stall.inMilliseconds,
-    );
-    dnFree(at);
+    final int n;
+    try {
+      at.asTypedList(raw.length).setAll(0, raw);
+      n = dnListen(
+        _core,
+        at,
+        raw.length,
+        port,
+        shared,
+        headBytes,
+        headFields,
+        inlineBody,
+        maxConnections,
+        idle.inMilliseconds,
+        head.inMilliseconds,
+        body.inMilliseconds,
+        stall.inMilliseconds,
+      );
+    } finally {
+      dnFree(at);
+    }
     if (n == _broken) {
       _failed();
       throw StateError('The native core failed to listen');
@@ -766,6 +796,15 @@ final class NativeCore implements Finalizable {
   /// the server listens again. A core that keeps failing ends the process,
   /// for its supervisor to start another.
   void _failed() {
+    // Taken before anything of the application is called, the log too: that
+    // may connect or listen, on the new core, or fail in there once more.
+    final generation = ++_generation;
+    final failed = http;
+    final sockets = _takeSockets();
+    _waiting = _pushed = 0;
+    _length = 0;
+    _held = 0;
+    _heldFor = null;
     final now = _clock.elapsed;
     _failures
       ..removeWhere((then) => now - then > const Duration(minutes: 1))
@@ -774,7 +813,7 @@ final class NativeCore implements Finalizable {
       log,
       'The native core failed (the reason is on stderr) and was started '
       'anew: this isolate lost $openRequests requests and '
-      '${_sockets.length} connections of its clients. Please report it. '
+      '${sockets.length} connections of its clients. Please report it. '
       'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
     );
     if (_failures.length > 3) {
@@ -784,23 +823,31 @@ final class NativeCore implements Finalizable {
       );
       exit(70);
     }
-    _waiting = _pushed = 0;
-    _length = 0;
-    _held = 0;
-    _generation++;
-    _cutSockets();
+    _cutSockets(sockets);
     _keepAlive();
     try {
-      http?.lost();
+      // Not one that began meanwhile, nor one that a failure since has told.
+      if (generation == _generation && identical(failed, http)) failed?.lost();
     } finally {
       _schedule();
     }
   }
 
-  /// Tells every socket that it is gone.
-  void _cutSockets() {
+  /// Tells of a failure that waits for its turn ([_turnAtOnce]) now. Before a
+  /// socket or a server is registered: it is on the new core, and would be
+  /// told that it is gone with those of the old one.
+  void _hearFailure() {
+    if (_held == _broken && !_closed) _failed();
+  }
+
+  List<CoreSocketEvents> _takeSockets() {
     final sockets = _sockets.values.toList();
     _sockets.clear();
+    return sockets;
+  }
+
+  /// Tells each of [sockets] that it is gone.
+  void _cutSockets(List<CoreSocketEvents> sockets) {
     final reset = Platform.isWindows
         ? 10054
         : Platform.isMacOS
@@ -908,9 +955,10 @@ final class NativeCore implements Finalizable {
   int _held = 0;
   CoreHttpEvents? _heldFor;
 
-  /// Whether a batch was fetched and waits to be handed out.
+  /// Whether a batch was fetched and waits to be handed out, or its server is
+  /// kept for that.
   @visibleForTesting
-  bool get holdsBatch => _held != 0;
+  bool get holdsBatch => _held != 0 || _heldFor != null;
 
   /// The turn after a batch whose requests are all answered: now, for nobody
   /// else has anything to say. What it brings is handed out through the event
@@ -918,6 +966,8 @@ final class NativeCore implements Finalizable {
   /// get a turn. Mostly it brings nothing, and that saves a message.
   void _turnAtOnce() {
     final n = _cross(_in.bytes.length, 0);
+    // The end of the last closed socket may have come with it, of which the
+    // helper says nothing then.
     if (_isLeaving) _keepAlive();
     if (n == 0) return; // The helper posts to the port.
     // Also [_broken]: listeners hear of that in a turn of its own too.
@@ -1068,7 +1118,7 @@ final class NativeCore implements Finalizable {
     _closer.detach(this);
     dnClose(pointer);
     if (isShared) _instance = null;
-    _cutSockets();
+    _cutSockets(_takeSockets());
   }
 }
 

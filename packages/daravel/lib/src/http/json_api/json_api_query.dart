@@ -1,8 +1,10 @@
 import 'dart:collection';
 
+import '../../database/orm/model.dart';
 import '../../foundation/secret_hash.dart';
 import '../request.dart';
 import 'json_api_request.dart';
+import 'json_api_resource.dart';
 
 /// What the query of a request asks of the JSON:API resources in its answer,
 /// put in order once for all of them: each looks for its own few names,
@@ -20,6 +22,20 @@ final class JsonApiQuery {
 
   final JsonApiRequest _query;
   final Map<String, Set<String>> _fields = {};
+
+  /// This, for a resource, which may outlive the request and must not keep it.
+  late final WeakReference<JsonApiQuery> weak = WeakReference(this);
+
+  /// What the relationships of a resource gave below which something was
+  /// loaded, by name, until the resource is written: a resolver may make its
+  /// models anew each time it is asked. Here and not on the resource, which
+  /// may outlive the request.
+  final Map<Object, Map<String, Object?>> given = Map.identity();
+
+  /// The relationships a resource declared once its relations were loaded,
+  /// until it is written.
+  final Map<Object, Map<String, JsonApiRelationship<Model>>> declared =
+      Map.identity();
 
   /// The request whose query it is.
   Request? get request => _query.request;

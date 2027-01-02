@@ -94,7 +94,8 @@ Retire ==
        \/ \E way \in Ways(~moved) : Ended(moved, way, FALSE)
     /\ UNCHANGED <<parent,worker,moved,request,late>>
 
-\* ServerEngine request admission and release after writing the answer.
+\* ServerEngine request admission and release after writing the answer. One in
+\* the event loop's line is held too, and refused or let in when its turn comes.
 Accept ==
     /\ worker = "up" \/ (worker = "draining" /\ phase = "grace")
     /\ request = "none" /\ request' = "held"
@@ -152,9 +153,10 @@ Second ==
        \/ UNCHANGED <<phase,request>>
     /\ UNCHANGED <<kind,result,worker,swap,moved,reason,late,tells>>
 
-\* ServerEngine._drain waits for _idle. A silent worker need never take
-\* this transition. Shutdown expiry is separately represented by Tick, and
-\* one that is told to die then ends as Exit has it.
+\* ServerEngine._drain waits for _idle, which comes once nobody is in flight or
+\* in line any more. A silent worker need never take this transition. Shutdown
+\* expiry is separately represented by Tick, and one that is told to die then
+\* ends as Exit has it.
 Drained ==
     /\ worker = "draining" /\ request # "held" /\ worker' = "gone"
     /\ request # "timeout"

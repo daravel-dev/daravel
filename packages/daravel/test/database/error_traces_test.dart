@@ -12,7 +12,7 @@ import 'fixtures/error_traces.dart';
 /// `vm:awaiter-link`, which another SDK may treat in another way.
 void main() {
   void namesTheCallers(Map<String, Object?> traces) {
-    expect(traces, hasLength(2));
+    expect(traces, hasLength(4));
     for (final MapEntry(key: what, value: trace) in traces.entries) {
       expect(trace, contains('_whoRunsTheQuery'), reason: what);
       expect(trace, contains('_itsCaller'), reason: what);

@@ -4,15 +4,21 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 
-import 'package:crypto/crypto.dart' as crypto;
+import 'package:meta/meta.dart';
 
+import '../database/column_rows.dart';
 import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
 import '../database/query/query_builder.dart';
+import '../database/query/query_grammar.dart';
+import '../database/query_executor.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../foundation/container.dart';
+import '../foundation/text_digest.dart';
 import '../http/request.dart';
 import 'bearer.dart';
 import 'contracts.dart';
@@ -69,6 +75,11 @@ final class PersonalAccessToken {
   /// left out. Before, `NULL` or an empty value read as `["*"]`. Sanctum
   /// throws on `NULL`; neither ever writes it.
   static List<String> abilitiesOf(Object? raw) {
+    // What nearly every token has. Only a text says it: what merely equals
+    // one, by an `==` of its own, is of no known kind.
+    if (raw is String && raw == '["*"]') {
+      return const ['*'];
+    }
     final text = switch (raw) {
       final String s => s,
       final Uint8List bytes => utf8.decode(bytes, allowMalformed: true),
@@ -174,13 +185,16 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     required super.name,
     required UserProvider<T> provider,
     this.table = 'personal_access_tokens',
-    this.expiration,
+    Duration? expiration,
     this.lastUsedDebounce = const Duration(minutes: 1),
     this.tokenPrefix = '',
     this._db,
     DateTime Function()? clock,
     this.keyType = KeyType.autoInt,
-  }) : _clock = clock ?? _utcNow,
+  }) : expiration = expiration != null && expiration > Duration.zero
+           ? expiration
+           : null,
+       _clock = clock ?? _utcNow,
        super(provider: provider) {
     if (!_supportedKeyTypes.contains(keyType)) {
       throw ArgumentError.value(
@@ -212,6 +226,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
 
   /// Global lifetime measured from `created_at` (Sanctum `expiration`);
   /// `null` means tokens live until revoked unless they carry `expires_at`.
+  /// A lifetime of zero or less is none, as 0 in Sanctum: it is `null` here.
   final Duration? expiration;
 
   /// Minimum interval between `last_used_at` writes for one token.
@@ -248,7 +263,13 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (user == null) {
       return null;
     }
-    await _touchLastUsed(token);
+    final now = _clock();
+    final last = token.lastUsedAt;
+    if (last == null || now.difference(last) >= lastUsedDebounce) {
+      await _query().where('id', token.id).update(<String, Object?>{
+        'last_used_at': now,
+      });
+    }
     AuthScope.state().setToken(name, token);
     return user;
   }
@@ -266,12 +287,43 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     if (id == null || secret.isEmpty) {
       return null;
     }
-    final row = await _query().where('id', id).first();
-    if (row == null) {
+    final rows = await _rowsOf(id);
+    if (rows.isEmpty) {
       return null;
     }
-    final token = PersonalAccessToken.fromRow(row);
+    final token = PersonalAccessToken.fromRow(rows.first);
     return constantTimeEquals(token.tokenHash, _hash(secret)) ? token : null;
+  }
+
+  /// The SQL that reads the row of one id, for each dialect: the query compiles
+  /// to the same each time.
+  final List<String?> _rowSql = List.filled(SqlDialect.values.length, null);
+
+  /// The row of the token [id], if there is one. It is asked for on every
+  /// request, so without `limit 1`, which says nothing beside the key of the
+  /// table: SQLite plans a statement whose limit is bound a second time.
+  Future<List<Map<String, Object?>>> _rowsOf(Object id) {
+    final db = this.db;
+    final executor = db.readyExecutor();
+    return executor == null
+        ? db.executor().then((executor) => _rowsIn(executor, id))
+        : _rowsIn(executor, id);
+  }
+
+  Future<List<Map<String, Object?>>> _rowsIn(
+    QueryExecutor executor,
+    Object id,
+  ) {
+    final at = executor.dialect.index;
+    if (_rowSql[at] case final sql?) {
+      return ColumnSelect.run(executor, sql, <Object?>[id]);
+    }
+    final compiled = QueryGrammar.forDialect(executor.dialect)
+        .compileSelect(_query().where('id', id).ast);
+    if (compiled.bindings case [final only] when identical(only, id)) {
+      _rowSql[at] = compiled.sql;
+    }
+    return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
   }
 
   /// The `<id>` of an `<id>|<secret>` token as the table's key, or null
@@ -282,10 +334,20 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
   Object? _tokenId(String raw) => switch (keyType) {
     KeyType.uuid => _uuidPattern.hasMatch(raw) ? raw : null,
     KeyType.ulid => _ulidPattern.hasMatch(raw) ? raw : null,
-    _ => _intPattern.hasMatch(raw) ? int.tryParse(raw) : null,
+    _ => _digits(raw) ? int.tryParse(raw) : null,
   };
 
-  static final RegExp _intPattern = RegExp(r'^[0-9]{1,19}$');
+  /// Whether [raw] is 1 to 19 digits and nothing else.
+  static bool _digits(String raw) {
+    for (var i = 0; i < raw.length; i++) {
+      final unit = raw.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39 || i == 19) {
+        return false;
+      }
+    }
+    return raw.isNotEmpty;
+  }
+
   static final RegExp _uuidPattern = RegExp(
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
     r'[0-9a-fA-F]{12}$',
@@ -492,19 +554,7 @@ final class TokenGuard<T extends Authenticatable> extends RequestGuard<T> {
     return true;
   }
 
-  Future<void> _touchLastUsed(PersonalAccessToken token) async {
-    final now = _clock();
-    final last = token.lastUsedAt;
-    if (last != null && now.difference(last) < lastUsedDebounce) {
-      return;
-    }
-    await _query().where('id', token.id).update(<String, Object?>{
-      'last_used_at': now,
-    });
-  }
-
-  static String _hash(String secret) =>
-      crypto.sha256.convert(utf8.encode(secret)).toString();
+  static String _hash(String secret) => sha256Hex(secret);
 
   static DateTime _utcNow() => Clock.now().toUtc();
 }
@@ -520,29 +570,46 @@ DateTime? parseDbDateTime(Object? value) => switch (value) {
 
 /// Creates `personal_access_tokens` with the exact Sanctum schema. Named
 /// like Sanctum's migration so a shared `migrations` table stays consistent.
-final class CreatePersonalAccessTokensTable extends Migration {
+///
+/// A table that is there is kept: since Laravel 11 `php artisan install:api`
+/// gives Sanctum's migration the date of that day. Sanctum 2 made it without
+/// `expires_at`; `migrate` then prints the statement that adds it.
+final class CreatePersonalAccessTokensTable extends Migration
+    implements KeepsTables {
   /// The migration creating `personal_access_tokens`, as Sanctum's.
   const CreatePersonalAccessTokensTable();
 
   @override
   String get name => '2019_12_14_000001_create_personal_access_tokens_table';
 
-  @override
-  Future<void> up(SchemaBuilder schema) =>
-      schema.create('personal_access_tokens', (table) {
-        table.id();
-        table.string('tokenable_type');
-        table.unsignedBigInteger('tokenable_id');
-        table.index(const ['tokenable_type', 'tokenable_id']);
-        table.text('name');
-        table.string('token', length: 64).unique();
-        table.text('abilities').nullable();
-        table.timestamp('last_used_at').nullable();
-        table.timestamp('expires_at').nullable().index();
-        table.timestamps();
-      });
+  static const _table = 'personal_access_tokens';
+
+  static void _define(Blueprint table) {
+    table.id();
+    table.string('tokenable_type');
+    table.unsignedBigInteger('tokenable_id');
+    table.index(const ['tokenable_type', 'tokenable_id']);
+    table.text('name');
+    table.string('token', length: 64).unique();
+    table.text('abilities').nullable();
+    table.timestamp('last_used_at').nullable();
+    table.timestamp('expires_at').nullable().index();
+    table.timestamps();
+  }
 
   @override
+  Future<void> up(SchemaBuilder schema) =>
+      schema.createIfNotExists(_table, _define);
+
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) =>
+      schema.lacking(_table, _define);
+
+  /// Drops the table only when it has no rows and no migration of Laravel's is
+  /// recorded to have made it: [up] keeps one it finds, and with it would go
+  /// the logins of everybody in the Laravel application.
+  @override
   Future<void> down(SchemaBuilder schema) =>
-      schema.dropIfExists('personal_access_tokens');
+      schema.dropUnlessFilled(_table, by: name, signIn: true);
 }

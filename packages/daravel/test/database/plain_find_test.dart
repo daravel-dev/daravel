@@ -291,6 +291,8 @@ void main() {
           'firstOffset',
           // Of a write alone.
           'rowAddress',
+          // Whose the [columns] are, where there are some.
+          'isRelationsOwn',
         ]);
     expect(fields, hasLength(15), reason: '$fields');
     final getter = all.substring(

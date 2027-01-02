@@ -85,7 +85,10 @@ final class RedisConnectionConfig {
         'REDIS_MODE must be standalone, sentinel or cluster (got $other).',
       ),
     };
-    final host = env.string('REDIS_HOST', '127.0.0.1');
+    final host = switch (_orNull(env, 'REDIS_HOST')?.trim()) {
+      null || '' => '127.0.0.1',
+      final name => name,
+    };
     final port = env.integer('REDIS_PORT', 6379);
     final nodes = switch (env.maybeString('REDIS_NODES')) {
       final String list when list.trim().isNotEmpty => _nodes(
@@ -488,10 +491,27 @@ final class RedisConfig implements ConfigSection {
       connections[name] ??
       (throw ConfigException('Redis connection [$name] is not configured.'));
 
-  /// Warns when a connection to a public host goes without TLS.
+  /// Refuses limits with which every command fails, and warns when a
+  /// connection to a public host goes without TLS.
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     final redis = config.section<RedisConfig>();
     return [
+      // Each command would fail with words that do not name the setting.
+      for (final most in {
+        for (final c in redis.connections.values) c.maxInFlight,
+      }.where((most) => most < 1))
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'REDIS_MAX_IN_FLIGHT must be 1 or more, got $most.',
+        ),
+      for (final limit in {
+        for (final c in redis.connections.values) c.connectTimeout,
+      }.where((limit) => limit <= Duration.zero))
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'REDIS_CONNECT_TIMEOUT must be more than 0, got '
+          '${limit.inSeconds}.',
+        ),
       for (final MapEntry(key: name, value: connection)
           in redis.connections.entries)
         if (!connection.tls && !connection.isPrivateHost)

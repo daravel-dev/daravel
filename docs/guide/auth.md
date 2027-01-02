@@ -62,7 +62,7 @@ row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
 the model's Laravel class (`App\Models\User`). A token created by Laravel
 authenticates in Daravel and the other way round. `SANCTUM_TOKEN_PREFIX`
 adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
-global lifetime. Without it, a token whose `expires_at` is `NULL` (or
+global lifetime. Without it, or with `0` as in Sanctum, a token whose `expires_at` is `NULL` (or
 PostgreSQL's `infinity`) never expires; one whose `expires_at` is no date
 counts as expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
 `pruneExpired` are available on `Auth.tokenGuard()`. There is no
@@ -177,9 +177,8 @@ the cache store is `process` or one that each isolate keeps (`memory`, or one
 of your own whose scope is the isolate), the revoked ids get
 a store of their own on the coordinator, so every worker isolate refuses
 the token and keys the application caches cannot evict it. That store
-keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000). When it is full it removes the
-expired ones, at most once per sixteenth of that number of new ids; when that
-makes no room, or was done a short while ago, the id goes that was revoked or last
+keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000). When it is full the
+expired ones make room; when there is none, the id goes that was revoked or last
 sent the longest ago. If that token has not expired, **it is accepted again**
 until it does, and the server logs a warning
 the first time. Size it from

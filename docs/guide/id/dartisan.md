@@ -148,7 +148,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:792a09ab65b4 -->
+<!-- sha256:f2c8dbb9227b -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -186,8 +186,10 @@ sebelum pindah ke versi minor baru.
 
 Setelah selesai, `upgrade` menampilkan apa yang perlu dilihat di proyek
 sebelum deploy, misalnya berkas yang menyebut API yang dihapus versi baru,
-atau untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat.
-Yang ia ketahui adalah catatan versinya sendiri: jalankan
+untuk 1.37 berkas yang memanggil `truncate()` dan migration yang key-nya tidak dibuat,
+atau untuk 1.38 mailable di queue yang menyebut queue-nya dan skrip deploy dengan
+`dartisan down` (sejak 1.38.0 ia juga membaca skrip shell, berkas CI dan container,
+unit, dan berkas `.env`). Yang ia ketahui adalah catatan versinya sendiri: jalankan
 `dartisan self-update` dulu untuk mendapat catatan rilis terbaru. Lalu
 `dart fix --apply` membuat perubahan yang mekanis, dan `dart analyze`
 menemukan sisanya.
@@ -228,11 +230,11 @@ menemukan sisanya.
 | `model:show <Model> [--json]` | Tabel, atribut (tipe, cast, fillable, hidden), dan relasi sebuah model, dari `bootstrap/models.dart` |
 
 ## Queue dan penjadwalan
-<!-- sha256:ee97faed64da -->
+<!-- sha256:4283aef191a5 -->
 
 | Command | Fungsinya |
 | :-- | :-- |
-| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty]` | Memproses job; berhenti setelah job yang sedang berjalan saat `SIGTERM`; `--memory=128` menghentikannya (exit code 12) begitu memakai sebanyak itu MB |
+| `queue:work [--queue] [--tries] [--max-time] [--memory] [--stop-when-empty] [--force]` | Memproses job; berhenti setelah job yang sedang berjalan saat `SIGTERM`; `--memory=128` menghentikannya (exit code 12) begitu memakai sebanyak itu MB; menunggu selama [mode maintenance](deployment.md#mode-maintenance), kecuali dengan `--force` |
 | `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed [--hours=24]` | Job yang gagal; `queue:prune-failed` menghapus job yang gagal lebih dari `--hours` jam yang lalu ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:prune-batches [--hours=24] [--unfinished=N] [--cancelled=N]` | Menghapus baris lama `job_batches` milik Laravel: batch yang sudah selesai, dan dengan opsinya batch yang belum selesai dan yang dibatalkan ([Queue](background.md#memangkas-job-gagal-dan-batch)) |
 | `queue:clear`, `queue:pause`, `queue:continue`, `queue:restart` | Kendali queue |

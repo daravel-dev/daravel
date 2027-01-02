@@ -185,7 +185,9 @@ message can name a field differently from the server's.
   `prohibits`.
 - **Leaving a field out:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. The field is left out of `validated()`, the
-  rules after it stop, and later rules see it as missing. So is an element of a
+  rules after it stop, and later rules see it as missing (Laravel's see it until
+  the last one ran: `required_with:company` still asks there when `company` was
+  excluded before it, and not here). So is an element of a
   list (`items.*` with `exclude_if`): the others keep their index, with `null` in
   its place. Fields are checked in the order you write them, so an exclude rule
   belongs before the rules it should stop. Laravel checks the keys with a `*`
@@ -478,8 +480,10 @@ router.post('/avatar', (request) async {
 ```
 <!-- /include -->
 
-- `request.file('avatar')`, `request.hasFile('photos')` and
-  `request.uploadedFiles()` read the uploads; `all()` includes them.
+- `request.file('avatar')` and `request.hasFile('photos')` read the uploads;
+  `all()` includes them. `request.uploadedFiles()` gives every file that was
+  sent, also one that no rule has looked at: take what you keep from the
+  validated `data`.
 - `UploadedFile`: `clientName`, `clientExtension`, `clientMimeType` (sent by
   the client, not trusted), `mimeType` and `extension` (detected from the
   content), `size`, `bytes()`, `text()`, `openRead()`, `hashName()`,
@@ -619,13 +623,28 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   `size`, `between`, `gt` and the like) measures a JSON number by its value,
   and its message speaks of what was sent, a list of "items". Laravel measures
   the length of the number as text, so `min:1` takes `0` there, and writes
-  "characters" unless the field has a rule for its type. `true`, `false` and
-  `null` have no size here and fail such a rule. The bound of `min`, `max`,
-  `size` and `between` is a Dart number, so about 16 of its digits count;
-  Laravel compares all of them.
+  "characters" unless the field has a rule for its type. Beside `array` or
+  `list` the message is the one for items in both, unless `gt` and the like
+  compare two numbers. `true`, `false` and `null` have no size here and fail
+  such a rule. The bound of `min`, `max`, `size` and `between` is a Dart
+  number, so about 16 of its digits count; Laravel compares all of them.
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
-  `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
+  `encoding` refuse a JSON number, and `json` refuses `true`; Laravel reads
+  them as text. `encoding` refuses
+  null, a list and a map as well, which pass there. `integer` refuses
   `true`, which Laravel takes for `1`.
+- **`bool`** is `boolean` in every way. In Laravel `required_if:flag,true` and
+  the like know a field with the rule `boolean` alone as one: beside `bool` they
+  compare `"1"` with the text `true`.
+- **`exists` and `unique` of a list or map:** `exists` asks for every value of it,
+  and refuses one that holds a list or a map. `unique` looks for the first value
+  alone, as in Laravel: for a list, put it on the elements (`tags.*`). An empty
+  one passes both. In Laravel an empty object is "already taken", and a list in a
+  list is an error.
+- **`exists` and `unique` of a JSON `1.0`**, which is how Dart writes a whole
+  double, look for `1` on MySQL, and on PostgreSQL for a field with `integer` or
+  `numeric`. Otherwise they look for `1.0`, which is what such a value becomes
+  here in a column of texts. Laravel writes `1`, and looks for it.
 - **`in`** compares the text PHP gives a value, as Laravel does: `true` is
   `1`, `false` is empty, and a JSON `1.0` is `1`. `in:true` takes `true` as
   well, which Laravel refuses. In the rules that count digits (`digits`,
@@ -648,8 +667,11 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
 - **`validated()`** keeps the place of an element in a list: with a rule for
   `items.1` alone it gives `[null, …]`, where Laravel gives a map with the key
   `1`. A child that `exclude_if` or one of its kind leaves out does not open
-  the rest of its parent, as it does in Laravel; `exclude` does. The errors
-  under a wildcard come in the order of the elements.
+  the rest of its parent, as it does in Laravel; `exclude` does. Nor does a
+  rule below a second `*` that meets nothing: with `items.*` as `array` and
+  `items.*.tags.*`, an item sent without `tags` loses its other keys here,
+  while Laravel passes them on. The errors under a wildcard come in the order
+  of the elements.
 - **A key such as `a*b`** is that key. Only a whole part `*` is a wildcard.
 
 ### Placeholders are read from the template only

@@ -261,7 +261,7 @@ Argumen sebuah prompt adalah key tingkat atas dari rule-nya (wajib jika
 rule-nya `required`), dijelaskan oleh `argumentDescriptions`.
 
 ## Melayani
-<!-- sha256:0a5d2fb73fe5 -->
+<!-- sha256:9943a02bd6a3 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-server -->
 ```dart
@@ -312,7 +312,10 @@ user yang diautentikasinya adalah user yang dilihat handler.
   untuk JWT sebuah 503. Request tanpa header itu menjadi
   400, dengan session yang sudah kedaluwarsa menjadi 404 (client memulai
   lagi). Selama store-nya tidak bisa dihubungi (Redis mati), jawabannya
-  503: session itu masih ada, dan client mencoba lagi nanti. `GET` membuka stream pesan server untuk session itu, `DELETE`
+  503: session itu masih ada, dan client mencoba lagi nanti. Dalam sebuah batch,
+  bila `logging/setLevel` tidak bisa disimpan, panggilan itu mendapat error dan
+  yang lain mendapat hasilnya: kirim ulang yang gagal saja.
+  `GET` membuka stream pesan server untuk session itu, `DELETE`
   mengakhirinya.
 - **Stateless** (`stateless: true`): tidak ada yang disimpan, `GET` dan
   `DELETE` menjadi 405. Untuk server publik read-only di belakang CDN atau
@@ -402,14 +405,16 @@ diterbitkan, juga bila session-nya terus berjalan, dan dari pesan yang tidak
 dibaca siapa pun, 1000 terakhir yang disimpan.
 
 ### stdio
-<!-- sha256:6b3307661aa7 -->
+<!-- sha256:75ac94922812 -->
 
 Dengan `mcpAppCommands` (dari `package:daravel_mcp/commands.dart`) di
 `bootstrap/commands.dart`,
 `dartisan mcp:app [name]` melayani salah satu server yang diberikan ke
 `withMcp` lewat stdin dan stdout, untuk client desktop, termasuk di bundle
 AOT. stdout hanya berisi pesan protokol; log dan `print` dikirim ke
-stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
+stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut;
+command berakhir dengan error saat tidak ada user dengan id itu, dan pesan
+dijawab dengan error setelah user itu dihapus.
 
 ```json
 {

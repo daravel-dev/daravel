@@ -444,8 +444,10 @@ impl Pipes {
         if let Some((k, p)) = self.find(id) {
             p.deaf |= how == 2;
             // What it said last waits its turn, and nobody wants it: its turn
-            // was to tell of its end, and no event will.
-            if p.deaf && p.broken {
+            // was to tell of its end, and no event will. That a write to one
+            // that left HTTP has failed waits for no pause to end, as in
+            // [Pipes::refused]: Dart may pause until it hears of that write.
+            if p.deaf && p.broken || how != 0 && p.adopted && p.out.failed.is_some() {
                 let error = p.sock.take_error().ok().flatten();
                 let refusal = p.refusal();
                 return self.lost(k, ENDED, error.map_or(refusal, |e| code(&e)), cx);
@@ -495,18 +497,8 @@ impl Pipes {
         // error. To send takes the error of the system.
         p.broken |= e.is_error() || left && (!p.shut || !p.out.is_empty());
         p.paused &= !p.has_last_words() || p.deaf;
-        if e.is_writable() {
-            p.go_on(cx.now);
-            if p.out.failed.is_some() {
-                return self.refused(k, cx);
-            }
-            if let Err(e) = p.watch(Self::token(k), cx) {
-                return self.lost(k, ENDED, code(&e), cx);
-            }
-            Self::sent(p, cx.batch);
-            if p.state == State::Closing && p.out.is_empty() {
-                self.part(k, cx);
-            }
+        if e.is_writable() && !self.writable(k, cx) {
+            return;
         }
         if e.is_readable() || e.is_read_closed() || broken {
             self.readable(k, e.is_read_closed() || broken, cx);
@@ -525,6 +517,25 @@ impl Pipes {
                 self.lost(k, ENDED, error.map_or(refusal, |e| code(&e)), cx);
             }
         }
+    }
+
+    /// Sends what waits, for there may be room: whether the socket takes more.
+    fn writable(&mut self, k: usize, cx: &mut Cx) -> bool {
+        let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return false };
+        p.go_on(cx.now);
+        if p.out.failed.is_some() {
+            self.refused(k, cx);
+            return false;
+        }
+        if let Err(e) = p.watch(Self::token(k), cx) {
+            self.lost(k, ENDED, code(&e), cx);
+            return false;
+        }
+        Self::sent(p, cx.batch);
+        if p.state == State::Closing && p.out.is_empty() {
+            self.part(k, cx);
+        }
+        true
     }
 
     /// The turn of one that waited in the queue.
@@ -653,6 +664,9 @@ impl Pipes {
         for k in 0..self.list.len() {
             let Some(p) = self.list[k].as_mut() else { continue };
             if p.state == State::Open || p.deadline > cx.now {
+                if p.out.is_untold {
+                    self.writable(k, cx);
+                }
                 continue;
             }
             // An event tells of room only once a good part of the system's
@@ -679,9 +693,10 @@ impl Pipes {
         }
     }
 
-    /// Whether a deadline can pass while nothing arrives.
+    /// Whether there is something to look at while nothing arrives: a deadline,
+    /// or room that no event tells of.
     pub fn ticks(&self) -> bool {
-        self.list.iter().flatten().any(|p| p.state != State::Open)
+        self.list.iter().flatten().any(|p| p.state != State::Open || p.out.is_untold)
     }
 }
 
@@ -816,6 +831,44 @@ mod tests {
         }
         assert_eq!(ends, [PIPE]);
         assert!((PARTED..PARTED + SCRATCH).contains(&heard), "{heard}");
+    }
+
+    /// The system had no room for what was written, which passes, and no event
+    /// says when it has.
+    #[test]
+    fn what_the_system_had_no_room_for_goes_out_with_a_tick() {
+        use std::os::unix::net::UnixListener;
+        let place = std::env::temp_dir().join(format!("dn-{}-room", std::process::id()));
+        let l = UnixListener::bind(&place).unwrap();
+        let path = place.as_os_str().as_encoded_bytes();
+        let poll = mio::Poll::new().unwrap();
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let id = 9u64.to_le_bytes();
+        let rec = [&id[..], &1000u32.to_le_bytes(), &[0, 0, path.len() as u8, 1], path].concat();
+        let mut cx = Cx {
+            registry: poll.registry(),
+            batch: &mut batch,
+            scratch: &mut vec![0; SCRATCH],
+            budget: &mut SCRATCH.clone(),
+            queue: &mut queue,
+            now: Instant::now(),
+        };
+        pipes.connect(&rec, &mut cx).unwrap();
+        let (mut peer, _) = l.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        std::fs::remove_file(&place).unwrap();
+        assert!(!pipes.ticks());
+        // As a write leaves it.
+        let p = pipes.list[0].as_mut().unwrap();
+        p.out.keep(b"late");
+        (p.out.is_untold, p.tell) = (true, true);
+        assert!(pipes.ticks());
+        pipes.tick(&mut cx);
+        assert!(!pipes.ticks());
+        let mut got = [0; 4];
+        peer.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"late");
+        assert_eq!(cx.batch.waiting(WRITTEN).collect::<Vec<_>>(), [9]);
     }
 
     /// A server that vanished is noticed in a minute.
