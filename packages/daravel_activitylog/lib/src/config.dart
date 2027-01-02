@@ -18,7 +18,10 @@ final class ActivityLogConfig implements ConfigSection {
   factory ActivityLogConfig.fromEnv(Env env) {
     String? optional(String key) {
       final value = env.maybeString(key);
-      return value == null || value.isEmpty ? null : value;
+      return switch (value?.trim().toLowerCase()) {
+        null || '' || 'null' || '(null)' => null,
+        _ => value,
+      };
     }
 
     return ActivityLogConfig(
