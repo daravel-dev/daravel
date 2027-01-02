@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -58,9 +60,15 @@ void main() {
     const own = ['be/3f/a1', 'db/schema.sql', 'fe/index.html'];
     write(own);
     final store = FileStore(root.path);
-    // Enough for an entry in each of the 256, those three among them.
+    // Entries in those three, and in some others.
     for (var i = 0; i < 3000; i++) {
-      await store.put('key $i', i);
+      final directory = '${sha1.convert(utf8.encode('key $i'))}'.substring(
+        0,
+        2,
+      );
+      if (i < 20 || const {'be', 'db', 'fe'}.contains(directory)) {
+        await store.put('key $i', i);
+      }
     }
     expect(
       Directory(p.join(root.path, 'db')).listSync(),
