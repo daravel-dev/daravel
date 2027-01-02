@@ -18,12 +18,15 @@ final class ActivityLogConfig implements ConfigSection {
   factory ActivityLogConfig.fromEnv(Env env) {
     String? optional(String key) {
       final value = env.maybeString(key);
-      return value == null || value.isEmpty ? null : value;
+      return switch (value?.trim().toLowerCase()) {
+        null || '' || 'null' || '(null)' => null,
+        _ => value,
+      };
     }
 
     return ActivityLogConfig(
       enabled: env.boolean('ACTIVITY_LOGGER_ENABLED', true),
-      tableName: env.string('ACTIVITY_LOGGER_TABLE_NAME', 'activity_log'),
+      tableName: optional('ACTIVITY_LOGGER_TABLE_NAME') ?? 'activity_log',
       connection: optional('ACTIVITY_LOGGER_DB_CONNECTION'),
       defaultLogName: env.string('ACTIVITY_LOGGER_DEFAULT_LOG_NAME', 'default'),
       deleteRecordsOlderThanDays: env.integer(

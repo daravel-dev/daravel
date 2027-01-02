@@ -46,9 +46,9 @@ final class QueueConfig implements ConfigSection {
     final connection = env.string('QUEUE_CONNECTION', 'sync');
     return QueueConfig(
       defaultConnection: connection,
-      defaultQueue: env.string('QUEUE_DEFAULT', 'default'),
-      table: env.string('QUEUE_TABLE', 'jobs'),
-      failedTable: env.string('QUEUE_FAILED_TABLE', 'failed_jobs'),
+      defaultQueue: env.filled('QUEUE_DEFAULT') ?? 'default',
+      table: env.filled('QUEUE_TABLE') ?? 'jobs',
+      failedTable: env.filled('QUEUE_FAILED_TABLE') ?? 'failed_jobs',
       retryAfter: env.duration(
         'QUEUE_RETRY_AFTER',
         const Duration(seconds: 90),
@@ -56,14 +56,13 @@ final class QueueConfig implements ConfigSection {
       afterCommit: env.boolean('QUEUE_AFTER_COMMIT', true),
       // `queue:work` processes release the locks that requests take: with
       // the database queue they must live where both see them.
-      uniqueLockStore: env.string(
-        'QUEUE_UNIQUE_LOCK_STORE',
-        switch (connection) {
-          'database' => 'database',
-          'redis' => 'redis',
-          _ => 'process',
-        },
-      ),
+      uniqueLockStore:
+          env.filled('QUEUE_UNIQUE_LOCK_STORE') ??
+          switch (connection) {
+            'database' => 'database',
+            'redis' => 'redis',
+            _ => 'process',
+          },
       signalStore: switch (env.maybeString('QUEUE_SIGNAL_STORE')) {
         null || '' => null,
         final name => name,

@@ -2300,7 +2300,7 @@ final class Application {
     // Live API reference (Laravel Scramble): local only unless API_DOCS.
     final appConfig = config.section<AppConfig>();
     if (env.boolean('API_DOCS', appConfig.env == 'local')) {
-      final docs = env.string('API_DOCS_PATH', '/docs/api');
+      final docs = env.filled('API_DOCS_PATH') ?? '/docs/api';
       router
           .get(docs, (_) => _apiDocsPage('$docs.json'))
           .name('daravel.api-docs');

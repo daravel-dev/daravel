@@ -782,7 +782,7 @@ final class MetricsConfig implements ConfigSection {
     }
     return MetricsConfig(
       enabled: env.boolean('METRICS_ENABLED', false),
-      path: env.string('METRICS_PATH', '/metrics'),
+      path: env.filled('METRICS_PATH') ?? '/metrics',
       token: token,
       maxSeries: env.integer(
         'METRICS_MAX_SERIES',

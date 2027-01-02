@@ -1176,10 +1176,13 @@ void main() {
       expect(ServeOptions.defaultMaxQueueDelay, Duration(milliseconds: 500));
       // APP_ENV defaults to production, as AppConfig reads it.
       expect(from(const {}).maxQueueDelay, ServeOptions.defaultMaxQueueDelay);
-      expect(
-        from(const {'APP_ENV': 'production'}).maxQueueDelay,
-        ServeOptions.defaultMaxQueueDelay,
-      );
+      for (final environment in ['production', '']) {
+        expect(
+          from({'APP_ENV': environment}).maxQueueDelay,
+          ServeOptions.defaultMaxQueueDelay,
+          reason: 'APP_ENV=$environment',
+        );
+      }
       expect(
         from(const {'APP_ENV': 'production', 'HTTP_MAX_QUEUE_DELAY': ' '})
             .maxQueueDelay,
@@ -1189,7 +1192,7 @@ void main() {
     });
 
     test('no default outside production', () {
-      for (final environment in ['local', 'testing', 'staging', '']) {
+      for (final environment in ['local', 'testing', 'staging']) {
         expect(
           from({'APP_ENV': environment}).maxQueueDelay,
           isNull,

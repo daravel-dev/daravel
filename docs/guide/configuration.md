@@ -19,6 +19,14 @@ Put a value with a `#` in quotes. Without them Laravel ends the value at any
 the two read different values. `dartisan doctor` names such keys, not their
 values (since 1.35.0).
 
+A name without a value (`APP_ENV=`, `CACHE_PATH=`) is the default where
+nothing else can be meant: `APP_ENV` (`production`), directories, tables,
+hosts, the paths of the dashboards, and the names of a disk, guard or queue.
+`null` reads the same there. `CACHE_PREFIX=`, `REDIS_PREFIX=` and
+`SESSION_SAME_SITE=` do mean none. In the process environment, quotes around a
+whole value are dropped, as in Laravel: `docker run --env-file` passes those
+of the file on.
+
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
 `APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
 (`serve`, `bin/server`) does not start without an `APP_KEY`; commands that

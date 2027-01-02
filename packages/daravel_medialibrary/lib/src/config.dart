@@ -50,7 +50,10 @@ final class MediaLibraryConfig implements ConfigSection {
     );
 
     return MediaLibraryConfig(
-      diskName: env.string('MEDIA_DISK', 'public'),
+      diskName: switch (env.maybeString('MEDIA_DISK')?.trim().toLowerCase()) {
+        null || '' || 'null' || '(null)' => 'public',
+        _ => env.string('MEDIA_DISK'),
+      },
       maxFileSize: env.integer('MEDIA_MAX_FILE_SIZE', 10 * 1024 * 1024),
       queueName: queue == null || queue.isEmpty ? null : queue,
       queueConversionsByDefault: env.boolean(

@@ -215,7 +215,10 @@ final class HorizonConfig implements ConfigSection {
       null || '' => null,
       final name => name,
     },
-    path: env.string('HORIZON_PATH', '/horizon'),
+    path: switch (env.maybeString('HORIZON_PATH')?.trim().toLowerCase()) {
+      null || '' || 'null' || '(null)' => '/horizon',
+      _ => env.string('HORIZON_PATH'),
+    },
     store: env.string('HORIZON_STORE', 'process'),
     storeConnection: switch (env.maybeString('HORIZON_STORE_CONNECTION')) {
       null || '' => null,
