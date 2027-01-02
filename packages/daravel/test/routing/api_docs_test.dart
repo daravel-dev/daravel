@@ -66,4 +66,15 @@ void main() {
     (await staging.get('/reference.json')).assertOk();
     (await staging.get('/docs/api')).assertNotFound();
   });
+
+  test('an empty API_DOCS_PATH is the default one, not the root', () async {
+    for (final blank in ['', '  ', 'null', '(null)']) {
+      final (_, client) = await boot({
+        'APP_ENV': 'local',
+        'API_DOCS_PATH': blank,
+      });
+      (await client.get('/docs/api')).assertOk();
+      (await client.get('/')).assertNotFound();
+    }
+  });
 }

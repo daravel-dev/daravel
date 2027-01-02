@@ -19,7 +19,10 @@ final class LogViewerConfig implements ConfigSection {
     final directory = env.maybeString('LOG_VIEWER_DIRECTORY');
     return LogViewerConfig(
       enabled: env.boolean('LOG_VIEWER_ENABLED', true),
-      path: env.string('LOG_VIEWER_PATH', '/log-viewer'),
+      path: switch (env.maybeString('LOG_VIEWER_PATH')?.trim().toLowerCase()) {
+        null || '' || 'null' || '(null)' => '/log-viewer',
+        _ => env.string('LOG_VIEWER_PATH'),
+      },
       directory: directory == null || directory.isEmpty ? null : directory,
       perPage: env.integer('LOG_VIEWER_PER_PAGE', 50).clamp(1, 500),
       allowDownload: env.boolean('LOG_VIEWER_ALLOW_DOWNLOAD', true),
