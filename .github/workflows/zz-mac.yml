@@ -1,0 +1,37 @@
+# Temporary: the tests that were red on macOS and Windows, again and again.
+name: Some tests again and again (temporary)
+on:
+  push:
+    branches: [zz-mac-138e]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.on }} / round ${{ matrix.round }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: macos-latest, round: 1}
+          - {on: macos-latest, round: 2}
+          - {on: windows-latest, round: 1}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - uses: ./.github/actions/sqlite3-prebuilt
+      - run: |
+          one() { local p=$1; shift; (cd packages/$p && dart test -j 2 --reporter=expanded --no-color "$@" > out.txt 2>&1) && echo "ZZ green $p $n" || { echo "ZZ red $p $n"; tr '\r' '\n' < packages/$p/out.txt | grep -aE -A9 '\[E\]|Unhandled' | cut -c1-260 | head -60; }; }
+          for n in 1 2 3 4 5 6; do
+            one daravel test/logging test/storage/append_full_disk_test.dart test/cache/file_store_flush_test.dart test/server/supervisor_output_test.dart test/http/unzipped_test.dart test/database/shared_models_by_chance_test.dart
+            one dartisan_cli test/db_backup_test.dart test/env_full_disk_test.dart
+            one daravel_horizon test/commands_test.dart
+            one daravel_native test/core/core_lifetime_test.dart
+          done
