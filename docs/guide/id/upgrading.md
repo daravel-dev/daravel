@@ -1,5 +1,5 @@
 <!-- source: upgrading.md -->
-<!-- sha256:897a4075925b -->
+<!-- sha256:e87a10ebeaba -->
 # Upgrade ke 1.38
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.37.x dan akan pindah
@@ -176,7 +176,7 @@ ditolak ([di bawah](#138-yang-bisa-menghentikan-start)), dan `dart fix` tidak pe
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:df60b3282eea -->
+<!-- sha256:e437c711b51d -->
 
 - **Cari pengaturan tanpa nilai**, atau yang bernilai `null`
   (`grep -niE "^[^#=]*=\s*[\"']?\s*(\(?null\)?)?\s*[\"']?(\s+#.*|\s*)$" .env`).
