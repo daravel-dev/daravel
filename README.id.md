@@ -46,7 +46,7 @@
 ---
 
 ## Tentang Daravel
-<!-- sha256:52ebee41d6e5 -->
+<!-- sha256:a58b83b4b924 -->
 
 Route ekspresif, form request bertipe, ORM bergaya Eloquent, token Sanctum, queue, WebSocket, dan
 server MCP, ditulis dalam Dart biasa dan dikompilasi AOT menjadi bundle native yang mandiri. Daravel
@@ -54,14 +54,13 @@ menyala dalam sekitar 11 ms, mendukung hot reload saat pengembangan, berjalan be
 database Laravel yang sudah ada, dan diskalakan ke semua core CPU di satu server sebelum Anda
 butuh Redis, lalu beralih ke `daravel_redis` saat skala horizontal lintas server.
 
-> README ini menjelaskan `main`. 1.37.0 membawa `dartisan profile` yang merinci waktu yang dipakai
-> sebuah route, batas waktu untuk client yang berhenti membaca jawabannya, `schema:diff` yang
-> membandingkan key, index, dan foreign key, middleware dalam urutan Laravel, dan lebih dari 400
-> perbaikan di queue, database, migration, dan paket tambahan ([roadmap](#roadmap)).
-> Untuk upgrade dari 1.36, tulis `^1.37.0` untuk `daravel` dan untuk setiap paket Daravel lain yang
-> dipakai aplikasi, dan baca dulu [Upgrade ke 1.37](docs/guide/id/upgrading.md): halaman itu
-> menunjukkan apa yang perlu dicari di skrip dengan `migrate:rollback`, di pemanggilan `truncate()`,
-> dan di route dengan `throttle` dan `auth`.
+> README ini menjelaskan `main`. Di 1.38.0 sebuah request membutuhkan kerja lebih sedikit daripada di
+> 1.37, server tetap menjawab saat diserbu request, job tidak gagal hanya karena database atau Redis
+> hilang sebentar, pengaturan yang tidak mungkin benar disebut saat server mulai, dan `dartisan down`
+> juga menahan queue worker dan scheduler ([roadmap](#roadmap)). Untuk upgrade dari 1.37, tulis
+> `^1.38.0` untuk `daravel` dan untuk setiap paket Daravel lain yang dipakai aplikasi, dan baca dulu
+> [Upgrade ke 1.38](docs/guide/id/upgrading.md): halaman itu menunjukkan apa yang perlu dicari di
+> mailable yang masuk queue, di skrip deploy, dan di `.env`.
 
 > [!TIP]
 > **Berikan dokumentasi Daravel ke coding agent Anda.** Panduannya adalah server MCP di
@@ -759,7 +758,7 @@ created lib/app/http/resources/post_resource.dart
   memperhitungkan trusted proxy.
 
 ## Roadmap
-<!-- sha256:c752b7ba1924 -->
+<!-- sha256:e57c14e85dd8 -->
 
 | Tahap | Cakupan | Status |
 | :-- | :-- | :-- |
@@ -775,6 +774,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.35** | Dirilis di `1.35.0`: path, `Accept`, parameter yang mengambil beberapa segmen, resource, event model, dan rule validasi seperti di Laravel, `TINYINT(1)` dan `BIT` di MySQL yang terbaca sebagai angka, kolom `UUID` di MariaDB, koneksi ke database dan Redis yang diawasi sistem operasi, `db:transfer` menurut seluruh primary key dan sampai digit terakhir, presence channel yang membandingkan anggotanya (`REVERB_SCALING_RECONCILE`), semua frekuensi scheduler Laravel, gambar di dalam mail (`embed`), nama channel log milik Laravel, dan MCP 2026-07-28 di `daravel_mcp` | ✅ selesai |
 | **1.36** | Dirilis di `1.36.0`: swap ke rilis baru untuk server satu proses (`SERVER_SWAP`), `bin/server serve:swap` yang exit code-nya memberi tahu skrip deploy rilis mana yang melayani, exit code untuk penghentian yang memutus pekerjaan (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` dan `Cast.encryptedJson`, policy yang menjawab 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` untuk UUID dan ULID di samping key, query model sebagai subquery, `useCurrentOnUpdate()`, `charset()`, dan `collation()` di migration, closure `async` di dalam query yang ditolak, tanggal bersistem 1904 di impor Excel, dan memori unggahan besar yang dikembalikan ke sistem | ✅ selesai |
 | **1.37** | Dirilis di `1.37.0`: `dartisan profile` yang merinci waktu yang dipakai satu route, `HTTP_SEND_TIMEOUT` untuk client yang berhenti membaca jawabannya, `schema:diff` yang membandingkan key, index, dan foreign key, middleware dalam urutan `$middlewarePriority` Laravel, `migrate:rollback --step` yang menghitung migration, `truncate()` di PostgreSQL tanpa `CASCADE`, job dan task terjadwal di kartu query storm Pulse, metrik worker embedded di `/metrics`, lebih sedikit instruksi untuk sebuah request di engine native, dan perbaikan di queue, transaksi, migration, sesi, file, pembayaran, dan paket tambahan | ✅ selesai |
+| **1.38** | Dirilis di `1.38.0`: kerja untuk sebuah request 5 sampai 56 % lebih sedikit, worker yang tetap mematuhi `HTTP_MAX_QUEUE_DELAY` saat diserbu request dan menjawab health check dalam hitungan milidetik, queue worker yang menunggu selama database atau Redis hilang, `dartisan down` juga untuk worker dan scheduler (`queue:work --force`, `evenInMaintenanceMode()`), store, mailer, dan pengaturan yang tidak mungkin benar disebut saat server mulai, server kedua di samping yang pertama ditolak, `Schema.drop` di PostgreSQL tanpa `CASCADE`, `db:transfer` yang membaca sumbernya seperti pada satu saat, versi 0.2.0 dari inti native, dan perbaikan di queue, validasi, pengaturan, cadangan, gzip, broadcasting, dan paket tambahan | ✅ selesai |
 | **DX & Tooling** | Codegen `part` bebas boilerplate (`*.daravel.dart`) agar file model/request tetap bersih, *primary constructors* di stub, migrasi otomatis `fix_data.yaml`, serta `dartisan` & launcher MCP ber-cache yang menyala di bawah satu detik | direncanakan |
 | **Runtime & Ekosistem** | Client `Http` keluar v2 berbasis stream (stream, multipart & rantai `CancellationToken` ujung-ke-ujung untuk proxy AI/LLM), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, dan pemisahan driver micro-kernel murni (rilis minor `1.x` mendatang) | direncanakan |
 

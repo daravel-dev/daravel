@@ -127,10 +127,11 @@ Look at these first. No compiler and no start reports them:
   whole log.
 - **On PostgreSQL, drop first what needs a table** (`git grep -nE "\.(drop|dropIfExists)\("`).
   `Schema.drop` and `dropIfExists` no longer add `CASCADE`, as Laravel never did: while a view or
-  a foreign key of another table needs the table they are a `QueryException`, and the rollback
-  changes nothing, unless its migration says `withinTransaction => false`. They dropped the views
-  and the foreign keys too, those of a Laravel application on the same database as well, and did
-  not say so. Look at the order of the `down()` of your migrations.
+  a foreign key of another table needs the table they are a `QueryException`, and the migration
+  whose rollback meets one changes nothing, unless it says `withinTransaction => false`. Those that
+  the same `migrate:rollback` took back before it stay so. They dropped the views and the foreign
+  keys too, those of a Laravel application on the same database as well, and did not say so. Look
+  at the order of the `down()` of your migrations.
 - **Look at a `whereRaw` whose text is put together** (`git grep -n "whereRaw("`), before an
   `update()` or a `delete()`. With `whereRaw('')` as the only condition they are an
   `UnsupportedError`; they wrote every row. Leave it out where every row is meant.
@@ -171,7 +172,8 @@ Look at these first. No compiler and no start reports them:
   part of the value any more, as in Laravel. `APP_ENV="production"` was not `production` there.
 - **See that a worker takes the queue that a mailable names**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` for one with
-  `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
+  `String? get queue => 'mail'`, and `queue:work redis --queue=mail` where its `connection` is
+  `'redis'` as well. `Mail.to(...).queue(mail)` and `.later(...)` go by its `queue` and
   `connection`, and `queue` by its `delay` too, as `send` did already; they used the default queue at
   once. What the call itself names goes before it, each for itself: with `queue: 'default'` alone the
   mailable's `connection` and `delay` still hold.

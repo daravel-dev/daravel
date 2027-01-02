@@ -51,13 +51,13 @@ It starts in about 11 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.37.0 brought `dartisan profile`, which shows where the time of a
-> route goes, a time limit for clients that stop reading their answer, a `schema:diff` that compares
-> keys, indexes and foreign keys, middleware in Laravel's order, and more than 400 mends in queues,
-> databases, migrations and the add-on packages ([roadmap](#roadmap)). To upgrade from 1.36, name
-> `^1.37.0` for `daravel` and for every other Daravel package the application uses, and read
-> [Upgrading to 1.37](docs/guide/upgrading.md) first: it says what to look for in scripts that roll
-> migrations back, in calls of `truncate()` and in routes with `throttle` and `auth`.
+> This README describes `main`. With 1.38.0 a request costs less work than with 1.37, a server goes on
+> answering in a storm of requests, jobs outlast a database or Redis that is away for a moment,
+> settings that cannot be right are named at the start, and `dartisan down` holds the queue workers
+> and the scheduler too ([roadmap](#roadmap)). To upgrade from 1.37, name `^1.38.0` for `daravel` and
+> for every other Daravel package the application uses, and read
+> [Upgrading to 1.38](docs/guide/upgrading.md) first: it says what to look for in queued mailables, in
+> deploy scripts and in `.env`.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -756,6 +756,7 @@ created lib/app/http/resources/post_resource.dart
 | **1.35** | Released in `1.35.0`: paths, `Accept`, parameters that take several segments, resources, model events and validation rules as in Laravel, MySQL's `TINYINT(1)` and `BIT` read as numbers, `UUID` columns on MariaDB, connections to databases and Redis that the system watches, `db:transfer` by the whole primary key and to the last digit, presence channels that compare their members (`REVERB_SCALING_RECONCILE`), every frequency of Laravel's scheduler, images in mail (`embed`), Laravel's names of log channels, and MCP 2026-07-28 in `daravel_mcp` | ✅ done |
 | **1.36** | Released in `1.36.0`: a swap to a new release for a server of one process (`SERVER_SWAP`), `bin/server serve:swap`, whose exit code tells a deploy script which release serves, an exit code for a stop that cut work off (`SHUTDOWN_REPORT_FORCED`), `Cast.encrypted` and `Cast.encryptedJson`, policies that answer 404 (`AuthResponse.denyAsNotFound`), `uniqueIds` for UUIDs and ULIDs beside the key, a model's query as a subquery, `useCurrentOnUpdate()`, `charset()` and `collation()` in migrations, `async` closures in a query refused, dates of the 1904 system in Excel imports, and the memory of large uploads given back to the system | ✅ done |
 | **1.37** | Released in `1.37.0`: `dartisan profile`, which shows where the time of one route goes, `HTTP_SEND_TIMEOUT` for clients that stop reading their answer, a `schema:diff` that compares keys, indexes and foreign keys, middleware in the order of Laravel's `$middlewarePriority`, `migrate:rollback --step` that counts migrations, `truncate()` on PostgreSQL without `CASCADE`, jobs and scheduled tasks on Pulse's card of query storms, the metrics of embedded workers in `/metrics`, fewer instructions for a request on the native engine, and mends in queues, transactions, migrations, sessions, files, payments and the add-on packages | ✅ done |
+| **1.38** | Released in `1.38.0`: 5 to 56 % less work for a request, a worker that keeps to `HTTP_MAX_QUEUE_DELAY` in a storm of requests and answers health checks within milliseconds, queue workers that wait while the database or Redis is away, `dartisan down` for workers and the scheduler too (`queue:work --force`, `evenInMaintenanceMode()`), stores, mailers and settings that cannot be right named at the start, a second server beside the first refused, `Schema.drop` on PostgreSQL without `CASCADE`, a `db:transfer` that reads its source as it was at one moment, version 0.2.0 of the native core, and mends in queues, validation, settings, backups, gzip, broadcasting and the add-on packages | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

@@ -143,8 +143,9 @@ ditolak ([di bawah](#138-yang-bisa-menghentikan-start)), dan `dart fix` tidak pe
 - **Di PostgreSQL, hapus dulu apa yang membutuhkan sebuah tabel**
   (`git grep -nE "\.(drop|dropIfExists)\("`). `Schema.drop` dan `dropIfExists` tidak lagi menambahkan
   `CASCADE`, yang di Laravel memang tidak pernah ada: selama ada view atau foreign key tabel lain yang
-  membutuhkan tabel itu, hasilnya `QueryException`, dan rollback tidak mengubah apa pun,
-  kecuali bila migrasinya memakai `withinTransaction => false`. Dulu view dan foreign key itu ikut terhapus
+  membutuhkan tabel itu, hasilnya `QueryException`, dan migration yang rollback-nya terhenti di situ
+  tidak mengubah apa pun, kecuali bila memakai `withinTransaction => false`. Migration yang sudah
+  ditarik sebelumnya oleh `migrate:rollback` yang sama tetap tertarik. Dulu view dan foreign key itu ikut terhapus
   tanpa pemberitahuan, juga milik aplikasi Laravel di database yang sama. Periksa urutan di `down()`
   migration Anda.
 - **Periksa `whereRaw` yang teksnya dirangkai** (`git grep -n "whereRaw("`), sebelum `update()` atau
@@ -194,7 +195,8 @@ ditolak ([di bawah](#138-yang-bisa-menghentikan-start)), dan `dart fix` tidak pe
   lagi menjadi bagian dari nilai, seperti di Laravel. Dulu `APP_ENV="production"` di sana bukan `production`.
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
-  mailable dengan `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini
+  mailable dengan `String? get queue => 'mail'`, dan `queue:work redis --queue=mail` bila `connection`-nya
+  juga `'redis'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini
   mengikuti `queue` dan `connection`-nya, dan `queue` juga `delay`-nya, seperti yang sudah berlaku
   untuk `send`; sebelumnya mail langsung masuk ke queue default. Yang disebut di panggilannya
   sendiri didahulukan, masing-masing untuk dirinya: dengan `queue: 'default'` saja, `connection` dan
