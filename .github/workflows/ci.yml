@@ -603,20 +603,28 @@ jobs:
 
       - name: Test against PostgreSQL
         run: |
+          # First, one file at a time: they compare all that is told of the
+          # tables in the database, and the other tests leave some behind.
+          (cd packages/dartisan_cli && dart test -j 1 test/db_transfer_caller_test.dart test/db_transfer_next_id_test.dart test/db_transfer_snapshot_test.dart test/db_transfer_target_in_use_test.dart test/db_transfer_told_test.dart --reporter=expanded)
           (cd packages/daravel && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel && dart test -j 1 test/database/pagination_cursor_values_test.dart test/database/rate_limiter_in_transaction_test.dart test/database/schema_alter_primary_key_test.dart test/database/schema_change_indexes_test.dart --reporter=expanded)
           (cd packages/daravel && dart test test/notifications --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/db_transfer_values_test.dart test/doctor_test.dart test/mcp_db_query_test.dart --reporter=expanded)
           # Alone: it compares the whole database, tables of other files too.
           (cd packages/dartisan_cli && dart test -j 1 test/schema_diff_test.dart test/schema_diff_laravel_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_activitylog && dart test test/tools_connection_test.dart --reporter=expanded)
           # One file at a time: each drops and creates the same tables.
           (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
-          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test -j 1 test/concurrent_uploads_test.dart test/conversion_records_test.dart --reporter=expanded)
+          (cd packages/daravel_mcp && dart test test/database_store_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_scout && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_horizon && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/database_store_test.dart --reporter=expanded)
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && dart test test/tools_connection_test.dart --reporter=expanded)
           # Last: its sweep test migrates the database afresh, and leaves
           # `sessions` and `migrations` behind.
           (cd packages/daravel_session && dart test --tags integration --reporter=expanded)
@@ -658,7 +666,9 @@ jobs:
         run: sh packages/daravel_redis/tool/topologies.sh ${{ matrix.server }}
 
       - name: Test against ${{ matrix.server }}
-        run: (cd packages/daravel_redis && dart test --tags integration --reporter=expanded)
+        run: |
+          (cd packages/daravel_redis && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/master_redis_quarantine_test.dart --reporter=expanded)
 
   livekit:
     # Blueprint #48: the room service and join tokens against LiveKit.
@@ -874,6 +884,8 @@ jobs:
 
       - name: Test against ${{ matrix.server }}
         run: |
+          # First, one file at a time: see the PostgreSQL job.
+          (cd packages/dartisan_cli && dart test -j 1 test/db_transfer_next_id_test.dart test/db_transfer_snapshot_test.dart test/db_transfer_target_in_use_test.dart test/db_transfer_told_test.dart --reporter=expanded)
           (cd packages/daravel_mysql && dart test --tags integration --exclude-tags single-statement --reporter=expanded)
           # Timestamps come back without a zone: read them as UTC in any zone.
           (cd packages/daravel_mysql && TZ=Asia/Makassar dart test --tags integration --exclude-tags single-statement --reporter=expanded)
@@ -882,10 +894,13 @@ jobs:
           (cd packages/daravel_mysql && dart test test/single_statement_test.dart --reporter=expanded)
           (cd packages/daravel_permission && dart test --tags integration --reporter=expanded)
           (cd packages/daravel_activitylog && dart test --tags integration --reporter=expanded)
+          # As root: it makes temporary databases.
+          (cd packages/daravel_activitylog && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/tools_connection_test.dart --reporter=expanded)
           # One file at a time: each drops and creates the same tables.
           (cd packages/daravel_payments && dart test --concurrency=1 --reporter=expanded)
-          (cd packages/daravel_medialibrary && dart test test/concurrent_uploads_test.dart --reporter=expanded)
+          (cd packages/daravel_medialibrary && dart test -j 1 test/concurrent_uploads_test.dart test/conversion_records_test.dart --reporter=expanded)
           (cd packages/daravel_teorion && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_horizon && dart test test/database_store_test.dart --reporter=expanded)
           # VECTOR columns: MariaDB 11.7 or newer.
           if [[ "${{ matrix.server }}" == mariadb* ]]; then
             export DARAVEL_TEST_MARIADB_VECTOR="$DARAVEL_TEST_MYSQL"
@@ -896,6 +911,7 @@ jobs:
           # --innodb-rollback-on-timeout=ON and SERIALIZABLE, where another
           # of its tests deadlocks (#989).
           (cd packages/daravel_pulse && dart test --tags integration --reporter=expanded)
+          (cd packages/daravel_pulse && DARAVEL_TEST_MYSQL="$DARAVEL_TEST_MYSQL_ROOT" dart test test/tools_connection_test.dart --reporter=expanded)
           (cd packages/dartisan_cli && dart test test/db_transfer_test.dart test/db_transfer_order_test.dart test/doctor_test.dart test/mcp_db_query_test.dart test/model_sync_types_integration_test.dart --reporter=expanded)
           (cd packages/dartisan_cli && DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test dart test test/db_transfer_values_test.dart --reporter=expanded)
           # Alone, as above, and as root: it makes temporary databases.
