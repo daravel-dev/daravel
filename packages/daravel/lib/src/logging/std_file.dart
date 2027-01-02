@@ -81,6 +81,64 @@ final class StdFile {
     throw const FileSystemException('The output cannot be written');
   }
 
+  /// Once nobody reads stderr any more, what is written there is gone: its
+  /// number is that of `/dev/null` then.
+  ///
+  /// To be called in the turn in which a write of `stderr.nonBlocking` failed.
+  /// `dart:io` closes stderr then, on another thread and maybe a moment later, so
+  /// this waits for it. A number that is not free is never taken from who has it.
+  static void discardStderr() {
+    if (Platform.isWindows) {
+      return;
+    }
+    final path = '/dev/null'.toNativeUtf8();
+    final int nowhere;
+    try {
+      nowhere = _open(path, _readWrite, 0);
+    } finally {
+      malloc.free(path);
+    }
+    if (nowhere < 0 || nowhere == 2) {
+      return;
+    }
+    final waited = Stopwatch()..start();
+    while (true) {
+      final number = _fcntl(nowhere, _duplicate, 2); // The first free from 2.
+      if (number == 2) {
+        break;
+      }
+      if (number >= 0) {
+        _close(number);
+      }
+      if (waited.elapsedMilliseconds > 100) {
+        break; // It was not closed, or another has it.
+      }
+      if (waited.elapsedMilliseconds > 2) {
+        sleep(const Duration(milliseconds: 1));
+      }
+    }
+    _close(nowhere);
+  }
+
+  // The same on Linux and macOS: O_RDWR and F_DUPFD.
+  static const int _readWrite = 2;
+  static const int _duplicate = 0;
+
+  static final _open = DynamicLibrary.process()
+      .lookupFunction<
+        Int Function(Pointer<Utf8>, Int, VarArgs<(Int,)>),
+        int Function(Pointer<Utf8>, int, int)
+      >('open');
+
+  static final _fcntl = DynamicLibrary.process()
+      .lookupFunction<
+        Int Function(Int, Int, VarArgs<(Int,)>),
+        int Function(int, int, int)
+      >('fcntl');
+
+  static final _close = DynamicLibrary.process()
+      .lookupFunction<Int Function(Int), int Function(int)>('close');
+
   static const int _newline = 0x0a;
 
   static final _write = DynamicLibrary.process()
