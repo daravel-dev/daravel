@@ -66,6 +66,7 @@ Application cmdApp() => Application.configure(basePath: _basePath())
     })
     .withLogLevel(LogLevel.error)
     .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
+    .withProviders([_Ready()])
     .withJobs([JobDefinition('tick', Tick.fromJson)])
     .withHorizon(
       createApp: cmdApp,
@@ -81,6 +82,15 @@ Application cmdApp() => Application.configure(basePath: _basePath())
       ],
     )
     .create();
+
+/// Runs what its zone has as `#ready` while the application boots: a slow
+/// machine starts no clock of a test before the command.
+final class _Ready extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    await (Zone.current[#ready] as Future<void> Function()?)?.call();
+  }
+}
 
 Future<int?> dartisan(List<String> args) {
   final runner = CommandRunner<int>('dartisan', 'test');
@@ -417,7 +427,10 @@ void waits(Cases cases) {
         },
       });
 
-  Future<(int?, String, String)> terminate() async {
+  /// [ready] comes when the command boots its application.
+  Future<(int?, String, String)> terminate([
+    Future<void> Function()? ready,
+  ]) async {
     final (out, err) = (_Out(), _Out());
     final code = await runZoned(
       () => IOOverrides.runZoned(
@@ -425,15 +438,16 @@ void waits(Cases cases) {
         stdout: () => out,
         stderr: () => err,
       ),
-      zoneValues: {#place: place},
+      zoneValues: {#place: place, #ready: ready},
     );
     return (code, '${out.text}', '${err.text}');
   }
 
   test('a status that runs out meanwhile is no proof that the workers are '
       'gone: it waits on, and says so', () async {
-    await status(const Duration(seconds: 13));
-    final (code, out, err) = await terminate();
+    final (code, out, err) = await terminate(
+      () => status(const Duration(seconds: 13)),
+    );
     expect(code, 1);
     expect(out, isNot(contains('inactive')));
     expect('has not written its status'.allMatches(err), hasLength(1));
@@ -441,14 +455,15 @@ void waits(Cases cases) {
   });
 
   test('a status that comes back after it ran out ends the wait', () async {
-    await status(const Duration(seconds: 13));
-    final ending = Timer(
-      const Duration(milliseconds: 3500),
-      () => unawaited(status(Duration.zero, ended: true)),
-    );
-    addTearDown(ending.cancel);
     final watch = Stopwatch()..start();
-    final (code, out, _) = await terminate();
+    final (code, out, _) = await terminate(() async {
+      await status(const Duration(seconds: 13));
+      final ending = Timer(
+        const Duration(milliseconds: 3500),
+        () => unawaited(status(Duration.zero, ended: true)),
+      );
+      addTearDown(ending.cancel);
+    });
     expect(watch.elapsed, greaterThan(const Duration(seconds: 3)));
     expect(code, 0);
     expect(out, contains('Horizon is inactive.'));
@@ -456,18 +471,19 @@ void waits(Cases cases) {
 
   test('a status that runs out while the command is still being sent is no '
       'proof either', () async {
-    final others = signals.lock(
-      'horizon:horizon:commands:lock',
-      ttl: const Duration(seconds: 10),
-    );
-    expect(await others.get(), isTrue);
-    await status(const Duration(milliseconds: 13500));
-    final released = Timer(
-      const Duration(seconds: 3),
-      () => unawaited(others.release()),
-    );
-    addTearDown(released.cancel);
-    final (code, out, err) = await terminate();
+    final (code, out, err) = await terminate(() async {
+      final others = signals.lock(
+        'horizon:horizon:commands:lock',
+        ttl: const Duration(seconds: 10),
+      );
+      expect(await others.get(), isTrue);
+      await status(const Duration(milliseconds: 13500));
+      final released = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(others.release()),
+      );
+      addTearDown(released.cancel);
+    });
     expect(code, 1);
     expect(out, isNot(contains('inactive')));
     expect(err, contains('not known'));
@@ -478,18 +494,19 @@ void waits(Cases cases) {
     ('of a shape that cannot be read', '{"supervisors":{"s":["w1"]}}'),
   ]) {
     test('a status that is $what meanwhile is no proof either', () async {
-      await status(Duration.zero);
-      final key = HorizonSignals.statusKey('horizon');
-      final going = Timer(
-        const Duration(milliseconds: 1500),
-        () => unawaited(
-          value == null
-              ? signals.store.forget(key)
-              : signals.store.forever(key, value),
-        ),
-      );
-      addTearDown(going.cancel);
-      final (code, out, err) = await terminate();
+      final (code, out, err) = await terminate(() async {
+        await status(Duration.zero);
+        final key = HorizonSignals.statusKey('horizon');
+        final going = Timer(
+          const Duration(milliseconds: 2500),
+          () => unawaited(
+            value == null
+                ? signals.store.forget(key)
+                : signals.store.forever(key, value),
+          ),
+        );
+        addTearDown(going.cancel);
+      });
       expect(code, 1);
       expect(out, isNot(contains('inactive')));
       expect('cannot be read'.allMatches(err), hasLength(1));
