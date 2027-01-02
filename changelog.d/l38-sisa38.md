@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- A mailable `with ShouldQueue` that names its `queue` or `connection` goes there from `Mail.to(...).queue(mail)`, `.later(...)` and `Mail.queue` too, as in Laravel, and waits for its `delay`; it went to the default queue at once. See that a worker takes that queue (`queue:work --queue=default,mail`), as it has to for `send`.
+- Breaking: a mailable `with ShouldQueue` that names its `queue` or `connection` goes there from `Mail.to(...).queue(mail)`, `.later(...)` and `Mail.queue` too, as in Laravel, and waits for its `delay`; it went to the default queue at once. See that a worker takes that queue (`queue:work --queue=default,mail`), as it has to for `send`.
 - `daravel_teorion`: `.required()` on `Filter.range` or `Filter.dateRange` asks for one of the two ends. `?views=1` was enough for `views` and filtered nothing: such a request is a 400 now. A form request with `validationRules` validates the ends (`views_min`, `views_max`; `start_date`, `end_date` as dates) and no longer `views`.
 - Breaking: `daravel_teorion`: `Filter` has a new public method `parameters`, the request parameters it reads. A filter class of the application with a member of that name does not compile until that member has another name.
 - `daravel_teorion`: `Filter.range().alias('v')` reads `v_min` and `v_max` and no longer `views_min` and `views_max`, as every filter with an alias reads only that. The alias did nothing before: a client that sends the declared names sends the alias now, or the listing comes without that filter; or take the `.alias()` out.

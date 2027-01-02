@@ -28,8 +28,8 @@ Periksa hal-hal ini lebih dulu. Compiler dan start tidak melaporkannya:
   `APP_PROCESSES` di atas 1 atau `SERVER_SWAP=true`. Server yang baru berhenti
   ([di bawah](#138-yang-bisa-menghentikan-start)).
 
-Di 1.38 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak perlu mengubah apa
-pun.
+Di 1.38 tidak ada pengaturan baru yang harus ditambahkan. Beberapa nilai yang diterima 1.37 kini
+ditolak ([di bawah](#138-yang-bisa-menghentikan-start)), dan `dart fix` tidak perlu mengubah apa pun.
 
 ## Langkah-langkahnya
 
@@ -182,6 +182,8 @@ pun.
   `FILESYSTEM_LOCAL_ROOT`, `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES`, atau `LOG_PATH` yang kosong di direktori
   aplikasi, atau tulis `.` agar tetap di sana. Dengan `DB_DATABASE` kosong, PostgreSQL memakai database yang bernama
   sama dengan user-nya: tulis nama database-nya.
+  - `DB_SEARCH_PATH=` di samping `DB_SCHEMA` berarti schema itu. Dulu berarti `public`: hapus `DB_SCHEMA` bila
+    itu yang dimaksud.
   - `QUEUE_DEFAULT=null` dulu berarti queue bernama `null`. Job yang menunggu di sana perlu dikerjakan sekali oleh
     worker dengan `--queue=null`.
   - `REVERB_APP_SECRET=null` dan `PUSHER_APP_SECRET=null` berarti tidak ada secret. Dulu teks `null` itulah
