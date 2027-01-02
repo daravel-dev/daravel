@@ -176,7 +176,7 @@ pun.
   menjalankannya.
 
 ### 1.38: yang memberi hasil lain, tanpa error
-<!-- sha256:d7536a263a17 -->
+<!-- sha256:df60b3282eea -->
 
 - **Cari pengaturan tanpa nilai**, atau yang bernilai `null`
   (`grep -niE "^[^#=]*=\s*[\"']?\s*(\(?null\)?)?\s*[\"']?(\s+#.*|\s*)$" .env`).

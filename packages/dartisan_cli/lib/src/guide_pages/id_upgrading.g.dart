@@ -175,6 +175,21 @@ pun.
 
 ### 1.38: yang memberi hasil lain, tanpa error
 
+- **Cari pengaturan tanpa nilai**, atau yang bernilai `null`
+  (`grep -niE "^[^#=]*=\s*[\"']?\s*(\(?null\)?)?\s*[\"']?(\s+#.*|\s*)$" .env`).
+  `APP_ENV=` kini berarti `production`: dengan `APP_DEBUG=true` start berhenti, dan `migrate:fresh` menolak berjalan.
+  Direktori, tabel, host, disk, guard, atau queue yang kosong berarti nilai bawaannya. Pindahkan yang ditinggalkan
+  `FILESYSTEM_LOCAL_ROOT`, `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES`, atau `LOG_PATH` yang kosong di direktori
+  aplikasi, atau tulis `.` agar tetap di sana. Dengan `DB_DATABASE` kosong, PostgreSQL memakai database yang bernama
+  sama dengan user-nya: tulis nama database-nya.
+  - `QUEUE_DEFAULT=null` dulu berarti queue bernama `null`. Job yang menunggu di sana perlu dikerjakan sekali oleh
+    worker dengan `--queue=null`.
+  - `REVERB_APP_SECRET=null` dan `PUSHER_APP_SECRET=null` berarti tidak ada secret. Dulu teks `null` itulah
+    secret-nya: tulis secret yang sebenarnya, juga di sisi pemakai API-nya.
+  - `HORIZON_PATH`, `PULSE_PATH`, `LOG_VIEWER_PATH`, atau `API_DOCS_PATH` yang kosong berarti path bawaannya. Dulu
+    berarti `/`, menggantikan halaman aplikasi sendiri: tulis `/` bila itu yang dimaksud.
+- **Periksa nilai bertanda kutip di environment proses**, misalnya dari `docker run --env-file`. Tanda kutipnya tidak
+  lagi menjadi bagian dari nilai, seperti di Laravel. Dulu `APP_ENV="production"` di sana bukan `production`.
 - **Pastikan ada worker yang mengambil queue yang disebut sebuah mailable**
   (`git grep -nw "ShouldQueue"`): `queue:work --queue=default,mail` untuk
   mailable dengan `String? get queue => 'mail'`. `Mail.to(...).queue(mail)` dan `.later(...)` kini
