@@ -4,7 +4,9 @@ import 'package:test/test.dart';
 
 void main() {
   test('an empty MEDIA_DISK is the default one', () {
-    final env = Env.fromMap({'MEDIA_DISK': ''});
-    expect(MediaLibraryConfig.fromEnv(env).diskName, 'public');
+    for (final blank in ['', '  ', 'null', '(null)']) {
+      final env = Env.fromMap({'MEDIA_DISK': blank});
+      expect(MediaLibraryConfig.fromEnv(env).diskName, 'public');
+    }
   });
 }

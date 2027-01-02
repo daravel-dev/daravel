@@ -4,7 +4,9 @@ import 'package:test/test.dart';
 
 void main() {
   test('an empty table name is the default one', () {
-    final env = Env.fromMap({'ACTIVITY_LOGGER_TABLE_NAME': ''});
-    expect(ActivityLogConfig.fromEnv(env).tableName, 'activity_log');
+    for (final blank in ['', '  ', 'null', '(null)']) {
+      final env = Env.fromMap({'ACTIVITY_LOGGER_TABLE_NAME': blank});
+      expect(ActivityLogConfig.fromEnv(env).tableName, 'activity_log');
+    }
   });
 }
