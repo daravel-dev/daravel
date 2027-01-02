@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../foundation/config.dart';
 import 'context.dart';
+import 'std_file.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
@@ -198,6 +199,11 @@ final class LogLineQueue {
   static int get droppedTotal => _droppedTotal;
   static int _droppedTotal = 0;
 
+  /// Adds [line] to those that the loggers of this isolate have for stderr:
+  /// nobody waits for a pipe that is not drained.
+  @internal
+  static void addToStderr(String line) => _stdQueue(true).add(line);
+
   final Future<void> Function(Uint8List bytes, Object? target) _write;
 
   /// The most bytes waiting before lines are dropped.
@@ -298,6 +304,10 @@ final class LogLineQueue {
 
 void _notice(String message) {
   try {
+    if (overridesIo ? null : StdFile.err case final file?) {
+      file.write(utf8.encode('$message\n'));
+      return;
+    }
     stderr
       ..writeln(message)
       // It fails too when nobody reads that any more, and later.
@@ -310,10 +320,18 @@ void _notice(String message) {
 /// The isolate's queues in front of stdout and stderr ([ConsoleHandler],
 /// [JsonHandler]): written through `nonBlocking` sinks, so an undrained
 /// pipe (a slow log collector) delays log lines instead of blocking the
-/// event loop.
+/// event loop. A file is written by [StdFile] instead.
 final Map<int, LogLineQueue> _stdQueues = <int, LogLineQueue>{};
 
 LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
+  final label = error ? 'stderr' : 'stdout';
+  if (error ? StdFile.err : StdFile.out case final file?) {
+    return LogLineQueue(
+      (bytes, _) async =>
+          file.write(bytes, tell: error ? null : LogLineQueue.addToStderr),
+      label: label,
+    );
+  }
   // What is written there without this queue fails `done` too, when nobody
   // reads it any more: the isolate would end with an uncaught error.
   // ignore: close_sinks (the process's stdout or stderr, never closed)
@@ -335,9 +353,12 @@ LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
       await sink.flush();
     } on Object {
       isBroken = true;
+      if (error) {
+        StdFile.discardStderr();
+      }
       rethrow;
     }
-  }, label: error ? 'stderr' : 'stdout');
+  }, label: label);
 });
 
 /// Where a handler writes lines: the given sink as before, synchronously;
@@ -358,9 +379,9 @@ void Function(String line) _lineWriter(
 }
 
 Future<void> _flushStd() async {
-  for (final queue in _stdQueues.values) {
-    await queue.flush(const Duration(seconds: 5));
-  }
+  // In this order: what fails for stdout is told on stderr.
+  await _stdQueues[1]?.flush(const Duration(seconds: 5));
+  await _stdQueues[2]?.flush(const Duration(seconds: 5));
 }
 
 /// Human-readable lines; warnings and above go to [err].
