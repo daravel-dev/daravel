@@ -418,13 +418,9 @@ void main() {
               .replaceAllMapped(RegExp(r'(int)\(\d+\)'), (m) => m[1]!),
       };
 
-      // Laravel's `cache` has bigInteger('expiration') since 12.x; `json` of
-      // PostgreSQL is not the `jsonb` that a migration makes here.
+      // `json` of PostgreSQL is not the `jsonb` that a migration makes here.
       final postgres = variable == 'DARAVEL_TEST_PG';
       Set<String> known() => {
-        if (!sqlite)
-          for (final table in ['cache', 'cache_locks'])
-            '$table.expiration type: ${postgres ? 'integer' : 'int'} -> bigint',
         if (postgres) 'products.meta type: jsonb -> json',
         // Laravel's `modifyNullable` leaves a generated column nullable but
         // on PostgreSQL; MariaDB has no other here either.

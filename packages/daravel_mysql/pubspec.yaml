@@ -20,6 +20,7 @@ resolution: workspace
 
 dependencies:
   daravel: ^1.37.0
+  meta: ^1.16.0
 
 dev_dependencies:
   daravel_session: ^1.37.0

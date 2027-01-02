@@ -1,5 +1,5 @@
 <!-- source: permissions.md -->
-<!-- sha256:0ab05b7765da -->
+<!-- sha256:3a63307d3528 -->
 # Role dan permission
 
 `daravel_permission` menyimpan role dan permission di database, di lima
@@ -30,10 +30,13 @@ Rollback juga membiarkan tabel-tabel itu bila tabel `migrations` mencatat
 migration tersebut (`<timestamp>_create_permission_tables`), dan selain itu
 menghapusnya beserta isinya. Bila hanya sebagian tabel lainnya yang ada (run di
 MySQL yang berhenti di tengah), migration ini melempar error dan menyebut yang
-belum ada.
+belum ada. `dartisan migrate` menyebut di stderr bila tabelnya tidak punya kolom
+yang dibaca di sini: kolom team selama `PERMISSION_TEAMS` aktif
+([Teams](#teams)), atau `model_id`, yang namanya bisa diubah dengan
+`model_morph_key` di Laravel, tetapi tidak di sini.
 
 ## Model
-<!-- sha256:76c4cb5e7150 -->
+<!-- sha256:433b0e0a0e9a -->
 
 ```dart
 final class User extends Model with AuthenticatableModel, HasRoles {
@@ -104,6 +107,13 @@ Spatie melempar exception. `givePermissionTo` juga menerima id
 (`givePermissionTo(3)`). `Role.create` menolak duplikat
 (`RoleAlreadyExists`), dan role dari guard lain tidak bisa diberikan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
+
+Model yang sudah Anda hapus tidak mendapat apa-apa: `assignRole`,
+`givePermissionTo`, `syncRoles`, dan `syncPermissions` melempar
+`ModelNotFoundException`, yaitu `404` di sebuah request. Kedua sync memeriksa
+barisnya di database. Dua lainnya tidak: model yang dibaca sebelum barisnya
+dihapus oleh yang lain tetap mendapat role itu, jadi baca lagi model itu lebih
+dulu bila hal ini bisa terjadi.
 
 ### Key berupa teks
 <!-- sha256:1c96baa12a6a -->
@@ -265,7 +275,7 @@ Spatie), permission dicocokkan per bagian:
 | `posts.*.own` | `posts.edit.own`, bukan `posts.edit.all` |
 
 ## Cache
-<!-- sha256:8155bf7ae2ee -->
+<!-- sha256:f5c49d289057 -->
 
 Role dan permission sebuah model disimpan di memori setelah pengecekan
 pertama, sehingga pengecekan cukup berupa lookup set, bukan tiga query.
@@ -277,6 +287,15 @@ yang dibagi antarserver (`CACHE_STORE=database` atau `redis`), di semua
 server.
 Perubahan yang dibuat aplikasi Laravel terlihat dalam
 `PERMISSION_CACHE_TTL` (5 menit).
+
+Spatie menyimpan daftar role dan permission di cache Laravel selama 24 jam,
+jadi Laravel bisa belum mengenal permission yang dibuat di sini, atau belum
+tahu bahwa sebuah role kehilangan permission. Perubahan lewat Daravel menghapus
+daftar itu bila keduanya memakai satu cache store (`database` atau `redis`)
+dengan `CACHE_PREFIX` yang sama, dan Laravel memakai `permission.cache.key`
+bawaan Spatie. Kalau tidak, jalankan
+`php artisan permission:cache-reset` sesudahnya. Role dan permission yang
+dimiliki sebuah model selalu dibaca dari database.
 
 Mengosongkan cache tidak mengubah hal ini: versi bersama lalu mendapat
 nilai baru, dan setiap server membaca ulang role dan permission. Selama
@@ -295,7 +314,7 @@ berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
 ulang ini berhenti bila proses yang membuat perubahan berakhir.
 
 ## Teams
-<!-- sha256:c015e1eccf96 -->
+<!-- sha256:3481ca5c29a1 -->
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan
 pemberiannya menjadi milik team, untuk aplikasi tempat seorang user menjadi
@@ -405,7 +424,8 @@ migration `add_teams_fields` dari Spatie:
 ])
 ```
 
-Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
+Tanpa migration itu, setiap `migrate` dengan teams aktif menyebut di stderr bahwa
+kolomnya belum ada. Daftarkan hanya saat menyalakan teams: selama teams mati, migration itu
 melempar error sebelum mengubah apa pun, sehingga tidak tercatat sudah
 dijalankan dan tetap meng-upgrade tabel begitu teams menyala (milik Spatie
 kembali tanpa pesan, lalu tidak pernah dijalankan lagi). Migration itu

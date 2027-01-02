@@ -8,9 +8,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
 import '../support/compiled_program.dart';
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -22,22 +23,36 @@ void main() => stopWhileBooting(
 );
 
 /// The tests, of the server [script] runs with [environment] added, for
-/// the engine `package:daravel_native` runs them on (#762), whose program is
-/// not [compiled]: a kernel file has no native library.
+/// the engine `package:daravel_native` runs them on (#762), which [build]s its
+/// program with its library.
 void stopWhileBooting(
   String script, {
   Map<String, String> environment = const {},
-  bool compiled = true,
+  BuildProgram build = kernelProgram,
 }) {
-  final added = environment;
   late Directory programs;
-  late String program;
+  late List<String> program;
 
   setUpAll(() async {
     programs = await Directory.systemTemp.createTemp('daravel_boot_stop_');
-    program = compiled ? await compileProgram(script, programs) : script;
+    program = await build(script, programs);
   });
   tearDownAll(() => deleteTempDirectory(programs));
+
+  sideBySide(
+    'a stop while the server boots',
+    atOnce: 5,
+    limit: const Duration(minutes: 3),
+    (cases) => _booting(cases, () => program, environment),
+  );
+}
+
+void _booting(
+  Cases cases,
+  List<String> Function() program,
+  Map<String, String> added,
+) {
+  final Cases(:test) = cases;
 
   Future<_Booting> start(
     Map<String, String> environment, {
@@ -46,8 +61,8 @@ void stopWhileBooting(
     final directory = await Directory.systemTemp.createTemp('daravel_boot_');
     addTearDown(() => directory.delete(recursive: true));
     final process = await Process.start(
-      nohup ? 'nohup' : Platform.resolvedExecutable,
-      [if (nohup) Platform.resolvedExecutable, program],
+      nohup ? 'nohup' : program().first,
+      nohup ? program() : program().sublist(1),
       environment: {
         'SERVED_DIRECTORY': directory.path,
         'APP_HOST': '127.0.0.1',
@@ -242,7 +257,8 @@ void stopWhileBooting(
     },
   );
 
-  test(
+  // Its bound leaves a second and a half.
+  cases.alone(
     'a timer that a provider left does not keep the process running after a '
     'stop during the boot',
     timeout: const Timeout(Duration(minutes: 6)),

@@ -555,6 +555,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `php artisan queue:pause database:default / queue:continue` | `dartisan queue:pause database:default / queue:continue` |  |
 | `public $maxExceptions = 3;` | `int? get maxExceptions => 3;` |  |
 | `php artisan queue:work --memory=128` | `dartisan queue:work --memory=128` |  |
+| `php artisan queue:work --force` | `dartisan queue:work --force` | Takes jobs while the application is down; without it a worker waits for `up`. A Horizon supervisor has `force: true`. |
 | `(none)` | `.withEmbeddedWorker('indexer', (app, control) async {...}); dartisan serve --embed-worker=indexer` | Daravel-only: an isolate of a package or the application beside the HTTP server, with the queue worker's respawn and stop (daravel_horizon's supervisor). |
 | `(none)` | `.withCoordinatorService(MyService.new)` | Daravel-only: process-wide state every worker isolate reaches, in every topology. |
 | `class SendEmail implements ShouldQueue` | `final class SendEmail extends Job` |  |
@@ -567,6 +568,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->lastDayOfMonth('15:00')` | `.lastDayOfMonth('15:00')` | The cron day `L`, looked up in each month; Laravel puts the last day of the current month into the expression. |
 | `->days([0, 3]) / tuesdays() / saturdays()` | `.days([0, 3]) / .tuesdays() / .saturdays()` | A list of numbers; Laravel also takes '1-5' and separate arguments. |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
+| `->evenInMaintenanceMode()` | `.evenInMaintenanceMode()` | Every other due task is skipped while the application is down. |
 | `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |
 | `config('app.schedule_timezone')` | `SCHEDULE_TIMEZONE` | No fallback to APP_TIMEZONE in 1.x (doctor warns). |

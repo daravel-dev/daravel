@@ -61,9 +61,17 @@ void main() {
       app.config.section<DatabaseConfig>(),
       drivers: {'mysql': MySqlDriver.fromConfig},
     );
+    Future<SchemaBuilder> dropped() async {
+      final schema = await Schema.builder();
+      for (final table in ['failed_jobs', 'job_batches', 'jobs']) {
+        await schema.dropIfExists(table);
+      }
+      return schema;
+    }
+
     addTearDown(() async {
       await app.run(() async {
-        await const CreateJobsTable().down(await Schema.builder());
+        await dropped();
         await DB.statement('DROP TABLE IF EXISTS heavier');
       });
       await other.closeAll();
@@ -72,9 +80,7 @@ void main() {
     });
 
     await app.run(() async {
-      final schema = await Schema.builder();
-      await const CreateJobsTable().down(schema);
-      await const CreateJobsTable().up(schema);
+      await const CreateJobsTable().up(await dropped());
       await DB.statement('DROP TABLE IF EXISTS heavier');
       await DB.statement('CREATE TABLE heavier (id INT PRIMARY KEY)');
 

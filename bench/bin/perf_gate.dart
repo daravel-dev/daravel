@@ -20,7 +20,9 @@
 ///   clients go through the native engine's sockets there.
 ///
 /// The routes that write are not measured on SQLite: the rows would pile up in
-/// the memory of this process. A recorded server keeps none.
+/// the memory of this process. A recorded server keeps none. A rate limited
+/// route, and one with a token, a rate limit and a cached value, are measured
+/// in `sqlite` and `native` only: they say something about the framework.
 ///
 /// Under Callgrind with `--instr-atstart=no`, the shared library named by
 /// `PERF_GATE_CLIENT_REQUESTS` (`bench/perf_gate/client_requests.c`)
@@ -56,6 +58,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_native/daravel_native.dart';
@@ -325,6 +328,7 @@ Future<void> _client(int port) async {
       ...latin1.encode(
         '${route.method} ${route.path} HTTP/1.1\r\nhost: localhost\r\n'
         'accept: application/json\r\nx-request-id: perf-gate\r\n'
+        '${route.token == null ? '' : 'authorization: Bearer ${route.token}\r\n'}'
         '${route.connects ? 'connection: close\r\n' : ''}'
         '${route.json == null ? '' : 'content-type: application/json\r\n'
                   'content-length: ${body.length}\r\n'}\r\n',
@@ -791,6 +795,8 @@ final class _Route {
     this.queries = true,
     this.writes = false,
     this.connects = false,
+    this.token,
+    this.isOfFramework = false,
   });
 
   final String name;
@@ -814,9 +820,17 @@ final class _Route {
   /// socket.
   final bool connects;
 
+  /// The bearer token it is sent with.
+  final String? token;
+
+  /// Whether it is only in the parts `sqlite` and `native`: what it measures is
+  /// the same work whatever the database, and with `dart:io`.
+  final bool isOfFramework;
+
   bool isIn(String part) => switch (part) {
     'sqlite' => !writes && !connects,
     'native' => !writes,
+    _ when isOfFramework => false,
     'io' => connects || !queries || path == '/api/chirps/validate',
     'pgsql' || 'mysql' => queries,
     _ => writes,
@@ -837,7 +851,15 @@ final class _Route {
         method: method,
         path: path,
         json: json,
-        headers: const {'accept': 'application/json'},
+        // A constant without a token, so that such a request costs here what
+        // it did before there were routes with one.
+        headers: switch (token) {
+          null => const {'accept': 'application/json'},
+          final token => {
+            'accept': 'application/json',
+            'authorization': 'Bearer $token',
+          },
+        },
         // A fixed id: the default is made from the clock, and its varying
         // digits change what is allocated, and so when the garbage
         // collector runs.
@@ -933,7 +955,31 @@ const List<_Route> _routes = [
     queries: false,
     connects: true,
   ),
+  _Route(
+    'GET /api/throttled (rate limit)',
+    'GET',
+    '/api/throttled',
+    expect: 'ok',
+    requests: 1500,
+    isOfFramework: true,
+  ),
+  _Route(
+    'GET /api/session (token, rate limit, cached value)',
+    'GET',
+    '/api/session',
+    expect: '"name":"User 1"',
+    requests: 500,
+    token: '1|$_tokenSecret',
+    isOfFramework: true,
+  ),
 ];
+
+/// The secret of the one token there is, in the format of Sanctum.
+const String _tokenSecret = 'perf-gate-token-0123456789abcdefghijklmn';
+
+/// How long the token stays used and the value cached. The clock stands still
+/// while requests are counted; also without that, no run is as long as this.
+const Duration _longerThanARun = Duration(days: 365);
 
 /// The application: Chirper's two models and middleware, in production
 /// mode, with fixed values for everything a request reads.
@@ -974,7 +1020,26 @@ Application _createApp(
     })
     .withNativeEngine()
     .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
-    .withMigrations(const [_CreateChirperTables()])
+    .withMigrations(const [
+      _CreateChirperTables(),
+      CreatePersonalAccessTokensTable(),
+    ])
+    .withAuth(
+      (auth) => auth.register(
+        'token',
+        TokenGuard<User>(
+          name: 'token',
+          provider: ModelUserProvider<User>(User.definition),
+          lastUsedDebounce: _longerThanARun,
+        ),
+      ),
+    )
+    .withRateLimits(
+      (limiter) => limiter.define(
+        'gate',
+        (request) => Limit.perMinute(1 << 30).by(request.ip),
+      ),
+    )
     .withRouting(
       apiPrefix: '/api',
       api: (router) {
@@ -1025,6 +1090,23 @@ Application _createApp(
           }
           return chirp;
         });
+        router.get('/throttled', (_) => Response.text('ok')).middleware(const [
+          'throttle:gate',
+        ]);
+        // As scenario 14 of `bench/bin/bench.dart`.
+        router
+            .get('/session', (_) async {
+              final user = (await Auth.user<User>())!;
+              final id = user['id'];
+              return Response.json(
+                await Cache.store('process').remember(
+                  'session:$id',
+                  _longerThanARun,
+                  () => {'id': id, 'name': user['name']},
+                ),
+              );
+            })
+            .middleware(const ['auth', 'throttle:gate']);
       },
     )
     .withMiddleware((middleware) {
@@ -1059,6 +1141,23 @@ Future<void> _seed() async {
         'updated_at': timestamp,
       });
     }
+    await DB.table('users').insert({
+      'name': 'User 1',
+      'email': 'user1@bench.test',
+      'password': 'x',
+      'created_at': timestamp,
+      'updated_at': timestamp,
+    });
+    await DB.table('personal_access_tokens').insert({
+      'id': 1,
+      'tokenable_type': r'App\Models\User',
+      'tokenable_id': 1,
+      'name': 'gate',
+      'token': sha256.convert(utf8.encode(_tokenSecret)).toString(),
+      'abilities': '["*"]',
+      'created_at': timestamp,
+      'updated_at': timestamp,
+    });
   });
 }
 
@@ -1081,10 +1180,18 @@ final class _CreateChirperTables extends Migration {
       table.foreignId('author_id').constrained();
       table.timestamps();
     });
+    await schema.create('users', (table) {
+      table.id();
+      table.string('name');
+      table.string('email');
+      table.string('password');
+      table.timestamps();
+    });
   }
 
   @override
   Future<void> down(SchemaBuilder schema) async {
+    await schema.dropIfExists('users');
     await schema.dropIfExists('chirps');
     await schema.dropIfExists('authors');
   }
@@ -1099,6 +1206,18 @@ final class Author extends Model {
 
   @override
   ModelDefinition<Author> get modelDefinition => definition;
+}
+
+final class User extends Model with AuthenticatableModel {
+  static final ModelDefinition<User> definition = ModelDefinition<User>(
+    table: 'users',
+    factory: User.new,
+    fillable: ['name', 'email', 'password'],
+    hidden: ['password'],
+  );
+
+  @override
+  ModelDefinition<User> get modelDefinition => definition;
 }
 
 final class Chirp extends Model {

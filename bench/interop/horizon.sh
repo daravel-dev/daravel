@@ -42,6 +42,8 @@ SHARED=(-e REDIS_HOST=127.0.0.1 -e REDIS_PORT=$REDIS_PORT
   -e REDIS_PREFIX=shared-database- -e QUEUE_CONNECTION=redis
   -e APP_ENV=local -e APP_KEY="$KEY" "${DB[@]}")
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/horizon >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache" "$WORK/horizon" || exit 1
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \

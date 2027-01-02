@@ -14,6 +14,7 @@ import 'rules.dart'
     show
         ArrayRule,
         BooleanRule,
+        CompareRule,
         DateCompareRule,
         DateFormatRule,
         DecimalRule,
@@ -852,7 +853,7 @@ final class Validator {
           bail: bail,
         );
       }
-      if (_ends(failure, rule, path, context, bail: bail)) {
+      if (_ends(failure, rule, planned, context, bail: bail)) {
         return null;
       }
     }
@@ -869,10 +870,9 @@ final class Validator {
     required bool nullable,
     required bool bail,
   }) {
-    final _Planned(:path, :rules) = planned;
-    final rule = rules[at];
+    final rule = planned.rules[at];
     return failure.then(
-      (failure) => _ends(failure, rule, path, context, bail: bail)
+      (failure) => _ends(failure, rule, planned, context, bail: bail)
           ? null
           : _runRules(planned, at + 1, context, nullable: nullable, bail: bail),
     );
@@ -883,20 +883,22 @@ final class Validator {
   bool _ends(
     String? failure,
     Rule rule,
-    InputPath path,
+    _Planned planned,
     ValidationContext context, {
     required bool bail,
   }) {
     if (failure == null) {
       return false;
     }
+    final path = planned.path;
     if (ExcludeRule.names.contains(rule.name)) {
       _exclude(path);
       return true;
     }
     final attribute = context.attribute;
     _failedAt = _with(_failedAt, path);
-    _addError(attribute, _message(failure, context, rule));
+    final key = _ofItems(failure, rule, planned.rules, context);
+    _addError(attribute, _message(key, context, rule));
     _failed.putIfAbsent(attribute, () => []).add(rule.name);
     // Laravel's shouldStopValidating: `bail` stops at any failure; a
     // failed rule of Laravel's $implicitRules stops too, since the other
@@ -904,6 +906,29 @@ final class Validator {
     // string" after "is required").
     return bail || laravelImplicitRules.contains(rule.name);
   }
+
+  static const _sizes = {
+    'min', 'max', 'between', 'size', 'gt', 'gte', 'lt', 'lte', //
+  };
+
+  /// The message of [rule] that [failure] names, which beside `array` or
+  /// `list` is the one for items, whatever was sent: Laravel's
+  /// `getAttributeType` (`FormatsMessages.php` 12.x :226-238) asks the rules.
+  /// `gt` and the like make a rule of numbers of themselves when they compare
+  /// a number (`shouldBeNumeric`), and keep the message for it.
+  static String _ofItems(
+    String failure,
+    Rule rule,
+    List<Rule> rules,
+    ValidationContext context,
+  ) =>
+      !context.numeric &&
+          _sizes.contains(rule.name) &&
+          failure.startsWith('${rule.name}.') &&
+          !(rule is CompareRule && failure.endsWith('.numeric')) &&
+          rules.any((rule) => rule is ArrayRule || rule is ListRule)
+      ? '${rule.name}.array'
+      : failure;
 
   String _message(String key, ValidationContext context, Rule rule) {
     final ValidationContext(:attribute, :rulePattern) = context;

@@ -77,6 +77,7 @@ void main() {
           'CACHE_STORE': 'memory',
           'QUEUE_SIGNAL_STORE': 'memory',
           'QUEUE_UNIQUE_LOCK_STORE': 'memory',
+          'APP_MAINTENANCE_DRIVER': 'cache',
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': ':memory:',
         })
@@ -117,6 +118,19 @@ void main() {
       await runFor(
         const Duration(milliseconds: 300),
         QueueWorker(Queue.manager)..pause(),
+      );
+      expect(queue.waits, isEmpty);
+      expect(await Queue.size('high'), 1);
+    });
+  });
+
+  test('nor does one of an application in maintenance mode', () async {
+    await app.run(() async {
+      await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+      await Queue.push(const _Ping(), queue: 'high');
+      await runFor(
+        const Duration(milliseconds: 300),
+        QueueWorker(Queue.manager),
       );
       expect(queue.waits, isEmpty);
       expect(await Queue.size('high'), 1);

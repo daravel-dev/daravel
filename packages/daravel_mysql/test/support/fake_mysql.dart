@@ -64,6 +64,18 @@ final class FakeMySql {
   /// The texts that came.
   final List<String> texts = [];
 
+  /// The statements that were executed, by the number each got when it was
+  /// prepared.
+  final List<int> executed = [];
+
+  /// The texts that were prepared.
+  final List<String> prepared = [];
+
+  /// How many statements it keeps for all connections
+  /// (`max_prepared_stmt_count`), and which are open.
+  int statementRoom = 1 << 30;
+  final Set<(Object, int)> statements = {};
+
   /// Whether each EXECUTE had the types of its parameters.
   final List<bool> typed = [];
 
@@ -240,6 +252,7 @@ final class _Session {
       onError: (_) {},
       onDone: () {
         _fake.open--;
+        _fake.statements.removeWhere((one) => one.$1 == this);
         _socket.destroy();
       },
     );
@@ -251,6 +264,7 @@ final class _Session {
   bool _isOpen = false;
   bool _isMute = false;
   Future<void> _last = Future<void>.value();
+  int _lastStatement = 0;
 
   void _read(Uint8List data) {
     _bytes = Uint8List.fromList([..._bytes, ...data]);
@@ -284,7 +298,10 @@ final class _Session {
         _fake.asked.add(value);
       }
       final text = latin1.decode(body.sublist(1));
-      _last = _last.then((_) => _answer(body[0], value, text));
+      final closed = body[0] == 0x19
+          ? ByteData.sublistView(body).getUint32(1, Endian.little)
+          : 0;
+      _last = _last.then((_) => _answer(body[0], value, text, closed));
     }
   }
 
@@ -297,6 +314,7 @@ final class _Session {
   int _valueOf(Uint8List body) {
     final isTyped = body[11] == 1;
     final id = ByteData.sublistView(body).getUint32(1, Endian.little);
+    _fake.executed.add(id);
     if (isTyped) {
       _types[id] = body[12];
     }
@@ -319,7 +337,7 @@ final class _Session {
     _ => MySqlReply.ok(),
   };
 
-  Future<void> _answer(int command, int? value, String text) async {
+  Future<void> _answer(int command, int? value, String text, int closed) async {
     _isMute = _isMute || _fake.mutes(command, text);
     if (_isMute) {
       return;
@@ -337,8 +355,20 @@ final class _Session {
                   ),
           );
         case 0x16:
+          if (_fake.statements.length >= _fake.statementRoom) {
+            _socket.add(
+              MySqlReply.error(1461, 'max_prepared_stmt_count is reached'),
+            );
+            return;
+          }
+          final id = ++_lastStatement;
+          _fake.prepared.add(text);
+          _fake.statements.add((this, id));
           _socket.add([
-            ...MySqlReply.packet(1, [0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
+            ...MySqlReply.packet(1, [
+              ...[0, id & 0xff, id >> 8, 0, 0],
+              ...[1, 0, 1, 0, 0, 0, 0],
+            ]),
             ...MySqlReply.column(2, '?', 253),
             ...MySqlReply.eof(3),
             ...MySqlReply.column(4, 'n', 8),
@@ -346,8 +376,8 @@ final class _Session {
           ]);
         case 0x01:
           _socket.destroy();
-        case 0x19: // A statement is closed: no answer.
-          break;
+        case 0x19: // A statement is closed: no answer, also to one it has not.
+          _fake.statements.remove((this, closed));
         case _:
           _fake.texts.add(text);
           await _fake.beforeText(text);

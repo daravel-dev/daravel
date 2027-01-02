@@ -326,6 +326,17 @@ void main() {
       expect(loaded.keys, ['owner']);
       expect(note.relations, isEmpty);
       expect(note.relationLoaded('owner'), isFalse);
+      // Written at once: reading `relations` would share the map again.
+      await note.refresh();
+      note.setRelation('owner', owner);
+      expect(Note().relations, isEmpty);
+    });
+
+    test('a relation of one model is not one of the next', () {
+      Note().setRelation('owner', 1);
+      Note().replicate().setRelation('owner', 1);
+      expect(Note().relations, isEmpty);
+      expect(Note().relationLoaded('owner'), isFalse);
     });
   });
 

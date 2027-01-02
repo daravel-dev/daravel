@@ -12,11 +12,15 @@ final class _Worker {
       turns,
       most: most,
       door: LineDoor(limitMs * 1000),
+      stillToCome: () => stillToCome,
       clock: () => us,
     );
   }
 
   late final HandlerGate gate;
+
+  /// Those that were read and wait for their turn before they [come].
+  int stillToCome = 0;
   int us = 0;
   int refused = 0;
   int sentAway = 0;
@@ -339,6 +343,22 @@ void main() {
       worker.come(0.5);
     }
     expect(worker.refused, 100);
+  });
+
+  test('a burst that comes a few at a time, for all of it was read and waits '
+      'for its turn, is as large as all of it', () async {
+    final worker = _Worker(limitMs: 300)..stillToCome = 60;
+    for (var n = 0; n < 60; n++) {
+      if (n % 10 == 0) {
+        await worker.until(n * 1.5);
+      }
+      worker.stillToCome--;
+      // Slow at first: with so much to read the event loop is late.
+      expect(worker.come(n < 8 ? 9 : 1), isTrue, reason: 'request $n');
+    }
+    await worker.until(200);
+    expect(worker.served, 60);
+    expect(worker.sentAway, 0);
   });
 
   test('a line that has ended takes with it what others were refused for: who '

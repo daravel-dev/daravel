@@ -1,0 +1,36 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/support/idempotent_middleware.dart
+  e989b830d321 IdempotentMiddleware.handle: Idempotent.Look Idempotent.Take Idempotent.Again Idempotent.Mark Idempotent.Third Idempotent.Check Idempotent.Cancel Idempotent.Answers Idempotent.Free
+  4f617f41c4ae IdempotentMiddleware._identify: Idempotent.Id
+  757189d3a164 IdempotentMiddleware._who: Idempotent.Id
+  377fe090cf2d IdempotentMiddleware._fingerprint: Idempotent.Replay
+  9a1167a43034 IdempotentMiddleware._keepAlive: Idempotent.Beat Idempotent.Long Idempotent.Expire
+  059a600a3a8a IdempotentMiddleware._isFinal: Idempotent.Answers
+  39e32ccbee48 IdempotentMiddleware._write: Idempotent.Add Idempotent.See Idempotent.Writes
+  76e827bea79a IdempotentMiddleware._store: Idempotent.Retry Idempotent.NotYet
+  ee0348f03bd7 IdempotentMiddleware._storeLater: Idempotent.NotYet Idempotent.GiveUp
+  eee986354dc6 IdempotentMiddleware._encode: Idempotent.Answers
+  a6d5e0bc414e IdempotentMiddleware._decode: Idempotent.Known
+  61ebaa08be36 IdempotentMiddleware._replay: Idempotent.Replay
+packages/daravel/lib/src/cache/cache.dart
+  9501ba78ea74 Lock.acquire: Idempotent.Take
+  ead6ae4843b0 Lock.release: Idempotent.Free
+  a046a0860ed6 Lock.refresh: Idempotent.Beat Idempotent.Check
+  31e2408aebd3 CacheRepository.getIntact: Idempotent.Look Idempotent.Again
+packages/daravel/lib/src/cache/stores.dart
+  af4a950cfc1b FileStore.acquireLock: Idempotent.Take
+  a9f14144ab02 FileStore.refreshLock: Idempotent.Beat Idempotent.Check
+  5c3972a1ad8c FileStore.releaseLock: Idempotent.Free
+  d8b61956df1c FileStore.add: Idempotent.Mark Idempotent.Add
+  0f13f3a039b6 DatabaseStore.getIntact: Idempotent.Look Idempotent.Again
+  3508dafbb8be DatabaseStore.add: Idempotent.Mark Idempotent.Add
+  95f714c2227b DatabaseStore.acquireLock: Idempotent.Takes Idempotent.Taken
+  b01e883c15c5 DatabaseStore.refreshLock: Idempotent.Beat Idempotent.Check
+  a02204e4da73 DatabaseStore.releaseLock: Idempotent.Release
+packages/daravel_redis/lib/src/store.dart
+  58e87368e5e7 RedisStore.add: Idempotent.Mark Idempotent.Add
+  38dbbc79cc37 RedisStore.acquireLock: Idempotent.Takes Idempotent.Taken
+  fdad9765e15c RedisStore.refreshLock: Idempotent.Beat Idempotent.Check
+  99dabf9f3843 RedisStore.releaseLock: Idempotent.Release

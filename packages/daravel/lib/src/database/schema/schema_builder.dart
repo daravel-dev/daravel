@@ -6,6 +6,7 @@ import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import '../run_at_once.dart';
 import 'blueprint.dart';
+import 'migration.dart';
 import 'postgres_value_checks.dart';
 import 'schema_grammars.dart';
 import 'sqlite_ddl.dart';
@@ -239,7 +240,9 @@ final class SchemaBuilder {
     return key.length == 1 && key.single.name == column;
   }
 
-  /// Drops [table]; fails when it does not exist.
+  /// Drops [table]; fails when it does not exist. One that a foreign key of
+  /// another table refers to is refused on PostgreSQL, MySQL and MariaDB, and
+  /// on PostgreSQL one that a view reads, as in Laravel.
   Future<void> drop(String table) =>
       _changing(() => _executor.execute(grammar.compileDrop(table)));
 
@@ -258,13 +261,19 @@ final class SchemaBuilder {
     );
   }
 
-  /// Drops [table] when it exists.
+  /// Drops [table] when it exists; what is refused: as [drop].
   Future<void> dropIfExists(String table) =>
       _changing(() => _executor.execute(grammar.compileDropIfExists(table)));
 
   /// The rollback of a migration that keeps a table it finds, for that table
   /// may be Laravel's: drops [table] only when it has no rows. One with rows
   /// stays, and a line on stderr says so, with the statement that drops it.
+  /// So does one that another migration than [by], this one, is recorded to have
+  /// made (one of its name too where the record is not [isOwn]), or may have
+  /// (`..._create_<table>_table`, or of [madeWith] for a table that
+  /// some releases of Laravel make in the migration of another): Laravel would
+  /// not make it again. Rows that [signIn] whoever has the id they hold are
+  /// told as such: a table of users that is made anew begins at 1 again.
   ///
   /// PostgreSQL locks the table before it looks, so a row that comes meanwhile
   /// is seen, but not at REPEATABLE READ or above, where the transaction of the
@@ -273,11 +282,32 @@ final class SchemaBuilder {
   /// writers out. On MySQL and MariaDB, whose DDL ends a transaction, a row that
   /// comes between the look and the drop goes with the table.
   @internal
-  Future<void> dropUnlessFilled(String table) async {
+  Future<void> dropUnlessFilled(
+    String table, {
+    required String by,
+    bool isOwn = true,
+    String? madeWith,
+    bool signIn = false,
+  }) async {
     if (!await hasTable(table)) {
       return;
     }
     final name = grammar.wrap(table);
+    Future<bool> hasRows() async =>
+        (await _executor.select('SELECT 1 FROM $name LIMIT 1')).isNotEmpty;
+    const signsIn =
+        'Its rows sign in whoever has the id they hold: drop it too if the '
+        'table of the users is made anew. ';
+    if (await _otherMaker({table, ?madeWith}, by, isOwn: isOwn)
+        case final other?) {
+      stderr.writeln(
+        'The rollback left the table [$table], because the migration [$other] '
+        'is recorded, which may have made it. '
+        '${signIn && await hasRows() ? signsIn : ''}'
+        'To drop it, run: ${grammar.compileDrop(table)}',
+      );
+      return;
+    }
     final bool filled;
     if (grammar.dialect == .postgres) {
       // One statement, so it holds the lock outside a transaction too.
@@ -293,18 +323,78 @@ final class SchemaBuilder {
       );
       filled = await hasTable(table);
     } else {
-      filled = (await _executor.select('SELECT 1 FROM $name LIMIT 1'))
-          .isNotEmpty;
+      filled = await hasRows();
       if (!filled) {
         await drop(table);
       }
     }
     if (filled) {
       stderr.writeln(
-        'The rollback left the table [$table], because it has rows. To drop '
-        'it with them, run: ${grammar.compileDrop(table)}',
+        'The rollback left the table [$table], because it has rows. '
+        '${signIn ? signsIn : ''}'
+        'To drop it with them, run: ${grammar.compileDrop(table)}',
       );
     }
+  }
+
+  /// What [table], when it is there, lacks of the columns of [define], with the
+  /// statements that add them; none when it has them all. A column that takes
+  /// no NULL and has no default is added as one that does, for the rows that
+  /// are there.
+  @internal
+  Future<List<String>> lacking(
+    String table,
+    void Function(Blueprint table) define,
+  ) async {
+    final found = {
+      for (final column in await getColumns(table)) column.name.toLowerCase(),
+    };
+    if (found.isEmpty) {
+      return const [];
+    }
+    final made = Blueprint(table);
+    define(made);
+    final add = Blueprint(table, alter: true);
+    for (final column in made.columns) {
+      if (!found.contains(column.name.toLowerCase())) {
+        add.columns.add(column.hasDefault ? column : column.nullable());
+      }
+    }
+    if (add.columns.isEmpty) {
+      return const [];
+    }
+    return [
+      'The table [$table] was made without '
+          '${add.columns.map((column) => '[${column.name}]').join(', ')}, '
+          'which this application reads and writes. To add what is missing, run: '
+          '${(await _grammarFor(add)).compileAlter(add).join('; ')}',
+    ];
+  }
+
+  /// The recorded migration, not [by], whose name says that it makes one of
+  /// [tables]. Where the record is not [isOwn], [by] is another one too: the
+  /// same migration of another application. A table of that name on a connection
+  /// of its own may be that of another tool.
+  Future<String?> _otherMaker(
+    Set<String> tables,
+    String by, {
+    required bool isOwn,
+  }) async {
+    if (!await hasColumn(Migrator.table, 'migration')) {
+      return null;
+    }
+    final rows = await _executor.select(
+      'SELECT ${grammar.wrap('migration')} FROM ${grammar.wrap(Migrator.table)}',
+    );
+    for (final row in rows) {
+      final name = '${row['migration']}';
+      if (name == by
+          ? !isOwn
+          : tables.any((table) => name.endsWith('_create_${table}_table'))) {
+        return name;
+      }
+    }
+    return null;
   }
 
   /// Renames the table [from] to [to].
@@ -429,8 +519,10 @@ final class SchemaBuilder {
   /// Drops every user table (used by `migrate:fresh`), whatever foreign
   /// keys join them.
   ///
-  /// SQLite turns foreign keys off around the drops and PostgreSQL drops
-  /// with `CASCADE`. MySQL and MariaDB first drop every foreign key of the
+  /// SQLite turns foreign keys off around the drops. PostgreSQL drops all in
+  /// one statement with `CASCADE`, so all or none, but for the
+  /// `spatial_ref_sys` of PostGIS, which cannot be dropped without it, as
+  /// Laravel does. MySQL and MariaDB first drop every foreign key of the
   /// database, then the tables in one `DROP TABLE`. Laravel sets
   /// `FOREIGN_KEY_CHECKS = 0` instead, which holds for one session only: on
   /// a pool the drops can run on another connection, and the connection
@@ -459,14 +551,23 @@ final class SchemaBuilder {
       }
       return;
     }
+    if (grammar.dialect == .postgres) {
+      tables.remove('spatial_ref_sys');
+      if (tables.isNotEmpty) {
+        await _executor.execute(
+          'DROP TABLE IF EXISTS '
+          '${tables.map(grammar.wrapExisting).join(', ')} CASCADE',
+        );
+      }
+      return;
+    }
     if (grammar is SqliteSchemaGrammar) {
       await _executor.execute('PRAGMA foreign_keys = OFF');
     }
     try {
       for (final table in tables) {
         await _executor.execute(
-          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}'
-          '${grammar.dialect == .postgres ? ' CASCADE' : ''}',
+          'DROP TABLE IF EXISTS ${grammar.wrapExisting(table)}',
         );
       }
     } finally {

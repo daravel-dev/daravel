@@ -1,0 +1,4 @@
+### Fixed
+
+- A hook of `RemoteCoordinatorChannel` (`onCallTimeout`, `onShortCircuit`) may call the channel it belongs to, and may throw: every call still has its end, and the error goes where the errors of the other hooks go. One that called the channel as several calls timed out together ended its isolate, and left calls without an end; so did an `onShortCircuit` that threw.
+- `daravel_native`: a connection (of a database driver, say) or a server that was opened while this isolate had still to hear that the native core had failed, or that the log opened as it was told so, was on the core that works again and was lost all the same, with those of the failed one. It stays now, and so does a server that begins as a client socket hears of its end; that one listened again on a port it had already.

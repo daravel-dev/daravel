@@ -694,7 +694,7 @@ macOS, dan Windows; `daravel_reverb_client` satu-satunya paket yang juga ditujuk
 Flutter.
 
 ## CLI dartisan
-<!-- sha256:d386176286d2 -->
+<!-- sha256:710d536c978f -->
 
 Di terminal, `dartisan` dibuka dengan banner singkat dan command yang
 dikelompokkan seperti `php artisan list` (teks usage polos saat di-pipe atau
@@ -712,7 +712,7 @@ di CI; `--no-color` atau `NO_COLOR` untuk tanpa warna):
 | Serve & build | `serve [--host] [--port] [--isolates] [--watch] [--embed-queue] [--embed-scheduler]`, `build [--output] [--with-cli] [--docker] [--no-sqlite]`, `test [--conformance] [--security] [--coverage]`, `route:list [--path] [--method] [--name] [--json]`, `openapi:generate`, `lint [--json]`, `mcp:serve [--allow-write]`, `mcp:install`, `coordinator:stats` |
 | Database | `migrate [--seed]`, `migrate:status`, `migrate:rollback [--step]`, `migrate:reset`, `migrate:fresh [--seed] [--force]`, `db:seed [--class] [--all]`, `model:sync [Model] [--dry-run]`, `model:show <Model> [--json]`, `db:show`, `db:table <table> [--limit]` |
 | Generator | `make:model [-m -f -s -c -p -r --api --all]`, `make:migration`, `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`, `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`, `make:listener [--event]`, `make:resource`, `make:rule`, `make:observer`, `make:provider`, `make:command`, `make:test [--unit]` |
-| Queue | `queue:work [--queue --tries --backoff --timeout --max-jobs --once]`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart` |
+| Queue | `queue:work [--queue --tries --backoff --timeout --max-jobs --once --force]`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart` |
 | Jadwal | `schedule:run`, `schedule:work`, `schedule:list` |
 | Cache & file | `cache:clear [store]`, `storage:link`, `static:hash` |
 

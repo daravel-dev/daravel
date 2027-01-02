@@ -17,6 +17,7 @@ library;
 // on the pool.
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:daravel_mysql/src/wire/exception.dart';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart';
@@ -396,6 +397,86 @@ void main() {
       expect(stats.misses, 2);
       expect(stats.hits, 18);
       expect(stats.evictions, 0);
+    });
+
+    test('a full cache drops the statement not used for longest', () async {
+      final small = await _open(autoPreparedStatementCacheCapacity: 4);
+      addTearDown(small.close);
+      Future<void> run(String name) async {
+        final r = await small.execute('select ? as $name', [1]);
+        expect(r.rows.single.colAt(0), '1');
+      }
+
+      // `a` again when the cache is full, so `b` is the oldest.
+      for (final name in ['a', 'b', 'c', 'd', 'a', 'e']) {
+        await run(name);
+      }
+      expect(small.autoPreparedStatementCacheStats.misses, 5);
+      expect(small.autoPreparedStatementCacheStats.evictions, 1);
+      await run('a');
+      expect(small.autoPreparedStatementCacheStats.misses, 5);
+      await run('b');
+      expect(small.autoPreparedStatementCacheStats.misses, 6);
+    });
+
+    test('also when it was used again long before the cache was full',
+        () async {
+      final small = await _open(autoPreparedStatementCacheCapacity: 6);
+      addTearDown(small.close);
+      Future<void> run(String name) async {
+        final r = await small.execute('select ? as $name', [1]);
+        expect(r.rows.single.colAt(0), '1');
+      }
+
+      for (final name in ['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g']) {
+        await run(name);
+      }
+      expect(small.autoPreparedStatementCacheStats.misses, 7);
+      expect(small.autoPreparedStatementCacheStats.evictions, 1);
+      await run('a');
+      expect(small.autoPreparedStatementCacheStats.misses, 7);
+      await run('b');
+      expect(small.autoPreparedStatementCacheStats.misses, 8);
+    });
+
+    test('it is always the one not used for longest, whatever the uses',
+        () async {
+      const capacity = 50;
+      final small = await _open(autoPreparedStatementCacheCapacity: capacity);
+      addTearDown(small.close);
+      final random = Random(38);
+      // The names from the one not used for longest to the last one.
+      final kept = <int>{};
+      var misses = 0;
+      for (var step = 0; step < 4000; step++) {
+        // Mostly those used just now, so that some of each look are used
+        // again before their turn.
+        final name = random.nextInt(random.nextBool() ? 40 : 90);
+        if (!kept.remove(name)) {
+          misses++;
+          if (kept.length == capacity) {
+            kept.remove(kept.first);
+          }
+        }
+        kept.add(name);
+        await small.execute('select ? as n$name', [1]);
+        expect(small.autoPreparedStatementCacheStats.misses, misses,
+            reason: 'step $step');
+      }
+      expect(misses, greaterThan(500));
+    });
+
+    test('one look through a full cache is enough for many misses', () async {
+      final small = await _open(autoPreparedStatementCacheCapacity: 200);
+      addTearDown(small.close);
+      for (var i = 0; i < 1000; i++) {
+        await small.execute('select ? as n$i', [1]);
+      }
+      final stats = small.autoPreparedStatementCacheStats;
+      expect(stats.misses, 1000);
+      expect(stats.evictions, 800);
+      // 800 / 32.
+      expect(small.autoPreparedCacheLooks, 25);
     });
 
     test('values and NULLs alternate on one cached statement', () async {

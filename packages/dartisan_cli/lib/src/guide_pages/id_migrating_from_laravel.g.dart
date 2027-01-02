@@ -86,7 +86,9 @@ satu sisi memiliki skema selama keduanya berjalan:
   membangun skema untuk test dan database lokalnya sendiri, jadi cerminkan
   tabel-tabel Laravel di sana. Nama migrasi hanya cocok di tempat Daravel
   memakai nama dari Laravel (`0001_01_01_000001_create_cache_table`,
-  `..._create_jobs_table`); yang lain, seperti migrasi `users` atau migrasi
+  `..._create_jobs_table`; di Laravel 10 dan sebelumnya namanya lain, tetapi
+  migrasi ini membiarkan tabel yang sudah ada); yang lain, seperti migrasi
+  `users` atau migrasi
   Sanctum yang dipublikasikan `php artisan install:api` dengan timestamp
   baru, akan dianggap belum dijalankan dan gagal karena tabelnya sudah ada.
   Jangan pernah menjalankan `dartisan migrate:fresh` atau `migrate:reset` di
@@ -130,6 +132,13 @@ diff laravel.internal.json daravel.internal.json
 
 Di test Daravel, matcher dari `package:daravel_test/conformance.dart`
 memeriksa bentuk Laravel secara langsung.
+
+Bila sebuah jawaban masih bisa berbeda, referensinya menyebutkannya: untuk
+[rule](validation.md#perbedaan-daravel-dari-laravel), untuk
+[model](orm.md#perbedaan-dari-laravel), dan untuk
+[kolom JSON](database.md#kolom-json). Lihat ke sana lebih dulu untuk endpoint
+yang mengembalikan baris tanpa model, memakai `exclude_if` sebelum rule yang
+menyebut field yang sama, atau memberi eager load batasan dengan `orWhere`.
 
 ## 4. Arahkan di proxy
 
@@ -226,7 +235,12 @@ body ditahan di memori: `POST` form atau multipart ke path yang punya route
 mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`
 route itu berlaku untuknya (yang terbesar), jadi upload ke Laravel di atasnya
 mendapat `413`. Dengan `middleware.methodOverride = false` body itu juga
-di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
+di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca.
+Middleware global Anda sendiri yang membaca form multipart (`request.all()`) atau
+`request.bodyStream()` menghabiskan body itu: request tersebut tidak diteruskan ke
+Laravel, tetapi menjadi `500` dengan sebabnya di log (sejak 1.38.0). Panggil dulu
+`await request.bytes()`, yang menyimpan body di memori, atau lewati path milik Laravel;
+body JSON diteruskan apa adanya. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
 jadi percayai Daravel di middleware `TrustProxies` Laravel
 (`$middleware->trustProxies(at: '127.0.0.1')`). Jika Laravel tidak
 menjawab, klien menerima 502; jika terlalu lambat (`timeout:`, 60 detik),

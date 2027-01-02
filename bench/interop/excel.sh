@@ -9,6 +9,8 @@ set -uo pipefail
 WORK=${WORK:-$HOME/daravel-bench}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 
+# Made here, or Docker makes it as root and the mkdir below fails.
+mkdir -p "$WORK"
 docker run --rm -v "$WORK:/w" dart:stable rm -rf /w/src /w/excel >/dev/null
 mkdir -p "$WORK/src" "$WORK/pub-cache" "$WORK/excel"
 tar -C "$REPO" --exclude=.git --exclude=.dart_tool --exclude=build \

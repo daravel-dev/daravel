@@ -220,95 +220,124 @@ extension TeobiefyProfilesApplicationBuilder on ApplicationBuilder {
   /// [signingKeys] by id, and the `route_profiles` patterns (`api/v1/*`,
   /// a route name) of each direction.
   ///
+  /// This runs before `.env` is read. [keysFromEnv] and [signingKeysFromEnv]
+  /// are called once it is, and what they give is added to [keys] and
+  /// [signingKeys]: `(env) => {'v1': env.string('TEOBIEFY_KEY_V1')}`, where a
+  /// variable that is not set stops the boot.
+  ///
   /// [zstdEncoder] frames the `compressed` profiles' payloads, as in
   /// `withTeobiefy`, whatever `TEOBIEFY_ZSTD` says
   /// ([TeobiefyProfiles.zstdEncoder]).
   ApplicationBuilder withTeobiefyProfiles({
     Map<String, String> keys = const {},
     Map<String, String> signingKeys = const {},
+    Map<String, String> Function(Env env)? keysFromEnv,
+    Map<String, String> Function(Env env)? signingKeysFromEnv,
     Map<String, String> responseProfiles = const {},
     Map<String, String> requestProfiles = const {},
     TeobiefyProfile defaultResponse = TeobiefyProfile.plain,
     TeobiefyProfile defaultRequest = TeobiefyProfile.plain,
     TeobiefyZstdEncoder? zstdEncoder,
-  }) => withConfig<TeobiefyProfilesConfig>(TeobiefyProfilesConfig.fromEnv)
-      .withConfigCheck(TeobiefyProfilesConfig.check)
-      .withConfigCheck((env, config) {
-        final profiles = config.section<TeobiefyProfilesConfig>();
-        return [
-          ?_activeKeyIssue(
-            'keys',
-            keys,
-            'TEOBIEFY_ENCRYPTION',
-            activeKid: profiles.encryptionKid,
-            singleKey: profiles.encryptionKey,
-          ),
-          ?_activeKeyIssue(
-            'signingKeys',
-            signingKeys,
-            'TEOBIEFY_SIGNING',
-            activeKid: profiles.signingKid,
-            singleKey: profiles.signingKey,
-          ),
-          ?_keyLengthIssue(
-            'keys',
-            keys,
-            'TEOBIEFY_ENCRYPTION_KEY',
-            singleKey: profiles.encryptionKey,
-            fits: (length) => length == 32,
-            needed: '32 bytes',
-          ),
-          ?_keyLengthIssue(
-            'signingKeys',
-            signingKeys,
-            'TEOBIEFY_SIGNING_KEY',
-            singleKey: profiles.signingKey,
-            fits: (length) => length >= 32,
-            needed: 'at least 32 bytes',
-          ),
-        ];
-      })
-      .withBindings(
-        (container) => container.singleton<TeobiefyProfiles>((c) {
-          final config = c
-              .make<ConfigRepository>()
-              .section<TeobiefyProfilesConfig>();
-          return TeobiefyProfiles(
-            config,
-            encryption: TeobiefyKeyRing(
-              keys: keys,
-              activeKid: config.encryptionKid,
-              legacyKey: config.encryptionKey,
+  }) {
+    final keysOf = _oncePerEnv(keys, keysFromEnv);
+    final signingKeysOf = _oncePerEnv(signingKeys, signingKeysFromEnv);
+    return withConfig<TeobiefyProfilesConfig>(TeobiefyProfilesConfig.fromEnv)
+        .withConfigCheck(TeobiefyProfilesConfig.check)
+        .withConfigCheck((env, config) {
+          final profiles = config.section<TeobiefyProfilesConfig>();
+          final allKeys = keysOf(env);
+          final allSigningKeys = signingKeysOf(env);
+          return [
+            ?_activeKeyIssue(
+              'keys',
+              allKeys,
+              'TEOBIEFY_ENCRYPTION',
+              activeKid: profiles.encryptionKid,
+              singleKey: profiles.encryptionKey,
             ),
-            signing: TeobiefyKeyRing(
-              keys: signingKeys,
-              activeKid: config.signingKid,
-              legacyKey: config.signingKey,
+            ?_activeKeyIssue(
+              'signingKeys',
+              allSigningKeys,
+              'TEOBIEFY_SIGNING',
+              activeKid: profiles.signingKid,
+              singleKey: profiles.signingKey,
             ),
-            // A nonce must be seen by every worker.
-            replayStore: teobiefyNonces(c),
-            zstdEncoder: zstdEncoder,
-          );
-        }),
-      )
-      .withTeobiefyNonces()
-      .withMiddleware(
-        (middleware) => middleware.aliasFactory('teobiefy.profile', (params) {
-          final response = params.isEmpty
-              ? null
-              : TeobiefyProfile.from(params.first);
-          return TeobiefyProfileMiddleware(
-            routeResponses: responseProfiles,
-            routeRequests: requestProfiles,
-            defaultResponse: defaultResponse,
-            defaultRequest: defaultRequest,
-            response: response,
-            request: params.length > 1
-                ? TeobiefyProfile.from(params[1])
-                : response,
-          );
-        }),
-      );
+            ?_keyLengthIssue(
+              'keys',
+              allKeys,
+              'TEOBIEFY_ENCRYPTION_KEY',
+              singleKey: profiles.encryptionKey,
+              fits: (length) => length == 32,
+              needed: '32 bytes',
+            ),
+            ?_keyLengthIssue(
+              'signingKeys',
+              allSigningKeys,
+              'TEOBIEFY_SIGNING_KEY',
+              singleKey: profiles.signingKey,
+              fits: (length) => length >= 32,
+              needed: 'at least 32 bytes',
+            ),
+          ];
+        })
+        .withBindings(
+          (container) => container.singleton<TeobiefyProfiles>((c) {
+            final config = c
+                .make<ConfigRepository>()
+                .section<TeobiefyProfilesConfig>();
+            final env = c.make<Env>();
+            return TeobiefyProfiles(
+              config,
+              encryption: TeobiefyKeyRing(
+                keys: keysOf(env),
+                activeKid: config.encryptionKid,
+                legacyKey: config.encryptionKey,
+              ),
+              signing: TeobiefyKeyRing(
+                keys: signingKeysOf(env),
+                activeKid: config.signingKid,
+                legacyKey: config.signingKey,
+              ),
+              // A nonce must be seen by every worker.
+              replayStore: teobiefyNonces(c),
+              zstdEncoder: zstdEncoder,
+            );
+          }),
+        )
+        .withTeobiefyNonces()
+        .withMiddleware(
+          (middleware) => middleware.aliasFactory('teobiefy.profile', (params) {
+            final response = params.isEmpty
+                ? null
+                : TeobiefyProfile.from(params.first);
+            return TeobiefyProfileMiddleware(
+              routeResponses: responseProfiles,
+              routeRequests: requestProfiles,
+              defaultResponse: defaultResponse,
+              defaultRequest: defaultRequest,
+              response: response,
+              request: params.length > 1
+                  ? TeobiefyProfile.from(params[1])
+                  : response,
+            );
+          }),
+        );
+  }
+}
+
+/// [keys], as they are by then, with what [fromEnv] gave when it was asked,
+/// once for each application: those that the config check has seen are in use.
+Map<String, String> Function(Env env) _oncePerEnv(
+  Map<String, String> keys,
+  Map<String, String> Function(Env env)? fromEnv,
+) {
+  final made = Expando<Map<String, String>>();
+  return (env) => fromEnv == null
+      ? keys
+      : {
+          ...keys,
+          ...made[env] ??= {...fromEnv(env)},
+        };
 }
 
 /// What keeps [keys], given to `withTeobiefyProfiles` as [argument], from

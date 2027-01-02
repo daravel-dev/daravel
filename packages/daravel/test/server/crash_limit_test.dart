@@ -10,14 +10,22 @@ import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/crash_window.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import 'support/free_port.dart';
 
 /// `maxCrashesPerMinute` means the same in both supervisors (#994): the
 /// crash that reaches it stops the server with exit code 1, the ones before
 /// it are started again. Each is driven to exactly that crash.
-void main() {
+void main() => sideBySide(
+  'the limit of the crashes',
+  limit: const Duration(minutes: 3),
+  limits,
+);
+
+void limits(Cases cases) {
+  final Cases(:test, :group, :setUp) = cases;
   test('both supervisors have the same default', () {
     final isolates = Supervisor(crashingApp, const ServeOptions());
     final processes = ProcessSupervisor(
@@ -215,6 +223,7 @@ void main() {
         timers.clear();
         gone = true;
         await listener.close();
+        await untilNobodyListens(free);
         children.single.exit(1);
         await until(() => told() > 0);
         expect(delays(), [1]);
@@ -238,6 +247,7 @@ void main() {
         timers.clear();
         gone = true;
         await listener.close();
+        await untilNobodyListens(free);
         children.single.exit(1);
         await until(() => told() > 0);
         for (var i = 0; i < 4; i++) {
@@ -673,7 +683,9 @@ final class _Processes implements _Crashing {
 
   @override
   Future<void> crash() async {
+    final at = _listener.port;
     await _listener.close();
+    await untilNobodyListens(at);
     children.last.exit(1);
   }
 

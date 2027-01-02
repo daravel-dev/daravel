@@ -173,6 +173,11 @@ final class _PhpJsonWriter {
         _writeList(list);
         _seen.removeLast();
       case final Map<Object?, Object?> map:
+        if (map is! Map<String, Object?> &&
+            map.keys.any((key) => key is! String)) {
+          // As in `dart:convert`: [PhpJsonEncoder.toEncodable] has them.
+          return false;
+        }
         _checkCycle(map);
         _writeMap(map);
         _seen.removeLast();

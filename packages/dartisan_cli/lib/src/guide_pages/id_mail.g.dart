@@ -33,6 +33,10 @@ MAIL_FROM_NAME="${APP_NAME}"
   smtps, dan `tls` mewajibkan STARTTLS. `MAIL_EHLO_DOMAIN` menetapkan nama
   EHLO (host dari `APP_URL` secara default) dan `MAIL_TIMEOUT` batas waktu
   setiap langkah SMTP (30s).
+- `MAIL_SCHEME` mengenal `smtp` dan `smtps`. Nilai lain, misalnya `tls`,
+  dianggap `smtp`: mail terkirim tanpa TLS bila server tidak menawarkannya.
+  Peringatan saat boot dan di `dartisan doctor` menyebutkannya, juga untuk
+  `MAIL_ENCRYPTION` selain `ssl` dan `tls`.
 
 SMTP sudah tertanam (Dart murni): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`,
 satu koneksi per pesan. Seperti di Laravel, login hanya dilakukan kalau
@@ -312,6 +316,9 @@ final class OrderShipped extends Mailable with ShouldQueue {
 }
 await Mail.to(user).send(OrderShipped(order)); // di-queue; hasilnya null
 ```
+
+`queue` dan `later` juga mengikuti `queue`, `connection`, dan `delay` milik
+kelas itu, kecuali pemanggilannya menyebut sendiri: `queue(mail, queue: 'high')`.
 
 Notifikasi memakai mixin yang sama:
 `final class InvoicePaid extends Notification with ShouldQueue`.

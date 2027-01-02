@@ -5,8 +5,9 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/swap_report.dart';
 import 'package:path/path.dart' as p;
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import '../support/temp_directory.dart';
 import 'support/free_port.dart';
 
@@ -21,7 +22,11 @@ final ProcessSignal _stopSignal = Platform.isWindows
     ? ProcessSignal.sigkill
     : ProcessSignal.sigterm;
 
-void main() {
+void main() => sideBySide('a swap of the processes', atOnce: 8, swaps);
+
+void swaps(Cases cases) {
+  // Alone are those whose ready timeout is less than a second.
+  final Cases(:test, :alone, :group, :setUp, :tearDown) = cases;
   late int port;
   late List<_FakeChild> children;
   late List<HttpServer> servers;
@@ -133,6 +138,7 @@ void main() {
     // Nobody listens any more on the port of a process that has exited.
     child.exitCode = child.exitCode.then((code) async {
       await server.close(force: true);
+      await untilNobodyListens(at);
       return code;
     });
     server.listen((request) {
@@ -443,6 +449,14 @@ void main() {
     await pumpEventQueue();
   }
 
+  Matcher failure(List<String> parts) => throwsA(
+    isA<StateError>().having(
+      (error) => error.message,
+      'message',
+      allOf([for (final part in parts) contains(part)]),
+    ),
+  );
+
   group('another program on a port of the first start', () {
     test('is not taken for the child: the start fails and says so', () async {
       await foreign(port + 1);
@@ -463,7 +477,7 @@ void main() {
 
     test('that lets go of it in time is waited for', () async {
       final other = await foreign(port + 1);
-      final manager = supervisor(readyTimeout: const Duration(seconds: 5));
+      final manager = supervisor(readyTimeout: const Duration(seconds: 10));
       addTearDown(manager.stop);
       final starting = manager.start();
       await Future<void>.delayed(const Duration(milliseconds: 700));
@@ -471,6 +485,450 @@ void main() {
       await other.close(force: true);
       await starting;
       expect(children, hasLength(2));
+    });
+
+    RunningServer other({int pid = 4242}) => (
+      appPort: port + 1,
+      pid: pid,
+      stops: false,
+      ports: [port + 1, port + 2],
+    );
+
+    test('that is a server of this application with another APP_PORT is waited '
+        'for, for its swap may end', () async {
+      final server = await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 10))
+        ..servers = () async => [other()];
+      addTearDown(manager.stop);
+      final starting = manager.start();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(children, isEmpty);
+      await server.close(force: true);
+      await starting;
+      expect(children, hasLength(2));
+    });
+
+    test('that is a server of this application with another APP_PORT is named '
+        'in the end', () async {
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other()];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure([
+          'pid 4242 ',
+          'APP_PORT=${port + 1} ',
+          'listens on port ${port + 1}.',
+        ]),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('is named when it is a server of this application, also behind one '
+        'that is none', () async {
+      await foreign(port);
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other()];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure(['pid 4242 ', 'listens on port ${port + 1}.']),
+      );
+    });
+
+    test('is not taken for a server in another container', () async {
+      await foreign(port + 1);
+      final manager = supervisor(readyTimeout: const Duration(seconds: 1))
+        ..servers = () async => [other(pid: pid)];
+      addTearDown(manager.stop);
+      await expectLater(
+        manager.start(),
+        failure(['another program listens on port ${port + 1}.']),
+      );
+    });
+
+    test('is not looked for in the reports of servers with other '
+        'ports', () async {
+      final other = (
+        appPort: port + 1000,
+        pid: 4242,
+        stops: false,
+        ports: [port + 1000],
+      );
+      final manager = supervisor()..servers = () async => [other];
+      addTearDown(manager.stop);
+      await manager.start();
+      expect(children, hasLength(2));
+    });
+  });
+
+  group('beside the server that has the report', () {
+    var looks = 0;
+    var takes = 0;
+
+    setUp(() => looks = takes = 0);
+
+    /// A supervisor that finds [holder] at every look, and gets no report. The
+    /// reports of others are not needed for that.
+    ProcessSupervisor second(
+      RunningServer? Function() holder, {
+      Duration readyTimeout = const Duration(seconds: 5),
+    }) {
+      final manager = supervisor(readyTimeout: readyTimeout)
+        ..holder = () async {
+          looks++;
+          return holder();
+        }
+        ..takeReport = () async {
+          if (takes++ == 0) {
+            expect(children, isEmpty);
+          }
+          return null;
+        };
+      addTearDown(manager.stop);
+      return manager;
+    }
+
+    RunningServer first({bool stops = false, List<int>? ports, int pid = 42}) =>
+        (
+          appPort: port,
+          pid: pid,
+          stops: stops,
+          ports: ports ?? [for (var i = 4; i < 8; i++) port + i],
+        );
+
+    test('it does not start, though nobody listens on a port of its '
+        'own', () async {
+      // It ran four processes and has swapped, or one is started again.
+      await expectLater(
+        second(first).start(),
+        failure(['pid 42 ', 'ports ${port + 4}-${port + 7}.', 'serve:swap']),
+      );
+      expect(looks, 1);
+      expect(children, isEmpty);
+    });
+
+    test('it does not start while that one starts either', () async {
+      await expectLater(
+        second(() => first(ports: [])).start(),
+        failure(['pid 42 is starting']),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('it waits for that one to stop, on whatever port', () async {
+      final other = await foreign(port + 3);
+      final starting = second(() => first(stops: true, ports: [port + 3]))
+          .start();
+      await pumpUntil(() => looks > 2);
+      expect(children, isEmpty);
+      expect(takes, 0);
+      await other.close(force: true);
+      await starting;
+      expect(takes, isPositive);
+      expect(children, hasLength(2));
+    });
+
+    test('it fails when that one does not stop in time', () async {
+      await foreign(port + 3);
+      await expectLater(
+        second(
+          () => first(stops: true, ports: [port + 3]),
+          readyTimeout: const Duration(seconds: 1),
+        ).start(),
+        failure(['listens on port ${port + 3}.']),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('it does not start where another took the place of the one that '
+        'stopped', () async {
+      await expectLater(
+        second(
+          () => takes == 0 ? first(stops: true) : first(ports: [], pid: 43),
+        ).start(),
+        failure(['pid 43 is starting']),
+      );
+      expect(children, isEmpty);
+    });
+
+    test('it starts where that one is in another container', () async {
+      await second(() => first(pid: pid)).start();
+      expect(children, hasLength(2));
+    });
+
+    group('it has the report', () {
+      late Directory base;
+      late SwapReport before;
+      late ProcessSupervisor manager;
+      final log = <String>[];
+
+      Future<SwapReport?> open() => SwapReport.open(
+        base.path,
+        port: port,
+        limit: Duration.zero,
+        logger: Logger(minimumLevel: .critical),
+        wait: const Duration(milliseconds: 50),
+      );
+
+      Future<List<Object>> told() async => [
+        for (final one in await runningServers(base.path)) ...[
+          one.stops,
+          ...one.ports,
+        ],
+      ];
+
+      setUp(() async {
+        base = await Directory.systemTemp.createTemp('daravel_swap_');
+        addTearDown(() => deleteTempDirectory(base));
+        Directory(p.join(base.path, 'storage')).createSync();
+        before = (await open())!..stopping();
+        addTearDown(before.close);
+        log.clear();
+        manager =
+            supervisor(
+                logger: Logger(
+                  minimumLevel: .warning,
+                  handlers: [_Warnings(log)],
+                ),
+              )
+              // Not by the pid: both are of this process here.
+              ..holder = (() async =>
+                  switch (await runningServer(base.path, port)) {
+                    final one? => first(stops: one.stops, ports: []),
+                    _ => null,
+                  })
+              ..takeReport = open;
+        addTearDown(() => manager.report?.close());
+        addTearDown(manager.stop);
+      });
+
+      test('before its first process starts', () async {
+        manager.takeReport = () async {
+          await before.close();
+          expect(children, isEmpty);
+          return open();
+        };
+        await manager.start();
+        expect(await told(), [false, port, port + 1]);
+      });
+
+      test('as soon as the one that is at its last requests has '
+          'ended', () async {
+        await manager.start();
+        expect(manager.report, isNull);
+        await before.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+        expect(log, isEmpty);
+      });
+
+      test('though another start comes first, and has it until that one '
+          'fails', () async {
+        final isThird = Completer<void>();
+        var takes = 0;
+        manager.takeReport = () async {
+          if (takes++ > 0) await isThird.future;
+          return open();
+        };
+        await manager.start();
+        await before.close();
+        final third = (await open())!;
+        isThird.complete();
+        addTearDown(third.close);
+        // Asked again while that one has it, which does not stop.
+        final tells = manager.holder!;
+        var looks = 0;
+        manager.holder = () {
+          looks++;
+          return tells();
+        };
+        await pumpUntil(() => looks > 1);
+        await third.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+        expect(log, isEmpty);
+      });
+
+      test('though nobody had it at a look, and another start before the '
+          'next one', () async {
+        await before.close();
+        var looks = 0;
+        var takes = 0;
+        manager
+          ..holder = (() async => switch (++looks) {
+            1 || 2 => first(stops: true, ports: []),
+            3 => null,
+            _ => first(ports: [], pid: 43),
+          })
+          ..takeReport = () async => ++takes < 4 ? null : await open();
+        await manager.start();
+        await pumpUntil(() => log.isNotEmpty || manager.report != null);
+        expect(log, isEmpty);
+        expect(takes, 4);
+        expect(await told(), [false, port, port + 1]);
+      });
+
+      for (final error in [
+        StateError('no lock'),
+        const FileSystemException('no lock'),
+      ]) {
+        test('not, with a warning, when that fails in a way nobody '
+            'expects (${error.runtimeType})', () async {
+          var asked = 0;
+          manager
+            ..holder = (() async => first(stops: true, ports: []))
+            ..takeReport = () async => asked++ == 0 ? null : throw error;
+          await manager.start();
+          await pumpUntil(() => log.isNotEmpty);
+          expect(log, [allOf(contains('serve:swap'), contains('no lock'))]);
+          expect(children.map((child) => child.exited), [false, false]);
+        });
+      }
+
+      for (final (what, error) in [
+        ('cannot be read', const FileSystemException('not now')),
+        ('is held by one that tells nothing of itself', null),
+      ]) {
+        test('as soon as it can, when it $what for a while, with one '
+            'warning', () async {
+          var isAway = true;
+          var takes = 0;
+          final waits = <Duration>[];
+          manager
+            ..holder = (() async => null)
+            ..takeReport = () async {
+              takes++;
+              if (!isAway) return open();
+              return error == null ? null : throw error;
+            };
+          await before.close();
+          await runZoned(
+            manager.start,
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, run) {
+                if (duration < const Duration(seconds: 30)) {
+                  return parent.createTimer(zone, duration, run);
+                }
+                waits.add(duration);
+                return parent.createTimer(
+                  zone,
+                  const Duration(milliseconds: 10),
+                  run,
+                );
+              },
+            ),
+          );
+          await pumpUntil(() => takes > 6);
+          expect(log, [contains('serve:swap')]);
+          expect(waits.toSet(), {const Duration(minutes: 1)});
+
+          isAway = false;
+          await pumpUntil(() => manager.report != null);
+          expect(await told(), [false, port, port + 1]);
+          expect(log, hasLength(1));
+        });
+      }
+
+      test('also when that one told nothing of itself at the first '
+          'look', () async {
+        final tells = manager.holder!;
+        var looks = 0;
+        manager.holder = () async => looks++ == 0 ? null : tells();
+        await manager.start();
+        expect(manager.report, isNull);
+        await before.close();
+        await pumpUntil(() => manager.report != null);
+        expect(await told(), [false, port, port + 1]);
+      });
+
+      test('no more when it is stopped, which leaves no timer', () async {
+        final timers = <Timer>[];
+        await runZoned(
+          manager.start,
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, run) {
+              final timer = parent.createTimer(zone, duration, run);
+              timers.add(timer);
+              return timer;
+            },
+          ),
+        );
+        expect(timers.where((timer) => timer.isActive), isNotEmpty);
+        await manager.stop();
+        expect(timers.where((timer) => timer.isActive), isEmpty);
+        expect(manager.report, isNull);
+      });
+
+      test('nor when it is stopped while it takes it at its start', () async {
+        final taking = Completer<void>();
+        final isStopped = Completer<void>();
+        manager.takeReport = () async {
+          await before.close();
+          final taken = await open();
+          taking.complete();
+          await isStopped.future;
+          return taken;
+        };
+        final started = manager.start();
+        await taking.future;
+        final stopped = manager.stop();
+        isStopped.complete();
+        await expectLater(started, throwsStateError);
+        await stopped;
+        expect(manager.report, isNull);
+        final next = await SwapReport.open(
+          base.path,
+          port: port,
+          limit: Duration.zero,
+          logger: Logger(minimumLevel: .critical),
+          wait: const Duration(seconds: 5),
+        );
+        addTearDown(() => next?.close());
+        expect(next, isNotNull);
+      });
+
+      test('no more when it is stopped while it takes it: the next server has '
+          'it', () async {
+        final taking = Completer<void>();
+        final isStopped = Completer<void>();
+        var takes = 0;
+        manager.takeReport = () async {
+          if (takes++ == 0) {
+            return null;
+          }
+          final taken = await open();
+          taking.complete();
+          await isStopped.future;
+          return taken;
+        };
+        await manager.start();
+        await before.close();
+        await taking.future;
+        await manager.stop();
+        isStopped.complete();
+        final next = await SwapReport.open(
+          base.path,
+          port: port,
+          limit: Duration.zero,
+          logger: Logger(minimumLevel: .critical),
+          wait: const Duration(seconds: 5),
+        );
+        addTearDown(() => next?.close());
+        expect(next, isNotNull);
+        expect(manager.report, isNull);
+      });
+
+      test('not, with a warning, when one that does not tell of itself has '
+          'it', () async {
+        await manager.start();
+        manager.holder = () async => null;
+        await pumpUntil(() => log.isNotEmpty);
+        expect(log, [contains('serve:swap')]);
+        expect(manager.report, isNull);
+      });
     });
   });
 
@@ -847,7 +1305,7 @@ void main() {
     );
   }, skip: Platform.isWindows ? 'the old ones are killed at once' : false);
 
-  test('a child whose readiness answer never ends is not ready, within the '
+  alone('a child whose readiness answer never ends is not ready, within the '
       'ready timeout', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -865,7 +1323,7 @@ void main() {
     expect(manager.generation, 0);
   });
 
-  test('a generation that is not ready in time is stopped and the old one '
+  alone('a generation that is not ready in time is stopped and the old one '
       'serves on', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -891,7 +1349,7 @@ void main() {
     expect(manager.generation, 1);
   });
 
-  test('a rollback tells what the readiness answered, not that the last try '
+  alone('a rollback tells what the readiness answered, not that the last try '
       'was cut short', () async {
     // Fewer rounds on Windows, each with more time (see [pumpUntil]).
     final manager = await started(
@@ -916,7 +1374,7 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a rollback lets a new process that listens finish its requests, '
+  alone('a rollback lets a new process that listens finish its requests, '
       'and ends once it has', () async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 800),
@@ -1368,7 +1826,7 @@ void main() {
     });
   });
 
-  test('the processes a swap replaces are not crashes', () async {
+  alone('the processes a swap replaces are not crashes', () async {
     final manager = await started(maxCrashesPerMinute: 1);
     // Each ends two processes, where one crash would stop the server.
     expect(await manager.swap(), isA<Swapped>());
@@ -1623,7 +2081,12 @@ void main() {
       );
       ready[port + 2] = 503;
       hangup.add(ProcessSignal.sighup);
-      await pumpUntil(() => children.length == 4);
+      await pumpUntil(() => children.length == 4 || outcomes.isNotEmpty);
+      expect(
+        outcomes,
+        isEmpty,
+        reason: log.records.map((record) => record.message).join('\n'),
+      );
       hangup.add(ProcessSignal.sighup);
       await pumpUntil(() => log.hasLogged(LogLevel.warning, 'already'));
       ready[port + 2] = 200;
@@ -1935,4 +2398,16 @@ final class _Proxied extends HttpOverrides {
   @override
   String findProxyFromEnvironment(Uri url, Map<String, String>? environment) =>
       proxy;
+}
+
+final class _Warnings implements LogHandler {
+  _Warnings(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void handle(LogRecord record) => lines.add(record.message);
+
+  @override
+  Future<void> close() async {}
 }

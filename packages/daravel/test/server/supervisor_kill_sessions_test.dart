@@ -11,8 +11,9 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
 
+import '../support/side_by_side.dart';
 import 'support/free_port.dart';
 
 /// Set per isolate: each worker's session id differs.
@@ -189,8 +190,7 @@ ApplicationBuilder _base() =>
               await db.connection('lite');
               await db.connection('memory');
               await Future<void>.delayed(
-                Supervisor.sessionReportInterval +
-                    const Duration(milliseconds: 300),
+                Supervisor.sessionReportInterval + const Duration(seconds: 1),
               );
               for (;;) {}
             })
@@ -272,7 +272,7 @@ Application embeddingApp() => _base()
     .withEmbeddedWorker('crasher', (app, _) async {
       await app.container.make<DatabaseManager>().connection();
       await Future<void>.delayed(
-        Supervisor.sessionReportInterval + const Duration(milliseconds: 300),
+        Supervisor.sessionReportInterval + const Duration(seconds: 1),
       );
       Isolate.current.kill(priority: Isolate.immediate);
       return Completer<int>().future;
@@ -323,29 +323,47 @@ Application hangingLiteApp() =>
 
 Application hangingApp() => _base().withProviders([_HangingBoot()]).create();
 
-/// What the supervisor was asked to end.
-final List<String> ended = [];
-
-Future<bool> endSession(
-  String connection,
-  String id,
-  bool Function() proceed,
-) async {
-  ended.add('$connection $id');
-  return true;
-}
-
 /// The database user in the ids of the fake sessions.
 const String _dbUser = 'secret_db_user';
 
-void main() {
+/// Lets the cases that share a static run one after the other.
+final class _Turns {
+  Future<void> _last = Future.value();
+
+  /// Waits for the turn of the case this runs in: until it is torn down.
+  Future<void> take() {
+    final before = _last;
+    final over = Completer<void>();
+    _last = over.future;
+    addTearDown(over.complete);
+    return before;
+  }
+}
+
+/// Of those that leave what they saw in [hooked] and in [_HeldDriver].
+final _Turns _served = _Turns();
+
+void main() =>
+    sideBySide('the sessions of killed workers', atOnce: 10, killedWorkers);
+
+void killedWorkers(Cases cases) {
+  // Alone are those of the one [liteFile], and one that holds this isolate up.
+  final Cases(:test, :long, :alone, :setUp, :tearDown) = cases;
   late int port;
-  late MemoryHandler log;
-  setUp(() async {
-    port = await freePort();
-    ended.clear();
-    log = MemoryHandler();
-  });
+  final log = MemoryHandler();
+  setUp(() async => port = await freePort());
+
+  /// What the supervisor was asked to end.
+  final List<String> ended = [];
+
+  Future<bool> endSession(
+    String connection,
+    String id,
+    bool Function() proceed,
+  ) async {
+    ended.add('$connection $id');
+    return true;
+  }
 
   // #981: a session is named by its number, never by its whole id.
   tearDown(
@@ -400,9 +418,10 @@ void main() {
     );
   }
 
-  /// Waits past a session report ([Supervisor.sessionReportInterval]).
+  /// Waits past a session report ([Supervisor.sessionReportInterval]) of what
+  /// a request opened just before, on a busy machine too.
   Future<void> reported() => Future<void>.delayed(
-    Supervisor.sessionReportInterval + const Duration(milliseconds: 700),
+    Supervisor.sessionReportInterval + const Duration(milliseconds: 2500),
   );
 
   Future<void> until(bool Function() done, String what) async {
@@ -473,7 +492,7 @@ void main() {
       'opened while it booted ended', () async {
     final supervisor = makeSupervisor(
       factory: hangingApp,
-      readyTimeout: const Duration(seconds: 3),
+      readyTimeout: const Duration(seconds: 12),
     );
     await expectLater(supervisor.start(), throwsA(anything));
     await until(() => ended.isNotEmpty, 'the session ended');
@@ -494,6 +513,7 @@ void main() {
 
   test('serveWith ends a killed worker\'s sessions through the '
       'application\'s own database driver', () async {
+    await _served.take();
     hooked = null;
     _HeldDriver.terminated.clear();
     final served = Application.serveWith(
@@ -514,6 +534,7 @@ void main() {
 
   test('serveWith ends the sessions of an embedded worker that is killed at '
       'the stop, before it returns', () async {
+    await _served.take();
     hooked = null;
     _HeldDriver.terminated.clear();
     final served = Application.serveWith(
@@ -530,8 +551,9 @@ void main() {
     expect(_HeldDriver.terminated, [startsWith('held session-')]);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a pooler that a killed HTTP worker showed is known to the embedded '
+  long('a pooler that a killed HTTP worker showed is known to the embedded '
       'workers: no session of the connection is ended any more', () async {
+    await _served.take();
     hooked = null;
     _HeldDriver.terminated.clear();
     _HeldDriver.reassigned = true;
@@ -584,7 +606,8 @@ void main() {
     expect(ended.toSet(), hasLength(ended.length), reason: 'each once');
   });
 
-  test('a report that is on its way when an embedded worker is killed counts, '
+  // It holds this isolate up, and with it all that would run beside it.
+  alone('a report that is on its way when an embedded worker is killed counts, '
       'before stop() returns', () async {
     final embedded = await embed('late');
     await reported();
@@ -676,7 +699,7 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a worker killed with a SQLite file open is named in a warning: '
+  alone('a worker killed with a SQLite file open is named in a warning: '
       'only a restart releases the file lock', () async {
     addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor();
@@ -700,12 +723,12 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a worker killed before it was ready with only a SQLite file open '
+  alone('a worker killed before it was ready with only a SQLite file open '
       'is named in a warning', () async {
     addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor(
       factory: hangingLiteApp,
-      readyTimeout: const Duration(seconds: 3),
+      readyTimeout: const Duration(seconds: 12),
     );
     await expectLater(supervisor.start(), throwsA(anything));
     await until(
@@ -765,7 +788,7 @@ void main() {
     expect(atDone, 1);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('an ending that outlives its 5 s wait and the 10 s after it ends '
+  long('an ending that outlives its 5 s wait and the 10 s after it ends '
       'nothing once the supervisor stopped, and done waits for it', () async {
     final gate = Completer<void>();
     bool? mayProceed;
@@ -813,7 +836,7 @@ void main() {
     var finished = 0;
     final supervisor = makeSupervisor(
       factory: hangingApp,
-      readyTimeout: const Duration(seconds: 3),
+      readyTimeout: const Duration(seconds: 12),
       terminate: (connection, id, proceed) async {
         await Future<void>.delayed(const Duration(seconds: 1));
         finished++;
@@ -828,7 +851,7 @@ void main() {
     expect(atDone, 1);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('a worker that closed its connections at the drain and was killed '
+  alone('a worker that closed its connections at the drain and was killed '
       'afterwards has none of them ended, and no SQLite warning', () async {
     addTearDown(deleteLiteFile);
     final supervisor = makeSupervisor();
@@ -868,7 +891,7 @@ void main() {
     expect(most, 1);
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('after a session that was not ended in time, the others of its '
+  long('after a session that was not ended in time, the others of its '
       'connection are not tried', () async {
     final asked = <String>[];
     final supervisor = makeSupervisor(
@@ -1064,7 +1087,7 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('an ending that answers once its connection was given up (its 5 s '
+  long('an ending that answers once its connection was given up (its 5 s '
       'and the 10 s after) ends nothing, though the supervisor still '
       'serves', () async {
     final gate = Completer<void>();
@@ -1094,7 +1117,7 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 1)));
 
-  test('an ending that never answers stops the endings of its connection: '
+  long('an ending that never answers stops the endings of its connection: '
       'the next waits for it, then is left', () async {
     final asked = await twoKilledAtOnce(() => Completer<bool>().future);
     expect(asked, hasLength(1));
@@ -1106,6 +1129,7 @@ void main() {
 
   test('serveWith with DB_TERMINATE_ORPHANED_SESSIONS=false gives the '
       'supervisor nothing to end sessions with', () async {
+    await _served.take();
     hooked = null;
     final served = Application.serveWith(
       servedWithoutEndingApp,

@@ -89,7 +89,7 @@ final class PostResource extends JsonResource<Post> {
   [menyatakannya](routing.md#validasi-dan-respons-yang-dideklarasikan).
 
 ### JSON:API
-<!-- sha256:1f1a68472432 -->
+<!-- sha256:e1284086912e -->
 
 `JsonApiResource` menulis bentuk JSON:API v1.1 yang sama dengan Laravel 13, dengan
 content type `application/vnd.api+json`.
@@ -131,6 +131,12 @@ menambahkan relationship dan `included`. Relationship hanya muncul kalau diminta
 dan nama yang tidak dikenal diabaikan, seperti di Laravel. Untuk resource yang
 dikembalikan route, kernel memuat yang diminta query sebelum menulis response, per
 halaman. Kalau dipanggil di tempat lain, yang belum dimuat tidak disertakan.
+
+`included` memuat satu objek sekali saja, berapa pun induk yang menyebutnya.
+Relasi many-to-many adalah pengecualian, seperti di Laravel: objek yang sama
+dengan isi berbeda untuk induk lain, misalnya data pivot di `meta`, muncul lagi.
+`resolver:` sebuah relationship memberikan modelnya, sebuah `JsonApiResource`,
+atau sebuah `JsonApiCollection`.
 
 `toType` tidak punya default, karena menamainya dari nama class butuh reflection.
 `toId` default-nya primary key model. `toLinks` dan `toMeta` menambahkan member itu,
@@ -862,7 +868,7 @@ untuk request sebagai `application/pdf`, yang ditampilkan browser
 hash-nya dicatat.
 
 ## File statis
-<!-- sha256:3f200b22f9f9 -->
+<!-- sha256:e7390752805f -->
 
 Laravel menyerahkan `public/` ke web server. Aplikasi Daravel adalah web server
 itu sendiri, jadi aplikasi menyajikan direktori tersebut sendiri:
@@ -895,6 +901,11 @@ file yang ditemukan, sehingga tidak ada bagian URL yang sampai ke file system:
 pemanggilan `withStatic` menambah direktori; `asset` memakai direktori pertama
 yang memiliki file tersebut, dan `prefix: '/'` menyajikan dari root tanpa
 menutupi route Anda.
+
+Itu kebalikan dari Laravel, di mana web server melihat `public/` lebih dulu dan
+file selalu menang. Di sini `get('/{slug}', ...)` juga menjawab `/app.js`, di
+mana pun route itu didaftarkan: jauhkan nama seperti itu dari parameternya
+dengan `.where('slug', '[^.]+')`, dan file yang menjawab.
 
 Untuk single page application yang hasil build-nya disajikan dari root,
 `get('/{any}', page).where('any', '[^.]*')` memberikan halamannya untuk setiap path

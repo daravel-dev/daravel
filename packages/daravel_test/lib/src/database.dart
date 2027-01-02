@@ -24,8 +24,12 @@ import 'command.dart' as command show dartisan;
 /// ```
 ///
 /// Fakes (`Event.fake()`, `Queue.fake()`) and the [Clock] are restored after
-/// every test. Application transactions inside a test become savepoints and
-/// their after-commit callbacks still fire.
+/// every test. Those of `Mail`, `Notifications`, `Broadcast`, `Storage` and
+/// `Http` go back to what they were before it: what the test or a `setUp`
+/// faked is taken out, what a `setUpAll` faked for its tests stays, and so
+/// with a disk that is registered with `Storage.manager.extend`. Application
+/// transactions inside a test become savepoints and their after-commit
+/// callbacks still fire.
 final class DatabaseTestHarness {
   DatabaseTestHarness._(this._create, {this.seed = false});
 
@@ -68,12 +72,45 @@ final class DatabaseTestHarness {
     // fails, closes it. A boot that fails closes it on its own.
     final app = _app = _create();
     await app.boot();
+    // Behind the callbacks of the application: what those set up stays.
+    app.container
+      ..resolving<StorageManager>((disks, _) => _putBack.add(disks.hold()))
+      ..resolving<HttpClientFactory>((http, _) => _putBack.add(http.hold()));
     await app.run(() async {
       await App.make<Migrator>().run();
       if (seed) {
         await App.make<SeederRegistry>().run();
       }
     });
+  }
+
+  // ignore_for_file: invalid_use_of_internal_member (the fakes in place)
+  List<void Function()> _putBack = [];
+
+  /// Remembers which fakes and which disks are in place. Nothing is made for
+  /// it: a mailer that has not been made yet has no fake, and the disks and
+  /// the HTTP client of a test that is the first to use them are remembered as
+  /// they are made.
+  void _setUp() {
+    final container = app.container;
+    final mail = container.resolved<Mailer>()?.faked;
+    final notifications = container.resolved<NotificationManager>()?.faked;
+    final broadcasts = container.resolved<BroadcastManager>()?.faked;
+    _putBack = [
+      () {
+        container.resolved<Mailer>()?.faked = mail;
+        container.resolved<NotificationManager>()?.faked = notifications;
+        container.resolved<BroadcastManager>()?.faked = broadcasts;
+      },
+      ?container.resolved<StorageManager>()?.hold(),
+      ?container.resolved<HttpClientFactory>()?.hold(),
+    ];
+  }
+
+  void _tearDown() {
+    for (final putBack in _putBack) {
+      putBack();
+    }
   }
 
   Future<void> _tearDownAll() async {
@@ -118,6 +155,8 @@ DatabaseTestHarness refreshDatabase(
 }) {
   final harness = DatabaseTestHarness._(create, seed: seed);
   t.setUpAll(harness._setUpAll);
+  t.setUp(harness._setUp);
+  t.tearDown(harness._tearDown);
   t.tearDownAll(harness._tearDownAll);
   return harness;
 }

@@ -122,7 +122,9 @@ already. With the `database` driver it does so on `SESSION_CONNECTION`; the
 `migrations` table stays on the default connection. A rollback drops the table
 only when it is empty, on either connection. With rows it stays, since they may
 be Laravel's, and the output, or the log for a connection of its own, has the
-statement that drops it.
+statement that drops it. An empty one stays as well while `migrations` holds a
+`..._create_users_table`, as in a project of `dartisan new`
+([what a rollback leaves](database.md#migrations)).
 An application that ran the migration before it chose the connection has the
 table on the default one and the migration recorded as run, so `migrate` has
 nothing to do: a request then fails, and the log says that the table is

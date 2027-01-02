@@ -19,7 +19,13 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   Exception? closedUnder;
 
   @override
-  Future<void> flush() => (Completer<void>()..let(flushes.add)).future;
+  Future<void> flush() =>
+      ((endsWritesAtOnce ? Completer<void>.sync() : Completer<void>())
+            ..let(flushes.add))
+          .future;
+
+  /// Whether [destroy] ends the writes under way in order, and at once.
+  var endsWritesAtOnce = false;
 
   /// Whether it takes what a stream gives as it comes, as one does while the
   /// system has room.
@@ -65,7 +71,14 @@ final class StallingSocket extends Stream<Uint8List> implements Socket {
   int get port => 8080;
 
   @override
-  void destroy() => destroyed++;
+  void destroy() {
+    destroyed++;
+    if (endsWritesAtOnce) {
+      for (final flush in flushes) {
+        flush.complete();
+      }
+    }
+  }
 
   @override
   StreamSubscription<Uint8List> listen(
@@ -376,9 +389,40 @@ void main() {
       );
       await both.timeout(check ~/ 2);
       expect(inner.destroyed, 1);
-      expect(asked(), 0);
+      // Once, whether it had closed by itself: then what failed comes first.
+      expect(asked(), 1);
       await after(3);
-      expect(asked(), 0, reason: 'no checks for writes that failed');
+      expect(asked(), 1, reason: 'no checks for writes that failed');
     },
   );
+
+  tracked('a write that ends as the socket is destroyed has failed', () async {
+    inner.endsWritesAtOnce = true;
+    final written = socket.flush();
+    final failed = expectLater(written, throwsA(isA<SocketException>()));
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    await failed.timeout(check * 4);
+  });
+
+  tracked('a write that ends after the socket was destroyed has failed, also '
+      'where another reason had time to come first', () async {
+    final written = socket.flush();
+    final failed = expectLater(written, throwsA(isA<SocketException>()));
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    inner.flushes.single.complete();
+    await failed.timeout(check * 4);
+    expect(inner.destroyed, 1);
+  });
+
+  tracked('the reason that is on its way as the socket is destroyed comes '
+      'first', () async {
+    final written = socket.flush();
+    final failed = expectLater(written, throwsStateError);
+    inner.closedUnder = const SocketException('closed');
+    socket.destroy();
+    inner.flushes.single.completeError(StateError('half way'));
+    await failed.timeout(check * 4);
+  });
 }

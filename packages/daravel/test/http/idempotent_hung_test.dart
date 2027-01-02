@@ -2,13 +2,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
+
+import '../support/side_by_side.dart';
 
 /// `RouteEntry.idempotent()` when the handler, or the store that is to keep
 /// its answer, never ends: its key does not stay locked for ever. The locks
 /// last 100 ms here, or 500, which `idempotent()` itself refuses, so the
 /// middleware is named directly.
-void main() {
+void main() => sideBySide('handlers and stores that hang', servings);
+
+void servings(Cases cases) {
+  final Cases(:test, :group) = cases;
   late Application app;
   late int runs;
   late MemoryHandler log;

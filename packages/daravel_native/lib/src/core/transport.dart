@@ -5,7 +5,6 @@
 // ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
-import 'dart:collection';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
@@ -21,6 +20,7 @@ import '../request_path.dart';
 import '../version.dart';
 import 'core.dart';
 import 'json_cells.dart';
+import 'recent_targets.dart';
 import 'socket.dart';
 import 'stream_socket.dart';
 
@@ -210,7 +210,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   int port = 0;
 
   /// The exchanges that have not answered whole.
-  final Map<int, _Exchange> _open = HashMap<int, _Exchange>();
+  final _OpenExchanges _open = _OpenExchanges();
 
   @override
   void request(Uint8List batch, ByteData data, int at) {
@@ -233,7 +233,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
         );
       return;
     }
-    _open[exchange._id] = exchange;
+    _open.add(exchange);
     // An error is the application's, in the zone it serves in, as with
     // `dart:io`.
     _zone.runUnaryGuarded(_hand, exchange);
@@ -265,7 +265,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   @override
   void lost() {
     if (_isCounting) _lostInStop = true;
-    _open.values.toList().forEach(_gone);
+    _open.toList().forEach(_gone);
     // One that fails as it begins to listen has no port yet, and no server.
     if (port != 0) _listenAgain();
   }
@@ -296,7 +296,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   /// The end of [exchange], whoever brought it about: see [_Exchange].
   void _settled(_Exchange exchange) {
-    if (_open.remove(exchange._id) == null) return;
+    if (!_open.remove(exchange)) return;
     _core.openRequests--;
     exchange._incoming?.cutShort();
   }
@@ -326,7 +326,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   @override
   int get unanswered =>
-      _open.values.where((exchange) => !exchange._isGone).length;
+      _open._all.where((exchange) => !exchange._isGone).length;
 
   @override
   bool hasLeft(daravel.ServerTransportExchange exchange) =>
@@ -404,7 +404,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     // Told one by one that their client is gone.
     _core.end();
     _atEnd = _core.census();
-    _open.values.toList().forEach(_gone);
+    _open.toList().forEach(_gone);
     _release();
   }
 
@@ -422,6 +422,63 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     // upgraded: as on the isolate's, those are not the server's any more.
     _core.closeWhenIdle();
   }
+}
+
+/// The exchanges of a server that are open, without a map: every request goes
+/// in and out of it.
+///
+/// The lower 24 bits of an id say where the core has its connection. A client
+/// that left while Dart worked on its request has given that place up, and
+/// another may have it by now. The core speaks only of the newest there: of
+/// each before that it said that its client is gone.
+final class _OpenExchanges {
+  static const int _place = (1 << 24) - 1;
+
+  final List<_Exchange?> _newest = [];
+
+  /// Those whose place another has.
+  final Set<_Exchange> _others = {};
+
+  int _length = 0;
+  bool get isNotEmpty => _length > 0;
+
+  /// The exchange [id], if it is open and the newest of its place.
+  _Exchange? operator [](int id) {
+    final place = id & _place;
+    if (place >= _newest.length) return null;
+    final exchange = _newest[place];
+    return exchange != null && exchange._id == id ? exchange : null;
+  }
+
+  void add(_Exchange exchange) {
+    final place = exchange._id & _place;
+    while (place >= _newest.length) {
+      _newest.add(null);
+    }
+    if (_newest[place] case final other?) _others.add(other);
+    _newest[place] = exchange;
+    _length++;
+  }
+
+  bool contains(_Exchange exchange) =>
+      identical(this[exchange._id], exchange) || _others.contains(exchange);
+
+  /// Whether [exchange] was open.
+  bool remove(_Exchange exchange) {
+    final place = exchange._id & _place;
+    if (identical(_newest[place], exchange)) {
+      _newest[place] = null;
+    } else if (!_others.remove(exchange)) {
+      return false;
+    }
+    _length--;
+    return true;
+  }
+
+  Iterable<_Exchange> get _all => _newest.nonNulls.followedBy(_others);
+
+  /// Those that are open now: what is done to one may end others.
+  List<_Exchange> toList() => _all.toList();
 }
 
 /// The target of a request line as a [Uri]. One such as `//x` is a path
@@ -501,7 +558,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         ? 'GET'
         : String.fromCharCodes(b, p, p + methodLength);
     p += methodLength;
-    final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
+    final target = _targets.read(b, d, p, targetLength);
     p += targetLength;
     final headers = daravel.Headers.unread(b, data: d, from: p, count: count);
     p += headers.unreadLength;
@@ -529,6 +586,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     );
   }
 
+  static final RecentTargets _targets = RecentTargets(coreTarget);
+
   // The peer of the last request, as two halves of its 16 bytes and its family.
   static int _lastHigh = 0;
   static int _lastLow = 0;
@@ -536,9 +595,10 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   static String _last = '';
 
   static String _peer(Uint8List b, ByteData d, int at) {
-    final high = d.getUint64(at + 36);
-    final low = d.getUint64(at + 44);
-    final family = b[at + 17];
+    // Compared only: in whatever order the machine reads them.
+    final high = d.getUint64(at + 36, Endian.host);
+    final low = d.getUint64(at + 44, Endian.host);
+    final family = d.getUint8(at + 17);
     if (high != _lastHigh ||
         low != _lastLow ||
         family != _lastFamily ||
@@ -557,6 +617,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
 
   final _Server _server;
   final int _id;
+
   final _Incoming? _incoming;
   _Outgoing? _outgoing;
 
@@ -755,7 +816,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   @override
   void abort() {
     _responding = true;
-    if (!_isGone && _server._open.containsKey(_id)) _server._core.abort(_id);
+    if (!_isGone && _server._open.contains(this)) _server._core.abort(_id);
     _outgoing?.end(
       const SocketException('The response was given up'),
       StackTrace.current,

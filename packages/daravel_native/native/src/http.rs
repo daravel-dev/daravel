@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Interest, Token};
 
-use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
+use crate::batch::{Batch, Cx, JOINED, Lane, Out, SCRATCH};
 use crate::http1::{self, Chunked, Framing};
 use crate::listener::{self, BACKLOG, Lease};
 use crate::wire::Reader;
@@ -36,7 +36,8 @@ pub struct Limits {
     /// The engine's own limits are below and answer with a body.
     pub head_bytes: usize,
     pub head_fields: usize,
-    /// The largest body that Dart gets whole, with its request.
+    /// The largest body that is waited for, to go to Dart whole with its
+    /// request. One of any length does that came whole with its head.
     pub inline: u64,
     pub idle: Duration,
     /// From the first byte of a head to its end.
@@ -186,10 +187,18 @@ pub struct Https {
     pub parting: usize,
     /// More clients may wait than one turn accepts.
     pub more: bool,
+    /// Somebody was accepted in this turn.
+    pub accepted: bool,
+    /// The calls of this turn that accept a connection ([ACCEPTS]).
+    pub tries: usize,
     /// How many connections were accepted, and how those ended that are not
     /// open any more ([End]). They only grow: who asks subtracts what they were
     /// before.
     pub census: [u64; CENSUS],
+    /// Room for the fields of the next head.
+    fields: http1::Fields,
+    /// Room for the next answer: its head, and all of a short one.
+    text: Vec<u8>,
 }
 
 /// The most calls that accept a connection in a turn.
@@ -321,7 +330,11 @@ impl Default for Https {
             upgraded: 0,
             parting: 0,
             more: false,
+            accepted: false,
+            tries: 0,
             census: [0; CENSUS],
+            fields: http1::Fields::new(),
+            text: Vec::new(),
         }
     }
 }
@@ -360,15 +373,14 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
-        let mut tries = 0;
         self.more = false;
         while let Some((l, _)) = &self.listener {
             // Also of those that give nobody: they may come without end.
-            if tries == ACCEPTS {
+            if self.tries == ACCEPTS {
                 self.more = true;
                 return;
             }
-            tries += 1;
+            self.tries += 1;
             if self.open + self.upgraded - self.parting >= self.limits.connections {
                 self.accepting = false;
                 return;
@@ -396,6 +408,7 @@ impl Https {
                         return;
                     }
                     self.open += 1;
+                    self.accepted = true;
                     self.list[k] = Some(Conn {
                         sock,
                         peer,
@@ -437,14 +450,17 @@ impl Https {
         if e.is_writable() {
             self.write(k, cx);
         }
-        // Both sides are closed, or the peer reset it: nobody reads an
-        // answer. A read does not always say so once the peer closed its
-        // side.
+        // Both sides are closed, or the peer reset it. A read does not always
+        // say so once the peer closed its side.
         let broken = e.is_error() || e.is_write_closed() && !is_ours;
         if e.is_readable() || e.is_read_closed() || broken {
             self.read(k, e.is_read_closed() || broken, cx);
         }
-        if broken {
+        // Who closed its side may still read what the system has of the last
+        // answer. To close with something unread would reset the connection
+        // and lose that: its turn reads on first, to the end.
+        let reads_on = !e.is_error() && self.conn(k).is_some_and(|c| c.unread && c.is_said());
+        if broken && !reads_on {
             self.left(k, cx);
         }
     }
@@ -496,8 +512,9 @@ impl Https {
     // ---- answers ----
 
     /// u64 id, u16 status, u16 flags (1 close, 2 no length, 4 parts follow, 8
-    /// the request is sent away: [End::Refused]), u32 length of the lines, u64 content length, u32 length of the body,
-    /// u32 0, the lines, the body.
+    /// the request is sent away: [End::Refused]), u32 length of the lines, u64
+    /// content length, u32 length of the body, u32 0, the lines, the body: none
+    /// where parts follow.
     pub fn answer(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
         let id = r.u64()?;
@@ -511,8 +528,12 @@ impl Https {
         let body = r.take(body_len)?;
         let (no_length, parts) = (flags & 2 != 0, flags & 4 != 0);
         let (draining, stall) = (self.draining, self.limits.stall);
+        let mut text = std::mem::take(&mut self.text);
         // The client may be gone.
-        let Some((k, c)) = self.find(id) else { return Some(()) };
+        let Some((k, c)) = self.find(id) else {
+            self.text = text;
+            return Some(());
+        };
         if c.tx != Tx::None {
             return None;
         }
@@ -527,32 +548,40 @@ impl Https {
         if flags & 1 != 0 || draining || endless || last {
             c.keep_alive = false;
         }
-        let mut head = [0u8; 256];
-        let mut n = 0;
-        let mut w = |s: &[u8]| {
-            head[n..n + s.len()].copy_from_slice(s);
-            n += s.len();
-        };
-        w(b"HTTP/1.1 ");
-        w(&digits(status.min(999) as u64).1[17..20]);
-        w(b" ");
-        w(http1::reason(status).as_bytes());
-        w(b"\r\n");
+        text.clear();
+        if status == 200 {
+            text.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        } else {
+            text.extend_from_slice(b"HTTP/1.1 ");
+            text.extend_from_slice(&digits(status.min(999) as u64).1[17..20]);
+            text.extend_from_slice(b" ");
+            text.extend_from_slice(http1::reason(status).as_bytes());
+            text.extend_from_slice(b"\r\n");
+        }
         if !no_length {
-            w(b"content-length: ");
+            text.extend_from_slice(b"content-length: ");
             let (at, d) = digits(length);
-            w(&d[at..]);
-            w(b"\r\n");
+            text.extend_from_slice(&d[at..]);
+            text.extend_from_slice(b"\r\n");
         } else if parts && !endless {
-            w(b"transfer-encoding: chunked\r\n");
+            text.extend_from_slice(b"transfer-encoding: chunked\r\n");
         }
         if !c.keep_alive {
-            w(b"connection: close\r\n");
+            text.extend_from_slice(b"connection: close\r\n");
         } else if c.http10 {
-            w(b"connection: keep-alive\r\n");
+            text.extend_from_slice(b"connection: keep-alive\r\n");
         }
-        c.out.send(&mut c.sock, &[&head[..n], lines, b"\r\n", body]);
+        if text.len() + lines.len() + 2 + body.len() <= JOINED {
+            // One piece from the start: [Out::send] would make one of them.
+            text.extend_from_slice(lines);
+            text.extend_from_slice(b"\r\n");
+            text.extend_from_slice(body);
+            c.out.send(&mut c.sock, &[&text]);
+        } else {
+            c.out.send(&mut c.sock, &[&text, lines, b"\r\n", body]);
+        }
         c.stall = cx.now + stall;
+        self.text = text;
         if !parts {
             self.answered(k, cx);
         } else if let Some(c) = self.conn(k) {
@@ -737,6 +766,7 @@ impl Https {
         self.parting += self.list.iter().flatten().filter(|c| c.is_said()).count();
         let end = Instant::now() + TAKES;
         for _ in 0..=BACKLOG as usize / ACCEPTS {
+            self.tries = 0;
             self.accept(cx);
             if !self.more || Instant::now() >= end {
                 break;
@@ -951,6 +981,7 @@ impl Https {
                     return;
                 }
                 Rx::Head(have, searched) => {
+                    let came = data;
                     let before = have.len();
                     if before == 0 {
                         c.deadline = cx.now + if self.draining { FIRST.min(limits.head) } else { limits.head };
@@ -975,7 +1006,8 @@ impl Https {
                         }
                         return;
                     };
-                    let parsed = match http1::head(&whole[..end], limits.head_fields) {
+                    let room = std::mem::take(&mut self.fields);
+                    let mut parsed = match http1::head_in(&whole[..end], limits.head_fields, room) {
                         // The parser and the search agree on the end, or it
                         // is not a request.
                         Ok(h) if h.len == end => h,
@@ -986,20 +1018,27 @@ impl Https {
                     c.http10 = parsed.minor == 0;
                     data = &data[end - before..];
                     let decoder = match parsed.framing {
-                        Framing::None => {
-                            let head = whole[..end].to_vec();
-                            self.hand_over(k, &head, &parsed, &[], None, cx);
-                            continue;
-                        }
-                        Framing::Length(n) => Decoder::Length(n),
-                        Framing::Chunked => Decoder::Chunks(Chunked::default()),
+                        Framing::None => None,
+                        Framing::Length(n) => Some(Decoder::Length(n)),
+                        Framing::Chunked => Some(Decoder::Chunks(Chunked::default())),
                     };
-                    c.deadline = cx.now + limits.body;
-                    let head = whole[..end].to_vec();
-                    if data.is_empty() || parsed.framing.is_longer_than(limits.inline) {
-                        self.hand_over(k, &head, &parsed, &[], Some(decoder), cx);
-                    } else {
-                        c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                    if decoder.is_some() {
+                        c.deadline = cx.now + limits.body;
+                    }
+                    // Mostly all of it came at once, and nothing is copied.
+                    let kept = std::mem::take(have);
+                    let head = if before == 0 { &came[..end] } else { &kept[..end] };
+                    match decoder {
+                        Some(decoder) if !data.is_empty() && !parsed.framing.is_longer_than(limits.inline) => {
+                            let head = head.to_vec();
+                            c.rx = Rx::Collect(Box::new(Collected { head, parsed, body: Vec::new() }), decoder);
+                        }
+                        rest => {
+                            self.hand_over(k, head, &parsed, &[], rest, cx);
+                            if parsed.headers.capacity() <= http1::USUAL_FIELDS {
+                                self.fields = std::mem::take(&mut parsed.headers);
+                            }
+                        }
                     }
                 }
                 Rx::Collect(all, decoder) => match decoder.feed(data, &mut all.body) {
@@ -1074,11 +1113,12 @@ impl Https {
     pub fn tick(&mut self, cx: &mut Cx) {
         let (now, body) = (cx.now, self.limits.body);
         let is_stuck = |c: &Option<Conn>| c.as_ref().is_some_and(|c| !c.out.is_empty() && now >= c.stall);
+        let is_untold = |c: &Option<Conn>| c.as_ref().is_some_and(|c| c.out.is_untold);
         // The requests that Dart has not taken: looked for once, for as many as
         // may end here. None is added meanwhile.
         let mut waiting: Option<HashSet<u64>> = None;
         for k in 0..self.list.len() {
-            if is_stuck(&self.list[k]) {
+            if is_stuck(&self.list[k]) || is_untold(&self.list[k]) {
                 // An event tells of room only once a good part of the
                 // system's buffer is free; a slow client may have read a
                 // little.
@@ -1184,5 +1224,45 @@ fn hex(mut n: usize) -> (usize, [u8; 18]) {
         if n == 0 {
             return (at, d);
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(miri))] // Miri has no sockets.
+mod tests {
+    use super::*;
+    use crate::batch::Queue;
+
+    /// The system had no room for an answer, which passes, and no event says
+    /// when it has. The client may take its time as before.
+    #[test]
+    fn an_answer_that_the_system_had_no_room_for_goes_out_with_a_tick() {
+        let mut poll = mio::Poll::new().unwrap();
+        let registry = poll.registry().try_clone().unwrap();
+        let (mut http, mut batch, mut queue) = (Https::default(), Batch::default(), Queue::default());
+        let mut cx = Cx {
+            registry: &registry,
+            batch: &mut batch,
+            scratch: &mut vec![0; SCRATCH],
+            budget: &mut SCRATCH.clone(),
+            queue: &mut queue,
+            now: Instant::now(),
+        };
+        let long = Duration::from_secs(60);
+        let limits = Limits { idle: long, stall: long, connections: 1, ..Https::default().limits };
+        let port = http.listen(([127, 0, 0, 1], 0).into(), false, limits, &mut cx).unwrap();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        poll.poll(&mut mio::Events::with_capacity(8), Some(Duration::from_secs(1))).unwrap();
+        http.accept(&mut cx);
+        // As a write leaves it.
+        let c = http.list[0].as_mut().unwrap();
+        c.out.keep(b"late");
+        (c.out.is_untold, c.stall) = (true, cx.now + long);
+        http.tick(&mut cx);
+        assert_eq!(http.open(), 1);
+        let mut got = [0; 4];
+        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"late");
     }
 }

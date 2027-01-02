@@ -268,6 +268,19 @@ SqlSessionHints scanSessionHints(String sql) {
       : SqlSessionHints.none;
 }
 
+/// Whether a command that the server tells with the number of its rows can
+/// have left nothing in the session, and is none that
+/// [SessionStateTracker.commandComplete] has to look at: [word] is the first
+/// four bytes of its tag (`SELECT 3`, `INSERT 0 1`, `UPDATE 2`, `DELETE 0`).
+bool isOnlyRows(int word, SqlSessionHints hints) =>
+    !hints.stateFunction &&
+    !hints.sessionLock &&
+    switch (word) {
+      0x494e5345 || 0x55504441 || 0x44454c45 => true, // INSE, UPDA, DELE
+      0x53454c45 => !hints.into, // SELE
+      _ => false,
+    };
+
 /// Tracks whether the server session may hold state that outlives the work
 /// done on it, from the command tags the server answers with and the
 /// [SqlSessionHints] of the statement.
@@ -325,13 +338,20 @@ class SessionStateTracker {
     }
   }
 
-  /// A statement completed with the command [tag] (`UPDATE 3`, `SET`...).
-  void commandComplete(String tag, SqlSessionHints hints) {
-    if (_rollbackSeen && tag != 'ROLLBACK') {
+  /// A statement completed that [isOnlyRows].
+  void rowsComplete() {
+    if (_rollbackSeen) {
       // More statements after it in the same exchange: don't try to follow
       // which transaction it ended, keep what is pending.
       _rollbackSeen = false;
       _commitPending();
+    }
+  }
+
+  /// A statement completed with the command [tag] (`UPDATE 3`, `SET`...).
+  void commandComplete(String tag, SqlSessionHints hints) {
+    if (tag != 'ROLLBACK') {
+      rowsComplete();
     }
     switch (tag) {
       case 'BEGIN' || 'START TRANSACTION':

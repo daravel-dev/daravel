@@ -458,6 +458,42 @@ final class McpHttpEndpoint {
       }
     }
 
+    // Saves the session before the client is told, and asks again. What could
+    // not be saved has failed; the calls beside it have run, and a client that
+    // is told 503 sends them again: that is only for when none was asked, for
+    // one that was cancelled has run and has no answer.
+    Future<List<Map<String, Object?>>> settle(
+      List<Map<String, Object?>> responses, {
+      required bool streamed,
+    }) async {
+      try {
+        await finish();
+        return responses;
+      } on Object catch (error, stackTrace) {
+        final unsaved = <Object?>{};
+        var othersRan = false;
+        for (final message in payload is List<Object?> ? payload : [payload]) {
+          switch (message) {
+            case {'method': 'initialize' || 'logging/setLevel', 'id': final id}:
+              unsaved.add(id);
+            case {'method': _}: // A notification too.
+              othersRan = true;
+          }
+        }
+        // What has failed already has not changed the session.
+        bool failsNow(Map<String, Object?> response) =>
+            response.containsKey('result') && unsaved.contains(response['id']);
+        if (!streamed && !othersRan && responses.every(failsNow)) {
+          rethrow;
+        }
+        logFailure(server, error, stackTrace);
+        return [
+          for (final response in responses)
+            failsNow(response) ? failureOf(response['id']) : response,
+        ];
+      }
+    }
+
     final work = modern
         ? request.cancellation.run(
             () => server.handleMessage(payload, exchange),
@@ -509,32 +545,14 @@ final class McpHttpEndpoint {
         unawaited(
           work
               .then((responses) async {
-                // Saved before the client is told, and asks again. What could
-                // not be saved has failed; the calls beside it have not.
-                final unsaved = <Object?>{};
-                try {
-                  await finish();
-                } on Object catch (error, stackTrace) {
-                  logFailure(server, error, stackTrace);
-                  for (final message
-                      in payload is List<Object?> ? payload : [payload]) {
-                    if (message case {
-                      'method': 'logging/setLevel',
-                      'id': final id,
-                    }) {
-                      unsaved.add(id);
-                    }
-                  }
-                }
-                for (final response in responses) {
+                for (final response in await settle(
+                  responses,
+                  streamed: true,
+                )) {
                   if (!controller.isClosed) {
-                    final id = response['id'];
                     controller.add(
                       SseEvent(
-                        encodeAnswer(
-                          server,
-                          unsaved.contains(id) ? failureOf(id) : response,
-                        ),
+                        encodeAnswer(server, response),
                         event: 'message',
                       ),
                     );
@@ -557,8 +575,7 @@ final class McpHttpEndpoint {
         );
       }
     }
-    final responses = await work;
-    await finish();
+    final responses = await settle(await work, streamed: false);
     if (responses.isEmpty) {
       // Every request was cancelled: nothing to answer.
       return Response(status: 202, headers: Headers(_noStore));

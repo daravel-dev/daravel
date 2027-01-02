@@ -22,7 +22,7 @@ Daravel. Replika disimpan di disk pada `replicas/<nama database>`
 (`--path`).
 
 ## Cara kerjanya
-<!-- sha256:484616a3bd4c -->
+<!-- sha256:0778db8e5b3d -->
 
 Replicator mengambil snapshot database, lalu membaca write-ahead log saat
 SQLite menulisnya, dan meng-upload frame yang sudah di-commit pada setiap
@@ -58,7 +58,7 @@ database pada saat yang dikendalikannya, lalu mengikuti log baru tanpa
 snapshot baru. Untuk itu replicator menulis satu baris di tabel
 `_daravel_replication`, seperti Litestream dengan tabelnya sendiri. Setiap
 `--snapshot-hours` (24) dibuat generasi baru agar jumlah yang diputar ulang
-saat restore tetap terbatas, dan `--retain` (2) generasi disimpan: naikkan
+saat restore tetap terbatas, dan `--retain` (2, paling sedikit 1) generasi disimpan: naikkan
 bila `db:replicate` menyala di setiap deploy dan `--at` harus menjangkau lebih
 jauh ke belakang.
 

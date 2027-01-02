@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
 import 'migrate_locked.dart';
+import 'number_options.dart';
 
 /// `dartisan db:seed [--class=Name] [--all]` — runs database seeders.
 final class DbSeedCommand extends DaravelCommand {
@@ -209,6 +210,7 @@ final class DbTableCommand extends DaravelCommand {
     if (args.rest.length != 1) {
       usageException('Pass the table name.');
     }
+    final limit = wholeNumber('limit') ?? 0;
     final table = args.rest.single;
     final columns = await describeTable(DB.manager, table);
     if (columns == null) {
@@ -216,7 +218,6 @@ final class DbTableCommand extends DaravelCommand {
       return 1;
     }
     stdout.write(renderTable(columns));
-    final limit = int.tryParse(args['limit'] as String) ?? 0;
     if (limit > 0) {
       final rows = await DB.table(table).limit(limit).get();
       if (rows.isNotEmpty) {
@@ -419,25 +420,107 @@ Future<void> _copyAndCheck(DatabaseManager db, File part, String target) async {
   }
 }
 
-/// Deletes all but the newest [keep] `*.sqlite` backups in [directory]
-/// (names sort by their timestamp); returns the deleted paths.
-List<String> pruneBackups(String directory, int keep) {
+/// Deletes all but the newest [keep] `*.sqlite` backups in [directory] (names
+/// sort by their time, one that begins with the day by its date); returns the
+/// deleted paths.
+///
+/// With [made], the backup that was just made of [database], only those count
+/// that are named as it is but for the date and the time: the directory may
+/// hold the backups of other databases, and [database] itself. [made] is never
+/// deleted: where newer ones are there already (two commands at once), it is
+/// one more.
+List<String> pruneBackups(
+  String directory,
+  int keep, {
+  String? made,
+  String? database,
+}) {
   final dir = Directory(directory);
   if (!dir.existsSync()) {
     return const [];
   }
-  final backups =
-      dir
-          .listSync()
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.sqlite'))
-          .toList()
-        ..sort((a, b) => b.path.compareTo(a.path));
-  final removed = [for (final old in backups.skip(keep)) old.path];
-  for (final path in removed) {
-    File(path).deleteSync();
+  final like = made == null ? null : _shape(made, database);
+  bool isBackup(File file) =>
+      file.path.endsWith('.sqlite') &&
+      (like == null || _shape(file.path, database) == like) &&
+      (database == null || !_isSameFile(file.path, database));
+  String time(File file) => p
+      .basename(file.path)
+      .replaceFirstMapped(_dayFirst, (m) => '${m[3]}-${m[2]}-${m[1]}');
+  final backups = dir.listSync().whereType<File>().where(isBackup).toList()
+    ..sort((a, b) => time(b).compareTo(time(a)));
+  final removed = <String>[];
+  for (final old in backups.skip(keep)) {
+    if (made != null && p.equals(old.path, made)) {
+      continue;
+    }
+    try {
+      old.deleteSync();
+      removed.add(old.path);
+    } on FileSystemException {
+      // Another command deleted it meanwhile, or is at it (Windows refuses).
+      if (old.existsSync()) {
+        rethrow;
+      }
+    }
   }
   return removed;
+}
+
+/// Whether both paths lead to one file, through whatever links.
+bool _isSameFile(String a, String b) {
+  try {
+    return FileSystemEntity.identicalSync(
+      File(a).resolveSymbolicLinksSync(),
+      File(b).resolveSymbolicLinksSync(),
+    );
+  } on FileSystemException {
+    return p.equals(a, b); // One of them is gone.
+  }
+}
+
+const String _month = r'(0[1-9]|1[0-2])';
+const String _day = r'(0[1-9]|[12]\d|3[01])';
+
+/// A date that begins with the day, `02-01-2027`, in the name of a backup. Not
+/// the end of another one: `2027-01-02-2030` is half past eight in the evening.
+final RegExp _dayFirst = RegExp(
+  '(?<![A-Za-z0-9]|\\d[-_.])$_day[-_.]$_month[-_.](20\\d\\d)(?!\\d)',
+);
+
+/// The dates in the name of a backup, and the time joined to one:
+/// `2027-01-02-020000`, `20270102T0200`, `2027-01`, `02-01-2027`, the seconds
+/// since 1970. No other number is one: it may tell two databases apart, and a
+/// backup that is kept too long is no loss.
+final RegExp _times = RegExp(
+  '(?:${_dayFirst.pattern}'
+  '|(?<!\\d)20\\d\\d[-_.]$_month(?:[-_.]$_day)?(?!\\d)'
+  '|(?<!\\d)20\\d\\d$_month$_day(?:\\d{4}|\\d{6})?(?!\\d)'
+  '|(?<!\\d)1[6-9]\\d{8}(?:\\d{3})?(?!\\d))'
+  r'(?:[-_.T]\d{2,})*',
+);
+
+/// The name of the backup at [path] with a `#` for each digit of its [_times]:
+/// backups made in one way at different times have one shape. The name of the
+/// [database] stays as it is, also where it reads like a date or a time.
+String _shape(String path, String? database) {
+  final name = p.basename(path);
+  final own = database == null ? '' : p.basenameWithoutExtension(database);
+  String anyTime(String text) => text.replaceAllMapped(
+    _times,
+    (time) => time[0]!.replaceAll(RegExp(r'\d'), '#'),
+  );
+  final at = own.isNotEmpty && name.startsWith('$own-')
+      ? 0
+      : own.isNotEmpty && name.endsWith('-$own.sqlite')
+      ? name.length - '$own.sqlite'.length
+      : _times.hasMatch(own)
+      ? name.indexOf(own)
+      : -1;
+  return at < 0
+      ? anyTime(name)
+      : '${anyTime(name.substring(0, at))}$own'
+            '${anyTime(name.substring(at + own.length))}';
 }
 
 /// `db:backup [--output] [--keep=N]`: a hot backup of the SQLite database
@@ -453,7 +536,8 @@ final class DbBackupCommand extends DaravelCommand {
       )
       ..addOption(
         'keep',
-        help: 'Keep only the newest N backups in the backup directory.',
+        help:
+            'Keep only the newest N backups of this database in the directory.',
       );
   }
 
@@ -517,9 +601,15 @@ final class DbBackupCommand extends DaravelCommand {
       'Backed up to ${p.relative(target, from: app.basePath)} '
       '(${(size / 1024).toStringAsFixed(1)} KB).',
     );
-    final keep = int.tryParse(args['keep'] as String? ?? '');
+    // Not before the backup: a typo here must not cost the one of tonight.
+    final keep = wholeNumber('keep');
     if (keep != null && keep > 0) {
-      for (final path in pruneBackups(p.dirname(target), keep)) {
+      for (final path in pruneBackups(
+        p.dirname(target),
+        keep,
+        made: target,
+        database: database,
+      )) {
         stdout.writeln('Removed ${p.relative(path, from: app.basePath)}');
       }
     }

@@ -28,16 +28,152 @@ import 'cache.dart';
 import 'tags.dart';
 
 final class _Entry {
-  _Entry(this.value, this.expiresAt);
+  _Entry(this.key, this.value, this.expiresAt);
+  final String key;
   Object? value;
   int? expiresAt;
+
+  /// Its place in [_Dues], or -1 when it is not there.
+  int place = -1;
+
+  /// Whether [MemoryStore._oldest] has it and it was not used since.
+  bool isOldest = false;
+}
+
+/// Entries that expire, the soonest [first]: a binary heap in which each
+/// knows its place, so that one is moved or taken out where it is. What a
+/// heap that does not know them keeps of entries that are gone or were given
+/// more time comes to its head together, and one put then has them all to
+/// pass or evicts an entry that is still good.
+final class _Dues {
+  List<_Entry> _heap = [];
+
+  bool get isNotEmpty => _heap.isNotEmpty;
+  _Entry get first => _heap.first;
+
+  /// Those of [entries] that expire.
+  _Dues.of(Iterable<_Entry> entries) {
+    for (final entry in entries) {
+      if (entry.expiresAt != null) {
+        entry.place = _heap.length;
+        _heap.add(entry);
+      }
+    }
+    _order();
+  }
+
+  /// Adds [entry], or moves it after its time has changed.
+  void put(_Entry entry) {
+    if (entry.place < 0) {
+      entry.place = _heap.length;
+      _heap.add(entry);
+    }
+    _settle(entry);
+  }
+
+  void remove(_Entry entry) {
+    final place = entry.place;
+    if (place < 0) {
+      return;
+    }
+    entry.place = -1;
+    final last = _heap.removeLast();
+    if (!identical(last, entry)) {
+      last.place = place;
+      _settle(last);
+    }
+  }
+
+  /// Whether more than [count] have expired by [now]. It looks at those and
+  /// what lies right below them, and moves none.
+  bool haveExpired(int now, {required int count}) {
+    final open = [0];
+    var found = 0;
+    while (open.isNotEmpty) {
+      final place = open.removeLast();
+      if (place >= _heap.length || _heap[place].expiresAt! > now) {
+        continue;
+      }
+      if (++found > count) {
+        return true;
+      }
+      open
+        ..add(2 * place + 1)
+        ..add(2 * place + 2);
+    }
+    return false;
+  }
+
+  /// Takes out all that have expired by [now], in one walk.
+  void removeExpired(int now) {
+    final kept = <_Entry>[];
+    for (final entry in _heap) {
+      if (entry.expiresAt! > now) {
+        entry.place = kept.length;
+        kept.add(entry);
+      } else {
+        entry.place = -1;
+      }
+    }
+    _heap = kept;
+    _order();
+  }
+
+  void _order() {
+    for (var i = _heap.length ~/ 2 - 1; i >= 0; i--) {
+      _sink(_heap[i]);
+    }
+  }
+
+  /// Puts [entry] up or down from its place to where its time belongs.
+  void _settle(_Entry entry) {
+    final at = entry.expiresAt!;
+    var place = entry.place;
+    while (place > 0) {
+      final above = _heap[(place - 1) >> 1];
+      if (above.expiresAt! <= at) {
+        break;
+      }
+      _heap[place] = above;
+      final next = above.place;
+      above.place = place;
+      place = next;
+    }
+    _heap[place] = entry;
+    entry.place = place;
+    _sink(entry);
+  }
+
+  void _sink(_Entry entry) {
+    final at = entry.expiresAt!;
+    var place = entry.place;
+    while (true) {
+      var below = 2 * place + 1;
+      if (below >= _heap.length) {
+        break;
+      }
+      if (below + 1 < _heap.length &&
+          _heap[below + 1].expiresAt! < _heap[below].expiresAt!) {
+        below++;
+      }
+      final sooner = _heap[below];
+      if (sooner.expiresAt! >= at) {
+        break;
+      }
+      _heap[place] = sooner;
+      sooner.place = place;
+      place = below;
+    }
+    _heap[place] = entry;
+    entry.place = place;
+  }
 }
 
 /// Bounded LRU store in this isolate's memory (scope `isolate`).
 ///
-/// At capacity, expired entries go first (swept at most once per
-/// `maxEntries / 16` evictions), then the least recently used. Locks are
-/// apart from the values: [flush] keeps them, [flushLocks] releases them.
+/// At capacity, expired entries go first, and only when there is none the
+/// least recently used. Locks are apart from the values: [flush] keeps them,
+/// [flushLocks] releases them.
 final class MemoryStore
     implements
         TouchableCacheStore,
@@ -57,8 +193,9 @@ final class MemoryStore
   /// The most values kept before the least recently used are dropped.
   final int maxEntries;
 
-  /// Evictions left before the next sweep of expired entries.
-  int _evictionsBeforeSweep = 0;
+  /// The entries that expire, from the moment that the store is full: one
+  /// that never is keeps none.
+  _Dues? _dues;
 
   /// The lock count at which the next new lock sweeps the expired ones.
   int _lockSweepAt;
@@ -78,6 +215,11 @@ final class MemoryStore
   final DateTime Function() _clock;
   final LinkedHashMap<String, _Entry> _entries =
       LinkedHashMap<String, _Entry>();
+
+  /// Keys of the entries to evict next, the first one last. Many are taken at
+  /// a time: the first key of a [LinkedHashMap] is found only past the places
+  /// of all those removed before it, as many as the store has entries.
+  List<String> _oldest = const [];
   final Map<String, ({String owner, int expiresAt})> _locks = {};
 
   @override
@@ -106,9 +248,11 @@ final class MemoryStore
     }
     final exp = entry.expiresAt;
     if (exp != null && exp <= _now) {
+      _dues?.remove(entry);
       return null;
     }
     _entries[key] = entry; // most recently used
+    entry.isOldest = false;
     return entry;
   }
 
@@ -119,38 +263,97 @@ final class MemoryStore
       return false;
     }
     entry.expiresAt = _now + ttl.inMilliseconds;
+    _dues?.put(entry);
     return true;
   }
 
   void _store(String key, Object? value, Duration? ttl) {
-    _entries.remove(key);
-    _entries[key] = _Entry(
+    _remove(key);
+    final entry = _entries[key] = _Entry(
+      key,
       value,
       ttl == null ? null : _now + ttl.inMilliseconds,
     );
+    if (ttl != null) {
+      _dues?.put(entry);
+    }
     if (_entries.length <= maxEntries) {
       return;
     }
-    if (_evictionsBeforeSweep-- <= 0) {
-      // Expired entries before live ones; one pass per maxEntries / 16
-      // evictions keeps it amortised.
-      _removeExpiredEntries();
-      _evictionsBeforeSweep = max(1, maxEntries ~/ 16);
-    }
+    _removeDue();
     while (_entries.length > maxEntries) {
-      final key = _entries.keys.first;
-      final entry = _entries.remove(key)!;
-      final exp = entry.expiresAt;
-      if (exp == null || exp > _now) {
-        _liveEvictions++;
-        onLiveEviction?.call(key);
+      final key = _leastRecentlyUsed();
+      _remove(key);
+      _liveEvictions++;
+      onLiveEviction?.call(key);
+    }
+  }
+
+  bool _remove(String key) {
+    final entry = _entries.remove(key);
+    if (entry == null) {
+      return false;
+    }
+    _dues?.remove(entry);
+    return true;
+  }
+
+  String _leastRecentlyUsed() {
+    while (_oldest.isNotEmpty) {
+      final key = _oldest.removeLast();
+      if (_entries[key]?.isOldest ?? false) {
+        return key;
       }
+    }
+    final oldest = <String>[];
+    for (final MapEntry(:key, value: entry) in _entries.entries.take(256)) {
+      entry.isOldest = true;
+      oldest.add(key);
+    }
+    _oldest = oldest.reversed.toList();
+    return _oldest.removeLast();
+  }
+
+  /// Removes expired entries until there is room, or none is left; a few more
+  /// than that, but never all at once when many have expired together.
+  void _removeDue() {
+    final dues = _dues ??= _Dues.of(_entries.values);
+    final now = _now;
+    for (
+      var removed = 0;
+      dues.isNotEmpty &&
+          dues.first.expiresAt! <= now &&
+          (_entries.length > maxEntries || removed < 16);
+      removed++
+    ) {
+      _removeFirst(dues);
+    }
+  }
+
+  /// Takes the first out of [dues] whatever the map has under its key: a
+  /// clock that threw may have left it there alone, or beside a new one.
+  void _removeFirst(_Dues dues) {
+    final entry = dues.first;
+    dues.remove(entry);
+    if (identical(_entries[entry.key], entry)) {
+      _entries.remove(entry.key);
     }
   }
 
   int _removeExpiredEntries() {
     final now = _now;
     final before = _entries.length;
+    final dues = _dues;
+    if (dues != null) {
+      // One by one, many take longer than a walk over all.
+      if (!dues.haveExpired(now, count: before >> 3)) {
+        while (dues.isNotEmpty && dues.first.expiresAt! <= now) {
+          _removeFirst(dues);
+        }
+        return before - _entries.length;
+      }
+      dues.removeExpired(now);
+    }
     _entries.removeWhere((_, entry) {
       final exp = entry.expiresAt;
       return exp != null && exp <= now;
@@ -215,11 +418,15 @@ final class MemoryStore
       _store(key, value, null);
 
   @override
-  Future<bool> forget(String key) async => _entries.remove(key) != null;
+  Future<bool> forget(String key) async => _remove(key);
 
   /// Removes every value; locks stay (see [flushLocks]).
   @override
-  Future<void> flush() async => _entries.clear();
+  Future<void> flush() async {
+    _entries.clear();
+    _oldest = const [];
+    _dues = null;
+  }
 
   @override
   Future<void> flushLocks() async => _locks.clear();
@@ -759,6 +966,27 @@ final class ProcessStore
   static Object? decodeWire(Object? wire) =>
       wire is String ? jsonDecode(wire) : wire;
 
+  /// The value of [key] where the coordinator that holds it is in this
+  /// isolate and there is no near copy to look at first: its own, as [get]
+  /// gives it. Null for none, and elsewhere: [get] knows then.
+  @internal
+  Object? getHere(String key) {
+    final target = channel;
+    if (target is! LocalCoordinatorChannel || l1Ttl != null) {
+      return null;
+    }
+    final holder = target.coordinator.service(service);
+    if (holder is! ProcessCacheService) {
+      return null;
+    }
+    final wire = holder.store._live(key)?.value;
+    if (wire == null) {
+      return null;
+    }
+    target.answeredHere();
+    return decodeWire(wire);
+  }
+
   @override
   Future<Object?> get(String key) async {
     if (l1Ttl == null) {
@@ -1126,6 +1354,11 @@ final class FileStore
   /// The subdirectories that are not entries: kept by [flush].
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
+
+  /// The names of the subdirectories that hold entries ([_hashPath]), in upper
+  /// case too: where the file system takes both for one, it may have been there
+  /// before.
+  static final RegExp _entryDirectory = RegExp(r'^[0-9a-fA-F]{2}$');
 
   /// The lock file of [_inTurn], beside the mutexes of the keys.
   static const String _turnsName = 'forget.lock';
@@ -2048,7 +2281,9 @@ final class FileStore
   }
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the
-  /// mutex files. Another process can write into the directory while it is
+  /// mutex files and whatever this store did not make: [directory] may hold
+  /// more, all of the application when `CACHE_PATH` is empty, and that one a
+  /// `db` or a `fe`. Another process can write into the directory while it is
   /// flushed: what appeared meanwhile is deleted in a few more passes.
   @override
   Future<void> flush() async {
@@ -2060,12 +2295,11 @@ final class FileStore
         }
         var deleted = false;
         await for (final entity in listDirectory(dir, followLinks: false)) {
-          final name = p.basename(entity.path);
-          if (name == _locksName || name == _mutexName) {
+          if (entity is! Directory ||
+              !_entryDirectory.hasMatch(p.basename(entity.path))) {
             continue;
           }
-          deleted = true;
-          await entity.delete(recursive: true);
+          deleted = await _flushEntries(entity) || deleted;
         }
         if (!deleted) {
           return;
@@ -2076,6 +2310,35 @@ final class FileStore
         }
       }
     }
+  }
+
+  /// Deletes the entries in [dir], a directory of two hexadecimal digits, and
+  /// [dir] itself, in one call, when it holds nothing else; whether it deleted
+  /// any. Only the names are read before: most of the time goes to the deletes.
+  static Future<bool> _flushEntries(Directory dir) async {
+    final digits = p.basename(dir.path).toLowerCase();
+    final entries = <FileSystemEntity>[];
+    var others = false;
+    await for (final entity in listDirectory(dir, followLinks: false)) {
+      final name = p.basename(entity.path);
+      if (name.startsWith(digits) && _entryName.hasMatch(name)) {
+        entries.add(entity);
+      } else {
+        others = true;
+      }
+    }
+    if (!others) {
+      await dir.delete(recursive: true);
+      return true;
+    }
+    for (final entry in entries) {
+      try {
+        await entry.delete(recursive: true);
+      } on PathNotFoundException {
+        // Another process deleted it, or renamed what it was writing.
+      }
+    }
+    return entries.isNotEmpty;
   }
 
   /// Deletes every lock file, and frees the [isolateLocks] layer of each
@@ -2184,6 +2447,12 @@ final class FileStore
   /// it is for.
   static final RegExp _ours = RegExp(
     r'^[0-9a-f]{40}\.(json|lock)(\.\d+_[0-9a-f_]+\.tmp)?$',
+  );
+
+  /// The names in a directory of entries: an entry, one being written, and what
+  /// was moved out of its way ([_removeDirectory]).
+  static final RegExp _entryName = RegExp(
+    r'^[0-9a-f]{40}\.json(\.\d+_[0-9a-f_]+\.(tmp|old))?$',
   );
 
   /// Deletes the entry in [file] if it expired; whether it did. In the turn of
@@ -2317,9 +2586,11 @@ final class FileStore
   /// [acquireLock] takes them; refreshed only when both were [owner]'s and
   /// live. When the lock file is not (another process took it after it
   /// expired, or freed it by force), the first layer is released again,
-  /// so it does not keep the isolates of this process out for nobody. A
-  /// first layer that cannot refresh (a store of another package) is an
-  /// [UnsupportedError].
+  /// so it does not keep the isolates of this process out for nobody. When
+  /// the lock file could not be read or written, neither is released: [owner]
+  /// can try again. The first layer has its new end already then, so it may
+  /// outlast the file. One that cannot refresh (a store of another package) is
+  /// an [UnsupportedError].
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
     final first = isolateLocks;
@@ -2334,13 +2605,7 @@ final class FileStore
         return false;
       }
     }
-    final bool refreshed;
-    try {
-      refreshed = await _refreshFileLock(name, owner, ttl);
-    } on Object {
-      await _releaseFirst(first, name, owner);
-      rethrow;
-    }
+    final refreshed = await _refreshFileLock(name, owner, ttl);
     if (!refreshed) {
       await _releaseFirst(first, name, owner);
     }

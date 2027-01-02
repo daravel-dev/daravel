@@ -279,6 +279,46 @@ void main() {
     });
   });
 
+  group('a store that is away', () {
+    Future<List<Response>> refuseFifty(Object failure) async {
+      await boot(
+        (r) => r.post('/orders', (_) => 'ok').idempotent(store: 'away'),
+      );
+      app.container.make<CacheManager>().extend('away', () => _Away(failure));
+      return [for (var i = 0; i < 50; i++) await send('/orders', key: 'k$i')];
+    }
+
+    test('refuses every request, and is a line a second in the log', () async {
+      final watch = Stopwatch()..start();
+      for (final response in await refuseFifty(const _CacheGone())) {
+        expect(response.status, 503);
+        expect(response.headers['retry-after'], isIn(['1', '2', '3']));
+      }
+      expect(
+        log.records.length,
+        lessThanOrEqualTo(watch.elapsed.inSeconds + 1),
+      );
+      final first = log.records.first;
+      expect(first.message, contains('POST /orders'));
+      expect('${first.error}', contains('the cache is gone'));
+      expect(first.stackTrace, isNotNull);
+    });
+
+    test('in the middle of a write of its own, which may have happened: the '
+        'request has not run all the same', () async {
+      final answers = await refuseFifty(
+        UnknownWriteException(
+          'sqlite',
+          'insert into cache_locks',
+          const [],
+          const SocketException('connection reset'),
+        ),
+      );
+      expect(answers.first.status, 503);
+      expect(answers.first.headers['retry-after'], '1');
+    });
+  });
+
   test('an answer the store did not take is written once the store is back, '
       'and until then the key stays taken', () async {
     await boot(
@@ -318,7 +358,23 @@ final class _CacheGone implements CacheUnreachableException {
   const _CacheGone();
 
   @override
+  String toString() => 'the cache is gone';
+
+  @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Fails whatever it is asked for.
+final class _Away implements LockRefreshingCacheStore {
+  _Away(this._failure);
+
+  final Object _failure;
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => Future<Never>.error(_failure);
 }
 
 /// An error whose reporter throws.

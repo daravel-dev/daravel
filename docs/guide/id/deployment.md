@@ -96,7 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
-<!-- sha256:55a4709ccdc4 -->
+<!-- sha256:2a63e0c37144 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -118,6 +118,12 @@ environment dan `.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0
 dengan exit code 64. Tanpa `arguments:`, `--port=8080` diabaikan. Yang satu itu
 adalah `serve:swap`, yang tidak melayani apa pun dan meminta server yang
 berjalan melakukan [swap](#menunggu-hasilnya).
+
+Dengan `arguments: args`, server yang tidak bisa start (port-nya sudah dipakai,
+sebuah pengaturan salah, sebuah provider tidak mencapai database-nya) menulis
+`Error: …` ke stderr dan berakhir dengan exit code 1, sejak 1.38.0. Isinya satu
+baris, atau sebuah daftar bila pemeriksaan konfigurasi menolak pengaturan;
+`DARAVEL_DEBUG=true` menambahkan stack trace.
 
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:
@@ -435,7 +441,7 @@ Agar tetap dalam batas itu:
   berjalan.
 
 ### Beberapa proses
-<!-- sha256:a7c4304c92ba -->
+<!-- sha256:7992b2634951 -->
 
 Isolate berbagi satu heap, sehingga endpoint yang banyak melakukan alokasi
 per request (seribu baris lebar yang di-decode dan di-encode menjadi JSON)
@@ -466,9 +472,25 @@ percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Start
 server juga memeriksa port-port itu, sebelum proses pertama dijalankan: sebuah
 peringatan menyebut port yang dipakai program lain, dan start gagal bila port itu
 masih dipakai setelah 10 detik, atau setelah `SERVER_READY_TIMEOUT` bila itu lebih
-singkat. Pemeriksaan ini tidak diulang: program yang mengambil sebuah port di
-antara pemeriksaan ini dan saat prosesnya listen dikira proses itu, sampai proses
-itu berhenti karena port-nya terpakai.
+singkat. Bila server dari aplikasi ini dengan `APP_PORT` yang sama sudah
+berjalan dan tidak sedang berhenti, misalnya karena server dijalankan dua kali
+tanpa sengaja, start gagal setelah dua detik. Galatnya menyebut pid dan port-port
+server itu, apa pun port-nya sejak swap atau dengan `APP_PROCESSES` yang lain, juga
+selama salah satu prosesnya sedang dijalankan lagi. Server yang sedang berhenti
+ditunggu di port yang dipakainya, selama waktu yang sama dengan program lain.
+Begitu server itu tidak lagi listen, server yang baru dijalankan; `serve:swap`
+menemukannya setelah request terakhir server yang lama selesai. Server dengan
+`APP_PORT` lain berjalan di sampingnya dari `storage/` yang sama; server seperti itu
+yang memakai port milik server ini ditunggu seperti program lain, dan disebut di
+galatnya. Server yang file `storage/framework/server-<APP_PORT>.json`-nya dihapus
+selama server itu berjalan hanya ketahuan dari port yang diminta keduanya: server
+itu tidak bisa dibedakan dari yang sedang berhenti, atau yang berjalan di container
+lain. Dua container yang berbagi `storage/` dan diberi host name yang sama
+dianggap satu mesin, kecuali bila pid server-nya sama di keduanya, misalnya 1:
+beri masing-masing host name atau `APP_PORT` sendiri.
+Pemeriksaan port ini tidak diulang:
+program yang mengambil sebuah port di antara pemeriksaan ini dan saat
+prosesnya listen dikira proses itu, sampai proses itu berhenti karena port-nya terpakai.
 Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
 tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
 aplikasi yang menunggu database di boot-nya sendiri (service provider yang
@@ -510,6 +532,48 @@ hidup selama yang pertama dimulai lagi, dan hanya request di proses
 yang hilang yang terputus. Di kedua engine, proxy yang mencoba ulang `GET` ke
 proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
 [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
+
+### Akibat sebuah gangguan
+<!-- sha256:2758e44dce24 -->
+
+Bukan hanya isolate yang bisa berakhir. Inilah lamanya klien merasakannya ketika
+satu bagian dari sistem yang utuh dimatikan, dihentikan, atau dibekukan: dua
+proses dengan masing-masing dua isolate, satu queue worker, dua scheduler,
+PostgreSQL, dan Redis yang menyimpan datanya, di satu laptop dengan kira-kira 180
+request per detik, setiap bagian beberapa kali. Untuk bagian dari aplikasi,
+waktunya dihitung dari kejadian itu sampai request terakhir yang gagal
+atau makan waktu lebih dari setengah detik:
+
+| | Median | Terburuk | Yang dilihat klien |
+|---|---|---|---|
+| satu proses server dimatikan | 0,1 detik | 0,1 detik | request-nya terputus, kira-kira 6; proses yang lain terus melayani |
+| swap ke rilis baru | 0 | 0 | tidak ada |
+| server di-restart dengan `SIGTERM` | 3,5 detik | 4,0 detik | koneksi baru ditolak sampai server mendengarkan lagi |
+| seluruh server dimatikan | 2,3 detik | 2,3 detik | sama, dan request-nya terputus, kira-kira 10 |
+| supervisor dari `APP_PROCESSES` dimatikan | 2,7 detik | 6,6 detik | sama seperti restart: proses-prosesnya menyelesaikan request yang ada, lalu berakhir |
+| queue worker atau scheduler dimatikan atau di-restart | 0 | 0 | tidak ada; job berikutnya berjalan setelah kira-kira 2,5 detik. Job yang sedang dikerjakan worker yang dimatikan berjalan lagi setelah [`retry_after`](background.md#percobaan-timeout-dan-retry_after), sedangkan worker yang diminta berhenti menyelesaikannya dulu |
+| disk untuk log penuh | 0 | 0 | tidak ada; baris log hilang, dan log mengatakannya satu kali |
+
+Sebagian besar dari detik-detik itu adalah `RestartSec=2` pada
+[unit-nya](#vps-dengan-systemd-dan-caddy). Laptop itu sendiri kadang
+berhenti sejenak, dan itu ikut terhitung di kolom terburuk. Untuk sebuah store,
+waktunya dihitung sejak store itu kembali:
+
+| | Median | Terburuk | Yang dilihat klien selama store itu tidak ada |
+|---|---|---|---|
+| PostgreSQL dimatikan atau di-restart | 0,3 detik | 1,6 detik | `503` dengan `Retry-After` |
+| koneksi PostgreSQL diakhiri | 0 | 0,5 detik | paling banyak 2 request dengan `503`; pool membuka koneksi baru |
+| PostgreSQL membeku 1 sampai 8 detik | 0 | 3,2 detik | request menunggu, lalu dijawab; begitu semua koneksi pool dipegang request yang menunggu, request baru mendapat `503` dengan `Retry-After` ([alasannya](#pool-yang-tidak-memberi-koneksi-sama-sekali)) |
+| Redis dimatikan | 0 | 0,7 detik | `503` untuk penulisan dengan key dan untuk yang mengirim job; pembacaan tetap jalan |
+| Redis membeku 1 sampai 8 detik | 0 | 0,9 detik | sama, setelah timeout perintahnya |
+
+Dalam semua percobaan ini tidak ada penulisan yang sudah dijawab sukses yang
+hilang, dan tidak ada job yang hilang. Penulisan dengan key berjalan dua kali di
+tempat [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) mengatakannya bisa
+terjadi, yaitu ketika prosesnya dimatikan di antara commit dan penyimpanan
+jawaban; bila tabelnya punya index unik pada key itu, yang kedua ditolak. Redis
+yang tidak menyimpan berkas melupakan job dan key
+([Konfigurasi](redis.md#konfigurasi)).
 
 ### Berganti ke rilis baru
 <!-- sha256:8c8ee269e2eb -->
@@ -1049,7 +1113,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:d6e5806d121f -->
+<!-- sha256:f1e9513c45d8 -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -1114,48 +1178,40 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   layanan lain. Ia tidak melihat kerja sinkron: handler yang hanya menyentuh
   SQLite atau CPU selesai dalam satu putaran event loop, sehingga request
   kedua tidak pernah in-flight di sampingnya, seberapa pun panjang antrean
-  di depan worker.
+  di depan worker. [Engine native](#engine-http-native-eksperimental)
+  menyerahkan banyak request dalam satu putaran: yang melebihi batas
+  menunggu putaran berikutnya, dan ditolak jika saat itu masih sebanyak itu
+  yang in-flight, atau jika ia sudah menunggu terlalu lama (butir
+  berikutnya).
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) menolak
-  request selama event loop worker berjalan lebih terlambat dari itu. Sebuah
-  timer berdetak tiap 5 ms dan mengukur keterlambatannya sendiri, dihaluskan
-  selama beberapa detak ketika naik. Timer itu berjalan selama request
-  ditangani dan beberapa detak sesudahnya, dan tidak untuk stream yang sedang
-  tidak menulis apa pun (server-sent events), sehingga worker yang sepi tidak
-  terbangun karenanya; keterlambatan itu adalah lamanya request menunggu
-  di antrean event setelah `dart:io` menerima koneksinya, apa pun yang
-  dilakukan handler. Waktu di antrean accept (accept backlog) kernel tidak
-  terlihat: `dart:io` menerima koneksi sebuah burst beberapa sekaligus, satu
-  kelompok per putaran loop, sehingga burst koneksi baru bisa menunggu lebih
-  lama dari batas tanpa ada yang ditolak, seperti pada burst di atas (burst
-  200 butuh sekitar 1,3 s untuk selesai, dan default tidak menolak satu
-  pun). Yang karena itu menjadi tugas proxy Anda ada [di
-  bawah](#yang-tetap-menjadi-tugas-proxy). Inilah batas yang bisa melihat pekerjaan yang berat di CPU atau
-  SQLite, yang tidak terlihat oleh batas in-flight. Ia juga menolak selama
-  query menunggu selama itu untuk koneksi database dari pool (PostgreSQL,
-  MySQL, MariaDB), atau akan menunggu selama itu seandainya tidak ada yang
-  ditahan di antrean oleh
-  [`HTTP_MAX_CONCURRENCY=auto`](#membiarkan-worker-memilih-auto): worker
-  yang handler-nya menunggu database menahan setiap request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
-  dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
-  terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms (yang
-  ditambahkan `auto` bukan waktu tunggu terukur dan punya
-  [aturan sendiri](#antrean-yang-ditemui-request)). Pool
-  punya antrean yang menetap bila waktu tunggu terpendek pun di atas batas
-  pada dua interval berturut-turut, masing-masing dengan sedikitnya dua
-  waktu tunggu. Satu query yang mendapat koneksinya lebih cepat berarti
-  tidak ada antrean seperti itu. Begitu pula satu checkout lambat saja,
-  misalnya koneksi yang harus dibuka ulang oleh pool: waktu tunggunya
-  termasuk connect. Hanya waktu tunggu yang diukur driver ber-pool yang
-  dihitung; SQLite tidak punya pool dan tidak melaporkannya. Di bawah
-  sekitar 20 checkout per detik per worker, sinyal waktu tunggu pool tidak
-  dipakai (satu interval butuh sedikitnya dua waktu tunggu); set
-  `HTTP_MAX_IN_FLIGHT` untuk membatasi kasus itu; pool yang [tidak memberi
-  koneksi sama sekali](#pool-yang-tidak-memberi-koneksi-sama-sekali) tetap
-  terlihat tanpanya. Ukur efeknya di bawah
-  beban Anda sendiri (skenario 12 di `bench/`). Di bawah supervisor, tiap
-  worker mengukur loop dan pool-nya sendiri, dan dengan `APP_PROCESSES` tiap
-  proses membaca setelan yang sama untuk worker-nya sendiri: batasnya per
-  worker, tidak pernah dijumlahkan.
+  request yang akan menunggu worker-nya lebih lama dari itu, kecuali dalam
+  burst yang segera berlalu ([siapa yang ditolak](#burst-dan-badai)). Inilah
+  batas yang bisa melihat pekerjaan yang berat di CPU atau SQLite, yang
+  tidak terlihat oleh batas in-flight. Ia juga menolak selama query menunggu
+  selama itu untuk koneksi database dari pool (PostgreSQL, MySQL, MariaDB),
+  atau akan menunggu selama itu seandainya tidak ada yang ditahan di antrean
+  oleh [`HTTP_MAX_CONCURRENCY=auto`](#membiarkan-worker-memilih-auto):
+  worker yang handler-nya menunggu database menahan setiap request in-flight
+  selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi, dan event loop-nya
+  tidak tertinggal, jadi antrean itu diukur di tempat ia terbentuk. Seperti
+  CoDel, waktu tunggu dibaca per interval 100 ms (yang ditambahkan `auto`
+  bukan waktu tunggu terukur dan punya [aturan
+  sendiri](#antrean-yang-ditemui-request)). Pool punya antrean yang menetap
+  bila waktu tunggu terpendek pun di atas batas pada dua interval
+  berturut-turut, masing-masing dengan sedikitnya dua waktu tunggu. Satu
+  query yang mendapat koneksinya lebih cepat berarti tidak ada antrean
+  seperti itu. Begitu pula satu checkout lambat saja, misalnya koneksi yang
+  harus dibuka ulang oleh pool: waktu tunggunya termasuk connect. Hanya
+  waktu tunggu yang diukur driver ber-pool yang dihitung; SQLite tidak punya
+  pool dan tidak melaporkannya. Di bawah sekitar 20 checkout per detik per
+  worker, sinyal waktu tunggu pool tidak dipakai (satu interval butuh
+  sedikitnya dua waktu tunggu); set `HTTP_MAX_IN_FLIGHT` untuk membatasi
+  kasus itu; pool yang [tidak memberi koneksi sama
+  sekali](#pool-yang-tidak-memberi-koneksi-sama-sekali) tetap terlihat
+  tanpanya. Ukur efeknya di bawah beban Anda sendiri (skenario 12 di
+  `bench/`). Di bawah supervisor, tiap worker mengukur loop dan pool-nya
+  sendiri, dan dengan `APP_PROCESSES` tiap proses membaca setelan yang sama
+  untuk worker-nya sendiri: batasnya per worker, tidak pernah dijumlahkan.
 
 Worker berbagi port lewat `shared: true`, jadi kernel membagi *koneksi*,
 bukan request, ke worker: satu worker bisa penuh saat yang lain masih lega,
@@ -1185,6 +1241,52 @@ worker, seperti `http_requests_in_flight`) dan dicatat sebagai warning paling ba
 menyebutkan batas yang tersentuh; penolakan yang terus-menerus berarti
 server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
+
+### Burst dan badai
+<!-- sha256:ff3b3199e6d2 -->
+
+Request yang datang lebih cepat daripada yang dijawab worker harus menunggu.
+Pada sebuah burst itu segera berlalu, dan `503` hanya membuat kliennya datang
+lagi. Pada sebuah badai yang datang lebih banyak daripada yang sementara itu
+dijawab, dan semuanya akan menunggu makin lama. Karena itu
+`HTTP_MAX_QUEUE_DELAY` membedakan keduanya dari berapa lama itu berlangsung:
+
+- Selama antrean itu belum berlangsung tiga kali batasnya tanpa jeda (1,5 detik
+  dengan default), tidak satu pun ditolak karenanya. Waktu tunggu yang kurang
+  dari sepersepuluh batas (50 ms) terhitung jeda: di worker yang sibuk selalu
+  ada yang menunggu beberapa milidetik.
+- Sesudah itu, begitu ada yang harus menunggu lebih lama dari batas, siapa pun
+  yang datang langsung diberi tahu: bila yang sudah mengantre akan butuh waktu
+  lebih lama dari batas, ia mendapat `503`. Jadi yang dilayani sudah menunggu
+  kira-kira selama batas itu, dan yang lain segera tahu bahwa mereka tidak
+  dilayani. Siapa pun yang sudah mengantre tetap di sana, kecuali bila gilirannya
+  baru tiba sesudah satu setengah kali batas. Semua ini berakhir bersama
+  antreannya, atau dengan jeda seperti itu.
+
+Lama menunggu sebuah request adalah keterlambatan worker saat membacanya,
+ditambah waktu sejak itu. Keterlambatan itu diukur sebuah timer yang berdetak
+tiap 5 ms, selama request ditangani dan beberapa detak sesudahnya, dan tidak
+untuk stream yang sedang tidak menulis apa pun (server-sent events), sehingga
+worker yang sepi tidak terbangun karenanya. Berapa lama sebuah koneksi menunggu
+di kernel, karena yang datang sekaligus lebih banyak daripada yang diterima
+worker dalam sesaat, tidak ada yang memberitahukannya.
+
+Selama banyak request menunggu, worker memulainya segenggam demi segenggam,
+sesuai urutan datangnya: sebanyak yang muat dalam sekitar 5 ms kerja, menurut
+lama yang terakhir. Jadi health check, timer, atau balasan database menunggu
+segenggam itu, bukan seluruh antrean. Di `dart:io` hal itu dimulai begitu worker
+terlambat 50 ms, dan di engine native sejak request kesembilan yang dibacanya
+sekaligus. Handler yang menghitung selama satu detik tetap menahan semuanya
+selama satu detik itu.
+
+Menolak pun butuh waktu. Klien yang meminta lagi begitu mendapat `503` (load
+generator, sekumpulan worker, percobaan ulang tanpa jeda) mengambil waktu itu
+dari mereka yang menunggu, dan bila jumlahnya cukup banyak, worker yang langsung
+memberi tahu semuanya tidak akan mengerjakan apa pun selain itu. Karena itu
+penolakan mendapat jatah dari waktu worker: seluruhnya selama request yang ada
+makin banyak, dan makin sedikit, sampai seperenam, selama yang datang lagi
+adalah yang itu-itu juga. Yang tidak muat dalam jatah itu diberi tahu kemudian,
+sesuai urutan datangnya, dan sesudah satu setengah detik berapa pun jatahnya.
 
 ### Antrean yang ditemui request
 <!-- sha256:99a197eabdcf -->
@@ -1245,35 +1347,56 @@ Pool dengan satu koneksi (`DB_POOL_SIZE=1`) tidak bisa membedakan keduanya,
 dan tidak menolak siapa pun karenanya.
 
 ### Yang tetap menjadi tugas proxy
-<!-- sha256:797622c8eccf -->
+<!-- sha256:4dc4a8b03ad8 -->
 
 Server menerima sampai 4096 koneksi mendahului yang dibacanya (`backlog`
 port-nya; Linux membatasinya pada `net.core.somaxconn`, 4096 sejak Linux 5.4
 dan 128 sebelumnya: naikkan di sana; macOS pada `kern.ipc.somaxconn`, 128;
 Windows memendekkannya tanpa memberi tahu menjadi berapa, dan menolak yang
 datang saat antreannya penuh). Itu cukup agar penolakan sampai ke semua klien
-dalam badai lima kali kemampuan dua core. Yang tidak bisa dilakukannya
-untuk Anda:
+dalam badai lima kali kemampuan satu worker, kecuali di `dart:io` bila tiap
+request datang lewat koneksinya sendiri. Yang tidak bisa dilakukan server untuk
+Anda:
 
-- **Penolakan itu murah, bukan gratis.** Pada beban lima kali lipat, server
-  menghabiskan seperlima sampai separuh prosesornya untuk menolak, lebih
-  banyak di `dart:io` daripada di engine native. Batasi laju tiap klien di
-  proxy (`limit_req` di nginx, modul rate limit di Caddy): yang ditolak di sana
-  tidak membebani aplikasi sama sekali.
+- **Penolakan itu murah, bukan gratis.** Sebanyak inilah request per detik yang
+  masih dijawab satu worker di satu core dengan `200` dalam badai dua, lima, dan
+  sepuluh kali kemampuannya. Handler-nya menghitung selama 1 ms, jadi 1 000
+  berarti seluruh waktunya (diukur selama 5 detik di satu sampai tiga mesin
+  GitHub):
+
+  | | dua kali | lima kali | sepuluh kali |
+  | --- | --- | --- | --- |
+  | engine native, koneksi tetap terbuka | 940 | 870–930 | 760–830 |
+  | engine native, tiap kali koneksi baru | 850 | 660 | 350 |
+  | engine native, di belakang nginx | tidak diukur | 850 | 630 |
+  | `dart:io`, koneksi tetap terbuka | 810 | 560–810 | 200–560 |
+  | `dart:io`, tiap kali koneksi baru | 470 | 310 | 340 |
+  | `dart:io`, di belakang nginx | tidak diukur | 430–720 | 230–400 |
+
+  Dengan handler 5 ms jumlahnya 90 % atau lebih dari kemampuannya, dan di
+  `dart:io` dengan koneksi baru tiap kali 88, 75, dan 61 %. Batasi laju tiap
+  klien di proxy (`limit_req` di nginx, modul rate limit di Caddy): yang
+  ditolak di sana tidak membebani aplikasi sama sekali.
 - **Koneksi.** Tidak ada yang membatasi jumlah koneksi yang terbuka (engine
   native bisa, dengan `HTTP_NATIVE_MAX_CONNECTIONS`), dan masing-masing memakai
   memori dan satu file terbuka. Batasi di proxy (`limit_conn` di nginx), dan
   biarkan proxy mempertahankan koneksinya sendiri ke server (`keepalive`):
   dengan begitu badai koneksi baru berhenti di proxy.
-- **Koneksi baru ke handler yang hanya menghitung.** Worker yang hanya
-  mengerjakan pekerjaannya sendiri (SQLite, template, gambar) menerima koneksi
-  baru sedikit demi sedikit, di sela request-nya. Sisanya menunggu di kernel,
-  tempat server tidak melihatnya dan tidak menolak siapa pun. Request pada
-  koneksi yang sudah terbuka tetap terlihat, dan itulah yang dikirim proxy
-  dengan `keepalive`.
+- **Koneksi baru.** Bagi worker, koneksi baru lebih mahal daripada request di
+  dalamnya. Proxy dengan `keepalive` hanya sedikit mengirimnya, selama request
+  yang menunggu di server tidak lebih banyak daripada koneksi yang disimpannya
+  (`keepalive 256` dalam badai di atas). Di `dart:io` worker menerimanya sedikit
+  demi sedikit, di sela request-nya. Yang datang lebih cepat menunggu di kernel,
+  tempat server tidak melihatnya dan tidak menolak siapa pun ([Burst dan
+  badai](#burst-dan-badai)): dengan koneksi baru untuk tiap request, satu dari
+  lima klien tidak mendapat jawaban dalam 5 detik pada badai lima dan sepuluh
+  kali kemampuannya. Pada koneksi yang tetap terbuka dan di belakang nginx
+  semuanya mendapat jawaban pada lima kali kemampuannya, dan pada sepuluh kali
+  sampai satu dari delapan dan sampai satu dari tiga tidak. Di engine native
+  kurang dari satu di antara seribu.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:015c4cf04b47 -->
+<!-- sha256:126f1c4975ae -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1286,17 +1409,22 @@ server menguras koneksinya dengan urutan berikut:
    file yang masih bisa dibuka: seperempat batasnya (`ulimit -n`) tetap
    kosong untuk aplikasi. Sisanya di-reset. Saat badai jumlahnya bisa ribuan
    request. Yang datang paling awal dilayani, selama server masih sanggup dan
-   separuh waktu yang tersisa belum lewat. Begitu server harus menolak
-   satu request karena `HTTP_MAX_QUEUE_DELAY`, atau separuh waktu itu habis,
-   atau sisa waktunya tinggal cukup untuk menolak yang lain (diperkirakan dari
-   lamanya menerima koneksi mereka dan dari keterlambatan event loop), tidak
-   ada lagi yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
+   separuh waktu yang tersisa belum lewat. Begitu server harus menolak satu
+   request karena `HTTP_MAX_QUEUE_DELAY` (selain yang datang di belakang
+   terlalu banyak request lain), atau separuh waktu itu habis, atau sisa
+   waktunya tinggal cukup untuk menolak yang lain (diperkirakan dari lamanya
+   menerima koneksi mereka dan dari keterlambatan event loop), tidak ada lagi
+   yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
    `Retry-After`, juga bila sebagian sebenarnya masih bisa dilayani
-   kemudian. Koneksi yang baru saja diterima
-   dan request-nya masih dalam perjalanan tetap dipertahankan dan
-   dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
-   `SHUTDOWN_TIMEOUT`). Request yang sudah tiba saat itu tetap dibaca dan
-   dijawab, juga di mesin yang sedang terlambat karena beban.
+   kemudian. Koneksi yang baru saja diterima dan request-nya
+   masih dalam perjalanan tetap dipertahankan dan dijawab, paling lama
+   `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi `SHUTDOWN_TIMEOUT`).
+   Request yang sudah tiba saat itu tetap dibaca dan dijawab, juga di mesin
+   yang sedang terlambat karena beban. Bila jumlahnya melebihi waktu yang ada,
+   request yang masih menunggu event loop saat separuh waktu setelah
+   `drainGrace` sudah lewat juga mendapat `503`. Request yang sudah menunggu
+   handler ([`HTTP_MAX_CONCURRENCY`](#konkurensi-handler)) tidak ditolak karena
+   itu: ia masih bisa dimulai sampai `SHUTDOWN_TIMEOUT` habis.
 3. Selama drain, setiap respons membawa `Connection: close`, sehingga
    klien keep-alive membuka koneksi berikutnya di tempat lain, bukan
    mengirimnya lewat koneksi yang akan ditutup.
@@ -1360,7 +1488,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:3499a5d22d8e -->
+<!-- sha256:b7f042df8ffa -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1459,26 +1587,23 @@ diterima, jadi tidak masuk ke angka mana pun.
 
 Di [engine native](#engine-http-native-eksperimental) isinya bergantung pada
 library-nya, dan baris itu menulis `"unknown"` alih-alih menebak. Core milik
-Daravel memberi semuanya sejak versi 0.2.0-nya, dan memeriksa tiap koneksi saat
-menutupnya: di sana hanya koneksi yang masih berisi sesuatu yang menjadi
-`dropped_unread`, juga pada penghentian paksa. Yang ditolak core itu sendiri
-(`400`, `408`, `431`) masuk ke `answered`, begitu pula `503` dari sebelum
-penghentian yang masih dikirim saat penghentian dimulai. Core 0.1.0 memberi
-`open`, `answered`, `refused`, `upgraded`, `dropped_handling`, dan
-`unresolved`; `relic` memberi `answered`, `refused`, dan `upgraded`, serta
-`dropped_handling` hanya bila nilainya 0 dan penghentiannya selesai sendiri
-tepat waktu. Pada keduanya sebuah jawaban dihitung saat library-nya sudah
-menerima seluruhnya, jadi jawaban yang masih dikirim ketika waktunya habis
-masuk ke `answered` dan juga ke `unresolved`. Yang ditolak library itu sendiri
-tidak masuk ke angka mana pun.
+Daravel memberi semuanya, dan memeriksa tiap koneksi saat menutupnya: di sana
+hanya koneksi yang masih berisi sesuatu yang menjadi `dropped_unread`, juga
+pada penghentian paksa. Yang ditolak core itu sendiri (`400`, `408`, `431`)
+masuk ke `answered`, begitu pula `503` dari sebelum penghentian yang masih
+dikirim saat penghentian dimulai. `relic` memberi `answered`, `refused`, dan
+`upgraded`, serta `dropped_handling` hanya bila nilainya 0 dan penghentiannya
+selesai sendiri tepat waktu. Pada `relic` sebuah jawaban dihitung saat
+library-nya sudah menerima seluruhnya, jadi jawaban yang masih dikirim ketika
+waktunya habis masuk ke `answered` dan juga ke `unresolved`. Yang ditolak
+library itu sendiri tidak masuk ke angka mana pun.
 
-Pada keduanya, baris itu berakhir dengan `lost unknown` bila tidak ada
+Pada `relic`, baris itu berakhir dengan `lost unknown` bila tidak ada
 kehilangan yang diketahui: `info` di sana tidak berarti tidak ada yang hilang.
 `warning` di sana juga berarti mungkin ada request yang terputus dan jumlahnya
 tidak diketahui. Bila core native itu sendiri gagal selama penghentian lalu
-memulai ulang, yang dicatatnya di log, koneksinya sudah hilang: apa pun
-versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
-kecuali mungkin `open`.
+memulai ulang, yang dicatatnya di log, koneksinya sudah hilang: baris itu
+menjadi `warning` dan menulis `unknown` untuk semuanya, kecuali mungkin `open`.
 
 ## Engine HTTP native (eksperimental)
 <!-- sha256:167398ac1455 -->
@@ -1658,7 +1783,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:eaff3981a7c8 -->
+<!-- sha256:0c8aae125fa0 -->
 
 Ini daftar untuk `relic`; daftar untuk core ada
 [di bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang
@@ -1688,10 +1813,8 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   `dart:io`, sejak library native itu menyerahkan sebuah request: request yang
   body-nya (sampai 1 MiB) masih berdatangan belum dihitung in flight, dan
   request yang ditolak sudah dibaca body-nya. Library native itu menyerahkan
-  sampai 64 request yang dibacanya sekaligus secara bersamaan, sebelum yang
-  pertama berjalan, sehingga lonjakan pekerjaan sinkron yang lambat diterima
-  seluruhnya, padahal `dart:io` menolak request-request terakhirnya; yang
-  datang sesudahnya ditolak.
+  semua yang dibacanya sekaligus, dan Daravel memulainya segenggam demi
+  segenggam ([Burst dan badai](#burst-dan-badai)).
 - **Request yang tidak bisa dibaca library native** mendapat `400` miliknya
   sendiri, tanpa body JSON Daravel dan tanpa baris log, padahal `dart:io`
   me-route request itu atau menjawabnya dengan `400` milik Daravel:
@@ -1760,7 +1883,11 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   punya, `dart:io` menulis `Status 418`). Request HTTP/1.0 dijawabnya dengan
   `HTTP/1.1`; yang meminta `Connection: keep-alive` tetap mempertahankan
   koneksinya, yang lain dijawab dengan `Connection: close`, sedangkan
-  `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. `Content-Type` dikirim
+  `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. Jawaban streaming untuk
+  HTTP/1.0 tidak punya akhir selain akhir koneksinya: yang putus di tengah
+  jalan di sini ditutup dengan tertib, dan kliennya mengira bagian itu
+  seluruhnya. `dart:io` me-reset koneksinya, kecuali di Windows.
+  `Content-Type` dikirim
   apa adanya, seperti di `dart:io`. Nilai field respons yang berisi karakter
   kontrol adalah kesalahan route-nya dan dijawab dengan `500`, seperti di
   `dart:io`; di sini DEL termasuk, sedangkan `dart:io` mengirimnya. Body yang
@@ -1809,7 +1936,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:11914f5c0e3e -->
+<!-- sha256:09a06e0c499b -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1856,7 +1983,7 @@ start. Dengan `HTTP_NATIVE_BACKEND=core` server memberi satu peringatan lalu
 melayani dengan `dart:io`. `dartisan doctor` menyebutkannya lebih dulu.
 
 Core ini lebih dekat ke `dart:io` daripada `relic`:
-`Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`
+body request, method yang tidak umum, dan batas `HTTP_MAX_*`
 berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
 chunked serta baris kosong sebelum sebuah request.
 `HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
@@ -1870,13 +1997,20 @@ menghitung sendiri. Yang sengaja berbeda:
   dilanjutkan di baris berikutnya; baris di head yang hanya diakhiri LF;
   target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
-  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
+  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; byte di
+  luar ASCII di target (`/é` alih-alih `/%C3%A9`); daftar di
   `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa
   berbeda pendapat tentang isi request seperti itu, dan begitulah sebuah
   request diselundupkan melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
 - **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`
   untuk head yang tidak tiba dalam `HTTP_REQUEST_TIMEOUT`, dan `431` untuk
   head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
+- **`Expect: 100-continue` dijawab** dengan `100 Continue` ketika route mulai
+  membaca body-nya, jadi request yang ditolak sebelum itu (sebuah `404`, sebuah
+  `413` untuk panjang yang dideklarasikan) hanya mendapat jawabannya. `dart:io`
+  tidak mengirimnya, dan klien mengirim body-nya setelah menunggu sebentar.
+- **Jawaban tidak menunggu body** yang tidak dibaca route-nya. `dart:io` memberi
+  body sampai 256 KiB waktu paling lama satu detik untuk tiba, baru menjawab.
 - **Klien yang tidak mengirim apa pun dari body request** selama
   `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
   panjang atau tidak ada. Setelah itu, atau setelah chunk yang tidak masuk
@@ -1907,8 +2041,9 @@ menghitung sendiri. Yang sengaja berbeda:
   yang diabaikannya (paling banyak 256 byte).
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
-- **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
-  `HTTP_MAX_QUEUE_DELAY` hanya menolak yang datang sesudahnya.
+- **Koneksi baru segera diterima.** Di setiap putaran event loop core menerima
+  sampai 256 koneksi baru, `dart:io` beberapa saja. Jadi saat badai mereka
+  menunggu di server, bukan di antrean kernel, dan menolaknya lebih ringan.
 - **Dua server milik satu user bisa mendengarkan di satu port** (Linux), lalu
   berbagi request-nya: itu untuk serah terima ke proses baru. Server yang tidak
   sengaja dijalankan di samping yang lain tidak gagal dengan `Address already
@@ -2669,7 +2804,7 @@ diterima dengan cara yang sama, dan log memberi peringatan tentang itu. Ini baru
 dicoba di Linux.
 
 ## Backup
-<!-- sha256:019e50286f95 -->
+<!-- sha256:5d0235ae2609 -->
 
 `dartisan db:backup` menyalin database SQLite sementara server tetap
 berjalan. Command ini memakai `VACUUM INTO` dari SQLite, yang menulis salinan yang
@@ -2679,9 +2814,13 @@ salinannya dengan `PRAGMA integrity_check`, dan tidak pernah menimpa file:
 
 ```bash
 dart run bin/dartisan.dart db:backup                  # storage/backups/database-<waktu>.sqlite
-dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru
+dart run bin/dartisan.dart db:backup --keep=14        # dan hapus semua kecuali 14 terbaru dari database ini
 dart run bin/dartisan.dart db:backup --output=/mnt/backups/app.sqlite
 ```
+
+`--keep` menghitung file yang bernama seperti backup baru itu, apa pun tanggal dan waktu di
+namanya (`2027-01-02-020000`, `20270102T0200`, `02-01-2027`); angka lain adalah bagian dari
+nama. Jadi backup database lain di direktori yang sama tetap ada.
 
 Jadwalkan di `routes/console.dart`, lalu salin `storage/backups` keluar dari
 server (object storage, mesin lain):
@@ -2695,7 +2834,7 @@ Di PostgreSQL dan MySQL, command ini justru menjelaskan tool native-nya
 server itu secara konsisten tanpa menghentikannya.
 
 ## Mode maintenance
-<!-- sha256:ec1abde4ebed -->
+<!-- sha256:4070ac862d47 -->
 
 ```bash
 dart run bin/dartisan.dart down --retry=60 --with-secret   # mencetak path untuk bypass
@@ -2716,13 +2855,54 @@ tanggal HTTP untuk `retry`) ikut dikirim; teks lain tidak. `redirect` dan
 `template` Laravel tidak diterapkan. Jawaban ini tidak dicatat sebagai error
 di log; reporter Anda (`withExceptions`) tetap menerimanya.
 
+Worker queue dan scheduler ikut berhenti, seperti di Laravel (sejak 1.38.0;
+sebelumnya hanya request):
+
+- Worker (`queue:work`, yang tertanam di server, dan milik Horizon) tidak
+  mengambil job baru. Prosesnya tidak berakhir: ia menunggu, memeriksa lagi
+  setiap `--sleep`, dan melanjutkan setelah `up`. `down` tidak langsung
+  diketahuinya: lihat di bawah. Dengan `--stop-when-empty` atau `--once`,
+  `queue:work` berakhir tanpa mengambil job. `queue:work --force`, dan supervisor Horizon dengan
+  `force: true`, tetap bekerja. Worker yang tertanam di server tidak punya
+  setelan ini: aplikasi yang job-nya harus tetap dikerjakan selama down
+  menjalankan `queue:work --force` di sampingnya.
+- Task terjadwal yang jatuh tempo dilewati (`ScheduledTaskSkipped` dengan
+  alasan `maintenance`), dan tidak disusulkan setelah `up`. Task dengan
+  `evenInMaintenanceMode()` tetap berjalan. Task yang bertugas mengakhiri
+  maintenance itu sendiri (`schedule.command('up')`) memerlukannya.
+
+**`down` tidak menunggu job yang sedang berjalan, dan bukan sebuah lock.** Job
+atau task yang sudah dimulai berjalan sampai akhir. Worker tidak mengambil job
+baru setelah ia membaca bahwa aplikasi sedang down: satu atau dua detik
+kemudian, selama queue dan maintenance store menjawab. Selama store itu tidak
+menjawab ([Beberapa server](#beberapa-server)), yang berlaku adalah keadaan
+terakhir yang diketahui worker, dan worker yang terakhir tahu aplikasi sedang
+up terus mengambil job.
+
+Pekerjaan yang tidak boleh bertemu dengan job yang sedang berjalan, misalnya
+migrasi yang mengubah tabel yang sedang dipakai, mengharuskan worker
+dihentikan. Daftar worker yang sibuk atau job yang sedang dipegang tidak bisa
+menggantikannya: daftar itu bisa sudah berumur beberapa detik, dan sebuah job
+bisa dimulai sesudahnya.
+
+1. `dartisan down`.
+2. Hentikan worker dan scheduler: service-nya lewat process manager, Horizon
+   juga bisa dengan `dartisan horizon:terminate --wait`, dan yang tertanam
+   bersama servernya. Masing-masing menunggu job yang sedang berjalan sampai
+   batas waktunya (`TimeoutStopSec`, `HORIZON_SHUTDOWN_TIMEOUT`,
+   `SHUTDOWN_TIMEOUT`), lalu memutus job yang lebih lama dari itu: atur batas
+   itu di atas job terlama Anda. Worker yang sementara itu dijalankan lagi
+   oleh process manager akan menunggu: ia membaca bahwa aplikasi sedang down,
+   dan menganggapnya down bila tidak bisa membacanya.
+3. Jalankan migrasi, jalankan lagi semuanya, lalu `dartisan up`.
+
 `down` dan `up` mem-boot aplikasi, di root proyek meskipun dijalankan dari
 direktori di bawahnya, untuk mengetahui di mana mode maintenance disimpan;
 bila deploy yang rusak menggagalkan boot, hapus `storage/framework/down`
 secara manual (driver file).
 
 ### Beberapa server
-<!-- sha256:496a133200d8 -->
+<!-- sha256:05d88c4bf48b -->
 
 File itu ada di disk satu mesin. Dengan beberapa server (container,
 instance yang di-autoscale), simpan mode maintenance di cache store yang
@@ -2742,7 +2922,11 @@ Laravel, `illuminate:foundation:down`, setelah `CACHE_PREFIX` store itu,
 tanpa kedaluwarsa, dan setiap server menjawab 503 dalam satu detik; `up`
 menghapus key itu. Setiap isolate server membaca store paling banyak
 sekali per detik; setelah pembacaan pertamanya ia membaca di latar
-belakang, sehingga request tidak menunggu. Store itu harus dipakai
+belakang, sehingga request tidak menunggu. Worker queue dan scheduler dalam
+satu isolate membacanya bersama, sebelum sebuah job atau task, juga paling
+banyak sekali per detik, dan memegang keadaan terakhir dengan cara yang sama
+bila tidak bisa membacanya.
+Store itu harus dipakai
 bersama oleh server-server (`redis`, `database`, store `file` di storage
 bersama): `down` dan `up` menolak store milik satu isolate atau satu proses
 (`memory`, `process`), yang hidup

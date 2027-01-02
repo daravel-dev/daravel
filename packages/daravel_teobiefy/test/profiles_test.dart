@@ -478,6 +478,126 @@ void main() {
       }
     });
 
+    test('a key of .env of such a length too', () async {
+      final found = await issues(
+        (b) => b.withTeobiefyProfiles(
+          keys: {'v1': _php.key},
+          keysFromEnv: (env) => {'v2': env.string('TEOBIEFY_KEY_V2')},
+          signingKeysFromEnv: (env) => {'s1': env.string('TEOBIEFY_KEY_S1')},
+        ),
+        {
+          'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          'TEOBIEFY_SIGNING_ACTIVE_KID': 's1',
+          'TEOBIEFY_KEY_V2': 'short',
+          'TEOBIEFY_KEY_S1': 'short',
+        },
+      );
+      expect(found.map((i) => i.message), [
+        contains('keys v2 '),
+        contains('signingKeys s1 '),
+      ]);
+    });
+
+    test('keys that a hook puts into the given map before the first '
+        'use', () async {
+      final keys = <String, String>{};
+      final signingKeys = <String, String>{};
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final app = Application.configure(basePath: base.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+            'TEOBIEFY_SIGNING_ACTIVE_KID': 's1',
+          })
+          .withTeobiefyProfiles(keys: keys, signingKeys: signingKeys)
+          .withBindings((_) {
+            keys['v1'] = _php.key;
+            signingKeys['s1'] = _php.signingKey;
+          })
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      keys['v1'] = _php.key;
+      signingKeys['s1'] = _php.signingKey;
+      final profiles = app.container.make<TeobiefyProfiles>();
+      expect(profiles.encryption.active().$1, 'v1');
+      expect(profiles.signing.active().$1, 's1');
+    });
+
+    test('the keys that were checked are in use, whatever becomes of the map '
+        'that keysFromEnv gave', () async {
+      final given = {'v1': _php.key};
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final app = Application.configure(basePath: base.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v1',
+          })
+          .withTeobiefyProfiles(keysFromEnv: (_) => given)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      given.clear();
+      final profiles = app.container.make<TeobiefyProfiles>();
+      expect(profiles.encryption.active().$1, 'v1');
+    });
+
+    test('keys of .env, by id, beside those given in code', () async {
+      final calls = <String>[];
+      ApplicationBuilder setup(ApplicationBuilder builder) =>
+          builder.withTeobiefyProfiles(
+            keys: {'v1': _php.key},
+            keysFromEnv: (env) {
+              calls.add('keys');
+              return {'v2': env.string('TEOBIEFY_ENCRYPTION_KEY_V2')};
+            },
+            signingKeysFromEnv: (env) {
+              calls.add('signing keys');
+              return {'s1': env.string('TEOBIEFY_SIGNING_KEY_S1')};
+            },
+          );
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      addTearDown(() => base.deleteSync(recursive: true));
+      File('${base.path}/.env').writeAsStringSync(
+        'APP_ENV=testing\n'
+        'DB_DATABASE=:memory:\n'
+        'TEOBIEFY_ENCRYPTION_ACTIVE_KID=v2\n'
+        'TEOBIEFY_ENCRYPTION_KEY_V2=${_php.key}\n'
+        'TEOBIEFY_SIGNING_ACTIVE_KID=s1\n'
+        'TEOBIEFY_SIGNING_KEY_S1=${_php.signingKey}\n',
+      );
+      final app = setup(Application.configure(basePath: base.path)).create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final profiles = app.container.make<TeobiefyProfiles>();
+      expect(profiles.encryption.active().$1, 'v2');
+      expect(profiles.signing.active().$1, 's1');
+      expect(
+        profiles.encryption.resolve('v1'),
+        TeobiefyKeyRing.decodeMaterial(_php.key),
+        reason: 'for the bodies written before v2',
+      );
+      expect(calls, [
+        'keys',
+        'signing keys',
+      ], reason: 'what is checked is used');
+
+      // One that is missing stops the boot, by its name.
+      File('${base.path}/.env').deleteSync();
+      final without = setup(
+        Application.configure(basePath: base.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'}),
+      ).create();
+      await expectLater(
+        without.boot(),
+        throwsA(predicate((e) => '$e'.contains('TEOBIEFY_ENCRYPTION_KEY_V2'))),
+      );
+    });
+
     test('nothing to say: an id of a key, the single key, no keys', () async {
       expect(
         await issues((b) => b.withTeobiefyProfiles(keys: keys), {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -79,6 +80,19 @@ final class _Still implements QueueDriver {
   Object? noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
 }
+
+/// What Laravel 12 stores for a job of its own.
+String _laravel(String uuid) => jsonEncode({
+  'uuid': uuid,
+  'displayName': r'App\Jobs\SendInvoice',
+  'job': r'Illuminate\Queue\CallQueuedHandler@call',
+  'maxTries': null,
+  'timeout': null,
+  'data': {
+    'commandName': r'App\Jobs\SendInvoice',
+    'command': r'O:20:"App\Jobs\SendInvoice":0:{}',
+  },
+});
 
 /// `queue:retry` before and after it moved onto `QueueManager.retryFailed`
 /// (Blueprint #134 H4a): the same lines, the same jobs pushed back.
@@ -233,6 +247,90 @@ void main() {
     );
     expect('${errors.buffer}', contains('[uuid-0] is still in the queue'));
     expect('${errors.buffer}', isNot(contains('cannot be read')));
+    expect(await counts(), (1, 2));
+  });
+
+  test("a job of Laravel's on a connection that is not shared is told with the "
+      'command that retries it, stays in failed_jobs and does not keep the '
+      'others: exit 1', () async {
+    final app = retryApp();
+    await app.boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'sqs',
+        queue: 'mail',
+        payload: _laravel('uuid-l'),
+        exception: 'RuntimeException',
+      ),
+    );
+    await app.shutdown();
+    const told =
+        "The job [uuid-l] is Laravel's, and the queue connection [sqs] is not "
+        'one that both applications work. Retry it with '
+        '`php artisan queue:retry uuid-l`.\n';
+    // ignore: close_sinks (stderr of the zone, never opened)
+    final errors = _Capture();
+    final (code, text) = await IOOverrides.runZoned(
+      () => retry(['uuid-l', 'uuid-a']),
+      stderr: () => errors,
+    );
+    expect(code, 1);
+    expect(
+      text,
+      'The failed job [uuid-a] has been pushed back onto the queue.\n',
+    );
+    expect('${errors.buffer}', told);
+    errors.buffer.clear();
+
+    final (all, allText) = await IOOverrides.runZoned(
+      () => retry(['all']),
+      stderr: () => errors,
+    );
+    expect(all, 1);
+    expect(
+      allText,
+      'The failed job [uuid-b] has been pushed back onto the queue.\n',
+    );
+    expect('${errors.buffer}', told);
+    expect(await counts(), (1, 2));
+  });
+
+  test('a job on a queue connection that is not defined here is named, stays '
+      'in failed_jobs and does not keep the others: exit 1', () async {
+    final app = retryApp();
+    await app.boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'gone',
+        queue: 'mail',
+        payload: JobPayload.forJob(const Note(), uuid: 'uuid-g').encode(),
+        exception: 'StateError: boom',
+      ),
+    );
+    await app.shutdown();
+    for (final (args, other) in [
+      (['uuid-g', 'uuid-a'], 'uuid-a'),
+      (['all'], 'uuid-b'),
+    ]) {
+      // ignore: close_sinks (stderr of the zone, never opened)
+      final errors = _Capture();
+      final (code, text) = await IOOverrides.runZoned(
+        () => retry(args),
+        stderr: () => errors,
+      );
+      expect(code, 1);
+      expect(
+        text,
+        'The failed job [$other] has been pushed back onto the queue.\n',
+      );
+      expect(
+        '${errors.buffer}',
+        allOf(
+          startsWith('The failed job [uuid-g] '),
+          contains('stays in failed_jobs: Queue connection [gone] is not'),
+        ),
+      );
+    }
     expect(await counts(), (1, 2));
   });
 

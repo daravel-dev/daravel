@@ -144,7 +144,8 @@ void main() {
 
   test('the sweep leaves dotfiles alone, as Laravel ignores them', () async {
     final keep = File(p.join(dir.path, '.gitignore'))..writeAsStringSync('*');
-    final session = File(p.join(dir.path, 'old'))..writeAsStringSync('a:0:{}');
+    final session = File(p.join(dir.path, 'old'.padRight(40, '0')))
+      ..writeAsStringSync('a:0:{}');
     final past = DateTime.now().subtract(const Duration(days: 2));
     keep.setLastModifiedSync(past);
     session.setLastModifiedSync(past);

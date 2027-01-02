@@ -1232,8 +1232,21 @@ final class EnumCast<E extends Enum> extends Cast {
     return null;
   }
 
+  /// The name of an enum value. What is no name of [values] is an
+  /// [ArgumentError], as it is a `ValueError` in Laravel: it would be stored,
+  /// and read as null from then on.
   @override
-  Object? set(Object? value) => value is Enum ? value.name : value;
+  Object? set(Object? value) {
+    final name = value is Enum ? value.name : value;
+    if (name != null && !values.any((known) => known.name == name)) {
+      throw ArgumentError.value(
+        name,
+        'value',
+        'not one of $E: ${values.map((known) => known.name).join(', ')}',
+      );
+    }
+    return name;
+  }
 }
 
 /// A cast with your own conversion: [CustomCast.new] takes a function

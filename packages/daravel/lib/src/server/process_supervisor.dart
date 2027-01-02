@@ -5,8 +5,10 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../foundation/safe_directories.dart';
 import '../http/server_engine.dart';
 import '../logging/logger.dart';
+import '../logging/std_file.dart';
 import 'crash_window.dart';
 import 'memory_watch.dart';
 import 'ready_timeout.dart';
@@ -195,6 +197,21 @@ final class ProcessSupervisor {
   /// Where `serve:swap` reads how a [swap] ended; null when nobody can ask.
   @internal
   SwapReport? report;
+
+  /// The server that has the [report] of this one ([runningServer]).
+  @internal
+  Future<RunningServer?> Function()? holder;
+
+  /// The servers of this application that run here ([runningServers]).
+  @internal
+  Future<List<RunningServer>> Function()? servers;
+
+  /// Opens [report] where another server had it at first; null while one has it.
+  @internal
+  Future<SwapReport?> Function()? takeReport;
+
+  /// The next try of [_takeLater], which [stop] ends.
+  Timer? _asking;
 
   /// Whether `SIGHUP` starts a [swap]: with a terminal it stops the server.
   bool _hangupSwaps = true;
@@ -452,11 +469,7 @@ final class ProcessSupervisor {
       'Proxy upstream:\n${upstreamBlock()}',
     );
     _memory.start();
-    report?.serving(
-      hangupSwaps: _hangupSwaps,
-      ports: ports,
-      program: _executable,
-    );
+    _tellServing();
   }
 
   /// Starts, waits for the children and returns the exit code. When
@@ -477,33 +490,162 @@ final class ProcessSupervisor {
   /// accepts there before a child runs is another program, which [_waitReady]
   /// would take for the child. One that is stopping may still let go of them;
   /// a [StateError] when it does not within [_portsAllowance].
+  ///
+  /// The server that has the [report] of this one is asked itself, whatever
+  /// its ports are: they are others since a swap, or with another number of
+  /// processes, and nobody listens there while a process is started again.
+  /// This one was started a second time by mistake when that one does not stop:
+  /// a [StateError] at once. When it stops, its ports are waited for too.
   Future<void> _waitForPorts() async {
     final allowed = _atMost(_portsAllowance, options.readyTimeout);
     final watch = Stopwatch()..start();
     var told = false;
     while (!_stopping) {
-      final taken = await Future.wait([
-        for (final port in ports)
+      // Read once for each look.
+      final before = report == null ? _refuseBeside(await _holder()) : null;
+      final asked = {...ports, ...?before?.ports}.toList();
+      final accepts = await Future.wait([
+        for (final port in asked)
           _accepts(port, within: const Duration(milliseconds: 500)),
       ]);
-      final index = taken.indexOf(true);
-      if (index < 0) {
+      final taken = [
+        for (final (i, port) in asked.indexed)
+          if (accepts[i]) port,
+      ];
+      if (taken.isEmpty) {
+        if (takeReport case final take? when report == null) {
+          SwapReport? opened;
+          try {
+            opened = await take();
+          } on FileSystemException {
+            // It serves without it, and asks again.
+          }
+          if (_stopping) {
+            return await opened?.close();
+          }
+          report = opened;
+          if (opened == null) {
+            _refuseBeside(await _holder());
+            _takeLater(take);
+          }
+        }
         return;
       }
-      final why = 'another program listens on port ${portOf(index)}';
-      if (watch.elapsed >= allowed) {
-        throw StateError('Process $index could not be started: $why.');
-      }
-      if (!told) {
+      final isLate = watch.elapsed >= allowed;
+      if (isLate || !told) {
+        // Read for the words only: one with another APP_PORT may let go of it
+        // as well, at the end of its swap.
+        final owner = (await servers?.call() ?? const <RunningServer>[])
+            .where(
+              (server) => server.pid != pid && server.ports.any(taken.contains),
+            )
+            .firstOrNull;
+        final port = owner?.ports.firstWhere(taken.contains) ?? taken.first;
+        final why =
+            '${owner == null ? 'another program' : 'the server of this '
+                      'application with pid ${owner.pid} and '
+                      'APP_PORT=${owner.appPort}'} listens on port $port';
+        if (isLate) {
+          throw StateError('The server could not be started: $why.');
+        }
         told = true;
         logger.warning(
-          'Process $index is not started yet: $why. Waiting up to '
+          'The server is not started yet: $why. Waiting up to '
           '${readyTimeoutText(allowed)} for it to end.',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
+
+  /// Takes the [report] once nobody has it any more. The server before this one
+  /// has let go of its ports, but may be at its last requests for as long as
+  /// its shutdown takes, and this one serves meanwhile. Another start may come
+  /// first then, and has it until it fails for the ports of this one.
+  ///
+  /// What cannot be read, or has a holder that tells nothing of itself, is
+  /// [warned] of once and asked for every minute from then on: a disk that was
+  /// away comes back.
+  void _takeLater(
+    Future<SwapReport?> Function() take, {
+    Duration after = const Duration(seconds: 1),
+    bool told = true,
+    bool warned = false,
+  }) {
+    if (_stopping || report != null) {
+      return;
+    }
+    _asking = Timer(after, () async {
+      var tells = false;
+      Object? why;
+      try {
+        if (await take() case final taken?) {
+          if (_stopping) {
+            return await taken.close();
+          }
+          report = taken;
+          if (_started) {
+            _tellServing();
+            if (_swapping) {
+              taken.swapping();
+            }
+          }
+          return;
+        }
+        // None at one look may have been the end of one, before the next.
+        tells = await _holder() != null;
+        if (!told && !tells) {
+          why = 'a server that tells nothing of itself has it';
+        }
+      } on Object catch (error) {
+        why = error;
+      }
+      if (why != null && !warned) {
+        // It serves without it.
+        logger.warning(
+          '`serve:swap` cannot ask this server for a swap, for it has no '
+          'report: $why. It is asked for again every minute',
+        );
+      }
+      _takeLater(
+        take,
+        after: Duration(seconds: why == null ? 1 : 60),
+        told: tells,
+        warned: warned || why != null,
+      );
+    });
+  }
+
+  void _tellServing() => report?.serving(
+    hangupSwaps: _hangupSwaps,
+    ports: ports,
+    program: _executable,
+  );
+
+  /// [holder], but for one that has the pid of this process: that is one in
+  /// another container, whose ports are not those of this one.
+  Future<RunningServer?> _holder() async {
+    final one = await holder?.call();
+    return one?.pid == pid ? null : one;
+  }
+
+  /// [one], which has the [report] of this server, when there is none or it is
+  /// stopping; a [StateError] when it goes on.
+  RunningServer? _refuseBeside(RunningServer? one) {
+    if (one == null || one.stops) {
+      return one;
+    }
+    throw StateError(
+      'The server could not be started: the server of this application with '
+      'pid ${one.pid} '
+      '${one.ports.isEmpty ? 'is starting' : 'serves on ${_inWords(one.ports)}'}'
+      '. Stop that one first, or give it a new release with `serve:swap`.',
+    );
+  }
+
+  static String _inWords(List<int> ports) => ports.length == 1
+      ? 'port ${ports.single}'
+      : 'ports ${ports.first}-${ports.last}';
 
   /// How long a server that ends may take to let go of its ports.
   static const Duration _portsAllowance = Duration(seconds: 10);
@@ -590,14 +732,34 @@ final class ProcessSupervisor {
     _starting.remove(port);
     _uptime[process] = Stopwatch()..start();
     // Logs go where this process's go; stdin stays open as the lifeline.
-    process.stdout.listen(stdout.add, onError: (Object _) {});
-    process.stderr.listen(stderr.add, onError: (Object _) {});
+    // When nobody reads those any more the lines are lost, not the server.
+    stdout.done.ignore();
+    stderr.done.ignore();
+    // Another stdout in this zone is given as it is.
+    final (out, err) = overridesIo ? (null, null) : (StdFile.out, StdFile.err);
+    process.stdout.listen(_adder(stdout, out), onError: (Object _) {});
+    process.stderr.listen(_adder(stderr, err), onError: (Object _) {});
     logger.info(
       'Process $index (pid ${process.pid}) on port $port'
       '${generation == 0 ? '' : ', generation $generation'}',
     );
     return process;
   }
+
+  /// Writes to [std], which is [file] if it is one.
+  static void Function(List<int>) _adder(Stdout std, StdFile? file) =>
+      file == null
+      ? std.add
+      : (bytes) {
+          try {
+            file.write(
+              bytes,
+              tell: file == StdFile.out ? LogLineQueue.addToStderr : null,
+            );
+          } on FileSystemException {
+            // Lost; the next ones are written once they can be.
+          }
+        };
 
   /// Completes [done] once stopping and no child runs or is starting.
   void _finishIfStopped() {
@@ -1037,6 +1199,7 @@ final class ProcessSupervisor {
     report?.stopping();
     _memory.stop();
     // A timer left would keep the program running after [done].
+    _asking?.cancel();
     for (final timer in _restarts) {
       timer.cancel();
     }

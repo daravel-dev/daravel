@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -5,7 +6,7 @@ import 'package:daravel/src/database/query/write_texts.dart';
 import 'package:test/test.dart';
 
 /// Quotes with brackets, and says it is SQLite's dialect.
-final class _Bracketed extends QueryGrammar {
+class _Bracketed extends QueryGrammar {
   @override
   SqlDialect get dialect => .sqlite;
   @override
@@ -18,6 +19,19 @@ final class _Bracketed extends QueryGrammar {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Writes its inserts in its own way.
+final class _WithHint extends _Bracketed {
+  @override
+  CompiledQuery compileInsert(
+    String table,
+    List<Map<String, Object?>> rows, {
+    bool ignore = false,
+  }) {
+    final plain = super.compileInsert(table, rows, ignore: ignore);
+    return CompiledQuery('/* mine */ ${plain.sql}', plain.bindings);
+  }
+}
+
 QueryAst _where(
   String table,
   List<WhereClause> wheres, [
@@ -26,6 +40,19 @@ QueryAst _where(
   final query = QueryAst(table)..wheres.addAll(wheres);
   change?.call(query);
   return query;
+}
+
+/// A row that counts how often its values are gone through.
+final class _Counted extends MapView<String, Object?> {
+  _Counted(super.map);
+
+  int passes = 0;
+
+  @override
+  void forEach(void Function(String key, Object? value) action) {
+    passes++;
+    super.forEach(action);
+  }
 }
 
 typedef _Write = CompiledQuery Function(QueryGrammar grammar);
@@ -170,6 +197,18 @@ Map<String, _Write> _writes() {
 }
 
 void main() {
+  test('a row with SQL among its values is looked at once for its key', () {
+    final row = _Counted({'a': RawExpression('now()'), 'b': 1});
+    final insert = QueryGrammar.forDialect(.postgres)
+        .compileInsertGetId('t', row, 'id');
+    expect(
+      insert.sql,
+      r'INSERT INTO "t" ("a", "b") VALUES (now(), $1) RETURNING "id"',
+    );
+    expect(insert.bindings, [1]);
+    expect(row.passes, 1);
+  });
+
   setUp(WriteTexts.clear);
 
   final grammars = <String, QueryGrammar>{
@@ -314,6 +353,17 @@ void main() {
       'INSERT INTO "t" ("a") VALUES (?) RETURNING "t"."id"',
     );
     expect(insert(custom), 'INSERT INTO [t] ([a]) VALUES (@p1) RETURNING [id]');
+  });
+
+  test('a grammar of the application that writes its inserts itself does so '
+      'for one that gives back its key', () {
+    for (final value in [1, RawExpression('now()')]) {
+      final row = {'a': value};
+      final insert = _WithHint().compileInsertGetId('t', row, 'id');
+      final plain = _Bracketed().compileInsertGetId('t', row, 'id');
+      expect(insert.sql, '/* mine */ ${plain.sql}');
+      expect(insert.bindings, plain.bindings);
+    }
   });
 
   test('nor does a grammar under the name of another dialect', () {

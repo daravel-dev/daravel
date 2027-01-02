@@ -512,6 +512,7 @@ sections:
       - { php: "php artisan queue:pause database:default / queue:continue", dart: "dartisan queue:pause database:default / queue:continue", symbol: QueueManager.pause }
       - { php: "public $maxExceptions = 3;", dart: "int? get maxExceptions => 3;", symbol: Job.maxExceptions }
       - { php: "php artisan queue:work --memory=128", dart: "dartisan queue:work --memory=128", symbol: WorkerOptions.memory }
+      - { php: "php artisan queue:work --force", dart: "dartisan queue:work --force", symbol: WorkerOptions.force, note: "Takes jobs while the application is down; without it a worker waits for `up`. A Horizon supervisor has `force: true`." }
       - { php: "(none)", dart: ".withEmbeddedWorker('indexer', (app, control) async {...}); dartisan serve --embed-worker=indexer", symbol: ApplicationBuilder.withEmbeddedWorker, note: "Daravel-only: an isolate of a package or the application beside the HTTP server, with the queue worker's respawn and stop (daravel_horizon's supervisor)." }
       - { php: "(none)", dart: ".withCoordinatorService(MyService.new)", symbol: ApplicationBuilder.withCoordinatorService, note: "Daravel-only: process-wide state every worker isolate reaches, in every topology." }
       - { php: "class SendEmail implements ShouldQueue", dart: "final class SendEmail extends Job", symbol: Job }
@@ -524,6 +525,7 @@ sections:
       - { php: "->lastDayOfMonth('15:00')", dart: ".lastDayOfMonth('15:00')", symbol: ScheduledTask.lastDayOfMonth, note: "The cron day `L`, looked up in each month; Laravel puts the last day of the current month into the expression." }
       - { php: "->days([0, 3]) / tuesdays() / saturdays()", dart: ".days([0, 3]) / .tuesdays() / .saturdays()", symbol: ScheduledTask.days, note: "A list of numbers; Laravel also takes '1-5' and separate arguments." }
       - { php: "->withoutOverlapping() / onOneServer()", dart: ".withoutOverlapping() / .onOneServer()", symbol: ScheduledTask.withoutOverlapping }
+      - { php: "->evenInMaintenanceMode()", dart: ".evenInMaintenanceMode()", symbol: ScheduledTask.evenInMaintenanceMode, note: "Every other due task is skipped while the application is down." }
       - { php: "->everyTenSeconds() / everySecond()", dart: ".everyTenSeconds() / .everySecond()", symbol: ScheduledTask.everySeconds, note: "Ticks on fixed seconds of the minute; a tick still running is skipped." }
       - { php: "->timezone('America/New_York')", dart: ".timezone('America/New_York')", symbol: ScheduledTask.timezone }
       - { php: "config('app.schedule_timezone')", dart: "SCHEDULE_TIMEZONE", symbol: Schedule.timezone, note: "No fallback to APP_TIMEZONE in 1.x (doctor warns)." }

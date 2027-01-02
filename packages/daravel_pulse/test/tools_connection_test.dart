@@ -181,6 +181,8 @@ void _tests(String? url) {
       test(
         'db:transfer makes nothing on a connection it was not given',
         () async {
+          // Nobody has made a table there: the source is empty, and is there.
+          expect(await _at(main, _tablesOf), isEmpty);
           final target = await database();
           final (code, out) = await run(DbTransferCommand(app(how)), [
             '--from=main',

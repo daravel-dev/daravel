@@ -919,17 +919,45 @@ databases.
   later rows (a category whose parent comes after it) or tables that
   reference each other copy too. Their definitions are restored before
   the commit.
-- **Values.** `0`/`1` become booleans on PostgreSQL. A JSON document, a time,
+- **Values.** `0`/`1` become booleans on PostgreSQL, and a text that it takes
+  for one (`on`, `no`); any other is refused. A JSON document, a time,
   an interval or a range of PostgreSQL arrives as the text that PostgreSQL
   shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
   and MySQL, with the fraction of the second that the column keeps (since
-  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`. The other
+  digits are cut, not rounded, on PostgreSQL too (since 1.38.0).
+- **What the target cannot hold.** A value that the target refuses ends the
+  copy, and the target stays as it was. Where a database would change one and
+  say nothing, the command does (since 1.38.0):
+
+  | Target | Value | What happens |
+  | :-- | :-- | :-- |
+  | SQLite | a number of more than about 15 digits in a `decimal()` column | the nearest one is written, and a note counts them |
+  | SQLite | `NaN` of PostgreSQL | `NULL`, and a note counts them |
+  | any | a date of MySQL without a month or a day (`0000-00-00`) | `NULL`, as Daravel reads it, and a note counts them |
+  | MySQL | `1.5` for a whole number, an infinity | refused |
+  | PostgreSQL | a text with U+0000 | refused |
+
+  These are not told: digits behind the point that a `decimal(8, 2)` does not
+  have are rounded by PostgreSQL and MySQL, and a column of single precision
+  keeps about 7 digits; a `date` column takes the day alone; `-0.0` is `0.0` on
+  SQLite; `jsonb()` and the JSON of MySQL put keys in another order and keep the
+  last of two with one name, and MySQL holds a number in JSON as a double.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column
   of the source is read like any other, so its values reach a plain column
   of the target.
-- **Ids.** Rows keep their primary keys. PostgreSQL sequences (of
+- **Ids.** Rows keep their primary keys, and the next row gets the id that it
+  would have had in the source: one that was given to a row that is gone now is
+  not given again (since 1.38.0), where the source remembers it, as SQLite does
+  for `AUTOINCREMENT` (`id()`) and PostgreSQL for a role that may read the
+  sequence. On MySQL that takes an `ALTER TABLE ... AUTO_INCREMENT`, which no
+  transaction gives back: where the last rows of the source are deleted ones it
+  runs before the first row, so a copy that fails later leaves the tables empty
+  with the higher number, and it runs after the copy where the number has to come
+  down. It waits until nobody reads the table in a transaction. A note says where
+  it could not be run. PostgreSQL sequences (of
   `serial` and identity columns) continue after the highest copied id, so
   the next insert does not collide; on an empty table at the sequence's
   own start (`START WITH 1000`), and a descending sequence below the
@@ -937,9 +965,9 @@ databases.
   `MINVALUE`) leave it at its start too. The sequences move with
   `ALTER SEQUENCE ... RESTART`, which a failed transfer rolls back with
   the rows; the role of `--to` must own them
-  ([below](#postgresql-sequences-at-a-cutover)). Copied ids that reach the end
-  of a sequence (its `MAXVALUE`) leave it no next id: the transfer stops and
-  changes nothing. One thing a failed transfer does not give back: the numbers
+  ([below](#postgresql-sequences-at-a-cutover)). Ids that reach the end of a
+  sequence (its `MAXVALUE`), also one whose row is gone, leave it no next id: the
+  transfer stops and changes nothing. One thing a failed transfer does not give back: the numbers
   that a `serial` or identity column took for the copied rows because the
   source has no such column. PostgreSQL never takes a number back, so the next
   row gets a higher one.
@@ -953,15 +981,35 @@ databases.
   on another database. `--tables=users,posts` limits the copy.
   `--truncate` stops when it would delete or change rows of a table that is
   not copied, through a foreign key with `ON DELETE CASCADE`, `SET NULL` or
-  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. On
-  PostgreSQL others can write to the tables that it empties only after the
-  copy has ended. A source and a target that are one database are refused,
+  `SET DEFAULT` (since 1.37.0): copy that table too, or empty it yourself. Others
+  can write to the tables of the target only after the copy has ended; on MySQL
+  and MariaDB, which have no such lock, a row that came meanwhile ends the copy
+  with an error (since 1.38.0), and nothing is copied. A source and a target that are one database are refused,
   also by another path of the SQLite file or as `localhost` and `127.0.0.1`; two host names of one
   server, or its socket and its port, are not known as one.
-- **A source in use.** Each chunk is a query of its own, not one snapshot:
-  rows that are written to the source while it is copied may be missing in the
-  target, and on MySQL a row may arrive without the one it refers to. Stop the
-  application and its workers first (`dartisan down` stops requests only).
+- **A source in use.** All tables are read in one transaction, as they were
+  when the copy began (since 1.38.0), as `pg_dump` and `mysqldump
+  --single-transaction` do: no row arrives without the one it refers to, and the
+  application goes on writing meanwhile. What it writes after the start is not in
+  the target. For a cutover stop it first: `dartisan down` stops requests, queue
+  workers and scheduled tasks, but not what is running already. On MySQL and
+  MariaDB this holds for tables of InnoDB; one of MyISAM is read as it is at
+  that moment.
+
+  A copy that takes long costs the source something until it ends. PostgreSQL
+  cannot clear away rows that were changed or deleted since, so busy tables
+  grow; MySQL keeps the old versions of the rows, and SQLite its `-wal` file,
+  which grows by what is written. (A SQLite file is in WAL mode from the first
+  time that Daravel opens it. Where it cannot be, as on some network drives,
+  whoever writes to it waits until the copy has ended, or fails with
+  `database is locked`; the command says so.) On PostgreSQL a migration or a
+  `TRUNCATE` of a table that is copied waits for the end of the copy, and
+  every query of that table waits behind it. So it is on MySQL once the table
+  was read; before that it goes through and ends the copy with an error. Do
+  not migrate the source meanwhile. A source connection that is lost ends the
+  copy, and the rows of the target stay as they were; an
+  `idle_in_transaction_session_timeout` of PostgreSQL has to be longer than
+  one chunk takes to write.
 
 ### PostgreSQL sequences at a cutover
 
@@ -984,7 +1032,7 @@ must do with it depends on where the rows are:
   ```
 
 - **Copied with `db:transfer`**: it moves each sequence behind the highest
-  copied id. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
+  id that was copied or given in the source. That is `ALTER SEQUENCE ... RESTART`, for which PostgreSQL asks
   for the owner of the sequence; `UPDATE` on it, enough for `setval`, is not
   enough here ("must be owner of sequence", and nothing is copied). Run the
   transfer as the role that owns the tables, or as a member of it
@@ -1585,6 +1633,33 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 `db:seed`. Each migration runs in a transaction with its `migrations`
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
+
+`migrate:rollback` takes back the last batch, with `--step=N` the last N
+migrations, and `migrate:reset` all of them. `--step` begins with the last batch
+and goes by name within it, as in Laravel. A table goes with its rows then, also
+`users`. Two things stay:
+
+- **A recorded migration that is not in `withMigrations()`**, such as one of a
+  Laravel application on the same database. The command names it on stderr
+  (`Migration not found`) and goes on with the next.
+- **A table that may be Laravel's**: `personal_access_tokens`, `features`,
+  `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, `notifications`,
+  `sessions`, `activity_log` and `media`. It goes only when it is empty and
+  `migrations` holds no other migration that makes it by its name, such as Laravel's
+  `..._create_jobs_table`: Laravel would not make it again. Otherwise stderr
+  has the statement that drops it. `sessions` stays in a project of `dartisan
+  new` too, whose `create_users_table` has the name of the one that makes it in
+  Laravel. The next `migrate` keeps such a table.
+
+`Schema.drop` and `dropIfExists` are refused on PostgreSQL while a view or a foreign key
+of another table needs the table, as in Laravel. A rollback that meets one changes
+nothing, unless its migration runs outside a transaction (`withinTransaction => false`):
+what it did before stays done then. Drop that first, or write `DROP TABLE ... CASCADE`
+yourself.
+
+`migrate:fresh` drops every table, those of a Laravel application in the same database
+too. On PostgreSQL it drops all or none, and what needs them (views) with them; a table
+named `spatial_ref_sys`, which is PostGIS's, stays.
 
 On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
 and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, and no
@@ -2708,6 +2783,12 @@ MySQL, as in Laravel; SQLite creates it.
 (`{'address': {'city': 'Bandung'}}`), on SQLite too. A row whose column or path
 is `NULL` matches neither it nor its negation (`not: true`).
 
+Without a cast, a JSON column of PostgreSQL reads as the map or list it holds,
+and a client gets it so; on SQLite, MySQL and MariaDB it is the text, as it is
+in Laravel on every database. `Cast.json` on the model makes it a map or list
+everywhere. A `DOUBLE` of PostgreSQL is a number here, and in Laravel a text
+(`"1.5"`) before PHP 8.4.
+
 A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
 `upsert` and bindings, so the same line stores the same thing on SQLite in
 tests and on MySQL in production:
@@ -3030,7 +3111,8 @@ takes its name with it.
   `DB.afterCommit`, a job that is queued then, or saving the database session of a
   request other than a `GET`.
 - **A job** that meets it fails its attempt like with any other error. A worker
-  that cannot fetch a job waits and counts nothing.
+  that cannot fetch a job waits and counts nothing. It waits after such a job
+  as well ([Background](background.md#attempts-timeouts-and-retry_after)).
 
 `on QueryException` catches it too. Name it first to do something else, such as
 show what a cache still holds. A driver of your own implements
@@ -3569,9 +3651,11 @@ Over a join without a `select()` a column name, `sum('item_id')` or
 them; other raw SQL finds the columns of the query's own table alone, so select
 what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
+A `limit()` or `offset()` of any other query is left out of an aggregate;
+Laravel sends it along, so `offset(5).count()` is `0` there.
 After `groupBy()` alone, `count()` is the count of the first group, as in
-Laravel; the number of groups is `(await query.get()).length`, or the total
-of a page.
+Laravel, but without the `orderBy()` that Laravel keeps in it; the number of
+groups is `(await query.get()).length`, or the total of a page.
 
 For a read endpoint that serves raw columns, return
 `DB.table('users').orderBy('id').paginateJson(columns: ['id', 'name'])`.
@@ -3621,9 +3705,11 @@ and the walk ends.
 conditions) after the query's conditions, and put those in parentheses
 first when they are joined by `orWhere` (or another `or*` method):
 `(a OR b) AND id > ?`, so every page continues after the previous one.
-Laravel adds the bound after them as they are. An `OR` written inside raw
-SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
-repeat pages.
+Laravel 12 adds the bound after them as they are, and a walk by cursor can
+then get the same page again and again; Laravel 13.50 puts them in
+parentheses for `cursorPaginate()` too. An `OR` written inside raw SQL
+(`whereRaw`) cannot be seen: write it in parentheses, or the walk can repeat
+pages.
 
 `chunkById()` reads the value to go on from in the last row of each page. A
 query that does not select the column, or a last row with `NULL` in it, is a

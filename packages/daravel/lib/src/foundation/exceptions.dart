@@ -22,12 +22,14 @@ abstract class DaravelException implements Exception {
 /// [error] that a command threw: `Error: ` and one line for a framework
 /// error (a [DaravelException]: configuration, a refused command), a query
 /// that failed (`QueryException`: no such table, no server), a [StateError],
-/// an [ArgumentError] or a [TimeoutException], followed by
+/// an [ArgumentError], a [TimeoutException] or a [SocketException] (the port
+/// of a server is taken), followed by
 /// [stackTrace] when [args] hold `--verbose` or `DARAVEL_DEBUG` is `true`
 /// (in any case) in [environment] (default: the process's own). Null means
 /// the error is not reported this way: it keeps its stack trace and the
-/// VM's exit code. `DartisanRunner.execute` and the `dartisan` of
-/// `daravel_test` use it, so a test sees what the terminal shows.
+/// VM's exit code. `DartisanRunner.execute`, `Application.serveWith` with
+/// the arguments of `bin/server.dart`, and the `dartisan` of `daravel_test`
+/// use it, so a test sees what the terminal shows.
 String? commandFailureReport(
   Object error,
   StackTrace stackTrace,
@@ -39,7 +41,8 @@ String? commandFailureReport(
     OneLineError(:final message) => message,
     TimeoutException(:final message) => message ?? '$error',
     StateError() ||
-    ArgumentError() => '$error'.replaceFirst(RegExp(r'^\w+: '), ''),
+    ArgumentError() ||
+    SocketException() => '$error'.replaceFirst(RegExp(r'^\w+: '), ''),
     _ => null,
   };
   if (message == null) {

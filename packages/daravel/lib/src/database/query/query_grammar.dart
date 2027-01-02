@@ -283,7 +283,7 @@ abstract class QueryGrammar {
     if (text == '*') {
       return text;
     }
-    if (_isIdentifier(text)) {
+    if (isIdentifier(text)) {
       return '$quoteOpen$text$quoteClose';
     }
     final alias = _alias.firstMatch(text);
@@ -430,9 +430,10 @@ abstract class QueryGrammar {
     return buffer.toString();
   }
 
-  // The same ASCII rule for bare names, aliases and qualified parts.
-  // Only the first character excludes digits.
-  static bool _isIdentifier(String text) {
+  /// The same ASCII rule for bare names, aliases and qualified parts.
+  /// Only the first character excludes digits.
+  @internal
+  static bool isIdentifier(String text) {
     if (text.isEmpty) {
       return false;
     }
@@ -451,7 +452,7 @@ abstract class QueryGrammar {
 
   String _quote(String part) {
     final trimmed = part.trim();
-    if (!_isIdentifier(trimmed)) {
+    if (!isIdentifier(trimmed)) {
       throw ArgumentError.value(part, 'identifier', 'Invalid SQL identifier');
     }
     return '$quoteOpen$trimmed$quoteClose';
@@ -605,7 +606,7 @@ abstract class QueryGrammar {
   /// written, numbered per parent by the names they have, those of each
   /// parent numbered past the group's offset and up to its offset + limit
   /// kept, in the order of their number (Laravel's `compileGroupLimit`).
-  /// The query's own limit and offset are the group's (`getPerParent`
+  /// The query's own limit and offset are the group's (`readPerParent`
   /// moves them there), so it has none of its own left.
   ///
   /// Numbered over the rows rather than beside the selection: a window
@@ -1102,16 +1103,19 @@ abstract class QueryGrammar {
     if (rows.isEmpty) {
       throw ArgumentError('insert() requires at least one row.');
     }
-    if (_texts case final texts?
-        when !ignore && rows.length == 1 && WriteTexts.haveNoSql(rows.first)) {
-      final sql = texts.insert(
-        table,
-        rows.first,
-        null,
-        () => _compileInsert(table, rows, ignore: false).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...rows.first.values]);
+    if (_texts case final texts? when !ignore && rows.length == 1) {
+      final row = rows.first;
+      final columns = List.filled(row.length, '');
+      if (WriteTexts.bindingsOf(row, columns) case final bindings?) {
+        final sql = texts.insert(
+          table,
+          columns,
+          null,
+          () => _compileInsert(table, rows, ignore: false).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
     return _compileInsert(table, rows, ignore: ignore);
@@ -1152,24 +1156,33 @@ abstract class QueryGrammar {
     Map<String, Object?> row,
     String idColumn,
   ) {
-    if (_texts case final texts?
-        when supportsReturning && WriteTexts.haveNoSql(row)) {
-      final sql = texts.insert(
-        table,
-        row,
-        idColumn,
-        () => _returning(
-          _compileInsert(table, [row], ignore: false),
+    if (_texts case final texts? when supportsReturning) {
+      final columns = List.filled(row.length, '');
+      if (WriteTexts.bindingsOf(row, columns) case final bindings?) {
+        final sql = texts.insert(
           table,
+          columns,
           idColumn,
-        ).sql,
-      );
-      if (sql != null) {
-        return CompiledQuery(sql, [...row.values]);
+          () => _returning(
+            _compileInsert(table, [row], ignore: false),
+            table,
+            idColumn,
+          ).sql,
+        );
+        if (sql != null) {
+          return CompiledQuery(sql, bindings);
+        }
       }
     }
-    final base = compileInsert(table, [row]);
-    return supportsReturning ? _returning(base, table, idColumn) : base;
+    if (!supportsReturning) {
+      return compileInsert(table, [row]);
+    }
+    // One with texts was asked for its own just now. Another may write its
+    // inserts in its own way.
+    final insert = _texts == null
+        ? compileInsert(table, [row])
+        : _compileInsert(table, [row], ignore: false);
+    return _returning(insert, table, idColumn);
   }
 
   CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
@@ -1207,17 +1220,21 @@ abstract class QueryGrammar {
   ) {
     final texts = _texts;
     final key = texts == null || locked != null ? null : KeyCondition.of(query);
-    final sql = key == null || values.isEmpty || !WriteTexts.haveNoSql(values)
+    final columns = List.filled(key == null ? 0 : values.length, '');
+    final bindings = columns.isEmpty
+        ? null
+        : WriteTexts.bindingsOf(values, columns, key);
+    final sql = bindings == null
         ? null
         : texts!.update(
             query.table,
-            values,
-            key,
+            columns,
+            key!,
             () => _compileUpdateOf(null, query, values).sql,
           );
     return sql == null
         ? _compileUpdateOf(locked, query, values)
-        : CompiledQuery(sql, [...values.values, key!.value]);
+        : CompiledQuery(sql, bindings!);
   }
 
   CompiledQuery _compileUpdateOf(
@@ -1328,7 +1345,7 @@ abstract class QueryGrammar {
   /// the lock keeps its address until the transaction ends.
   @internal
   CompiledQuery? compileWriteLock(QueryAst query, {required bool delete}) {
-    if (dialect != SqlDialect.postgres || !_narrowed(query)) {
+    if (dialect != SqlDialect.postgres || !isNarrowed(query)) {
       return null;
     }
     _refuseUnwritable(query);
@@ -1353,6 +1370,14 @@ abstract class QueryGrammar {
   /// the selected columns, a `DISTINCT` of every row and the lock of the
   /// rows written (which the write takes itself) do not.
   void _refuseUnwritable(QueryAst query) {
+    // First: what the others advise, to read the keys, has every row here.
+    if (query.wheres.length == 1 && _isEmptyRaw(query.wheres.single)) {
+      throw UnsupportedError(
+        "An update or delete with whereRaw('') as its only condition would be "
+        'of every row, and nothing was written. Give it the condition that was '
+        'meant, or leave the whereRaw() out when every row is.',
+      );
+    }
     final bounded = query.limit != null || query.offset != null;
     final joined = query.joins.isNotEmpty;
     final byAlias = bounded && _ordersByAlias(query);
@@ -1390,6 +1415,11 @@ abstract class QueryGrammar {
       );
     }
   }
+
+  /// A condition without text. Every row is read by it alone, but a write
+  /// would be of every row where one was meant.
+  static bool _isEmptyRaw(WhereClause where) =>
+      where is RawWhere && where.sql.isEmpty;
 
   static final RegExp _aggregate = RegExp(
     r'\b(avg|count|max|min|sum|total|\w+_agg|\w*group_\w+)\s*\(',
@@ -1534,13 +1564,14 @@ abstract class QueryGrammar {
   };
 
   /// Whether an update or a delete of [query] needs more than its wheres.
-  static bool _narrowed(QueryAst query) =>
+  @internal
+  static bool isNarrowed(QueryAst query) =>
       query.joins.isNotEmpty || query.limit != null || query.offset != null;
 
   /// The table an update or a delete of [query] writes; on MySQL with its
   /// joins (Laravel's `compileUpdateWithJoins`, `compileDeleteWithJoins`).
   String _writeTable(QueryAst query, Compilation c) {
-    if (!_narrowed(query)) {
+    if (!isNarrowed(query)) {
       return wrap(query.table);
     }
     return c._taken(() {
@@ -1561,7 +1592,7 @@ abstract class QueryGrammar {
     String lock,
     List<Object?>? locked,
   ) {
-    if (_narrowed(query) && !dialect.isMySqlFamily) {
+    if (isNarrowed(query) && !dialect.isMySqlFamily) {
       final address = _address(query).map(wrap).join(', ');
       if (locked case [final tables, final rows]) {
         return ' WHERE ($address) IN (SELECT * FROM unnest('
@@ -1623,7 +1654,7 @@ abstract class QueryGrammar {
   /// name before the address does. Null for any other write.
   @internal
   CompiledQuery? compileAddressColumns(QueryAst query) {
-    if (dialect != SqlDialect.sqlite || !_narrowed(query)) {
+    if (dialect != SqlDialect.sqlite || !isNarrowed(query)) {
       return null;
     }
     final names = query.table

@@ -331,6 +331,11 @@ final class WriteOutcomeApp {
               '/negative-length-empty',
               (_) => Response(contentLengthOverride: -5),
             )
+            // A middleware that answers without the body it was given.
+            ..get(
+              '/stream-emptied',
+              (_) => _stream(chunks(2, 1024)).withoutBody(),
+            )
             // A file replaced by a smaller one between the moment its
             // length was read and the moment its bytes are.
             // A status without a body that holds a source of each kind.

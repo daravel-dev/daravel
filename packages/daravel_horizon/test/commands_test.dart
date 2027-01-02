@@ -5,7 +5,10 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_horizon/commands.dart';
 import 'package:daravel_horizon/daravel_horizon.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
+
+import '../../daravel/test/support/side_by_side.dart';
+import '../../daravel/test/support/temp_directory.dart';
 
 final String _temp = '${Directory.systemTemp.path}${Platform.pathSeparator}';
 
@@ -17,6 +20,9 @@ final String _temp = '${Directory.systemTemp.path}${Platform.pathSeparator}';
 final String _dbMarker = '${_temp}horizon_cmd_db_$pid.txt';
 
 String get dbPath {
+  if (Zone.current[#place] case final String place) {
+    return '$place${Platform.pathSeparator}db.sqlite';
+  }
   final marker = File(_dbMarker);
   return marker.existsSync()
       ? marker.readAsStringSync()
@@ -60,6 +66,7 @@ Application cmdApp() => Application.configure(basePath: _basePath())
     })
     .withLogLevel(LogLevel.error)
     .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
+    .withProviders([_Ready()])
     .withJobs([JobDefinition('tick', Tick.fromJson)])
     .withHorizon(
       createApp: cmdApp,
@@ -75,6 +82,15 @@ Application cmdApp() => Application.configure(basePath: _basePath())
       ],
     )
     .create();
+
+/// Runs what its zone has as `#ready` while the application boots: a slow
+/// machine starts no clock of a test before the command.
+final class _Ready extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    await (Zone.current[#ready] as Future<void> Function()?)?.call();
+  }
+}
 
 Future<int?> dartisan(List<String> args) {
   final runner = CommandRunner<int>('dartisan', 'test');
@@ -253,6 +269,37 @@ void main() {
     );
   });
 
+  test('horizon:status says that the workers wait while the application is '
+      'down', () async {
+    final signals = app.container.make<QueueManager>().signalStore!;
+    Future<String> status() async {
+      await HorizonSignals.publishStatus(signals, 'horizon', {
+        'state': 'running',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'supervisors': <String, Object?>{},
+      });
+      // ignore: close_sinks (keeps what is written, nothing to close)
+      final out = _Out();
+      final code = await IOOverrides.runZoned(
+        () => dartisan(['horizon:status']),
+        stdout: () => out,
+      );
+      expect(code, 0);
+      return '${out.text}';
+    }
+
+    expect(await status(), isNot(contains('down')));
+    await app.maintenanceMode.activate(MaintenanceModeDriver.payload());
+    addTearDown(app.maintenanceMode.deactivate);
+    expect(
+      await status(),
+      startsWith(
+        'Horizon is running.\n'
+        'The application is down: only supervisors with force take jobs.\n',
+      ),
+    );
+  });
+
   test(
     'horizon runs the workers until horizon:terminate; status, list and '
     'supervisors read it from another command',
@@ -283,116 +330,13 @@ void main() {
   );
 
   group('horizon:terminate --wait', () {
-    late CacheRepository signals;
-    setUp(() {
-      signals = app.container.make<QueueManager>().signalStore!;
+    setUpAll(() {
       HorizonTerminateCommand.waitLimit = const Duration(seconds: 5);
     });
-    tearDown(() {
+    tearDownAll(() {
       HorizonTerminateCommand.waitLimit = const Duration(minutes: 10);
     });
-
-    Future<void> status(Duration age, {bool ended = false}) =>
-        HorizonSignals.publishStatus(signals, 'horizon', {
-          'state': ended ? 'inactive' : 'running',
-          'at': DateTime.now().subtract(age).millisecondsSinceEpoch,
-          'supervisors': {
-            'supervisor-1': [
-              if (!ended) {'name': 'w1', 'busy': true},
-            ],
-          },
-        });
-
-    Future<(int?, String, String)> terminate() async {
-      final (out, err) = (_Out(), _Out());
-      final code = await IOOverrides.runZoned(
-        () => dartisan(['horizon:terminate', '--wait']),
-        stdout: () => out,
-        stderr: () => err,
-      );
-      return (code, '${out.text}', '${err.text}');
-    }
-
-    test('a status that runs out meanwhile is no proof that the workers are '
-        'gone: it waits on, and says so', () async {
-      await status(const Duration(seconds: 13));
-      final (code, out, err) = await terminate();
-      expect(code, 1);
-      expect(out, isNot(contains('inactive')));
-      expect('has not written its status'.allMatches(err), hasLength(1));
-      expect(err, contains('not known'));
-    });
-
-    test('a status that comes back after it ran out ends the wait', () async {
-      await status(const Duration(seconds: 13));
-      final ending = Timer(
-        const Duration(milliseconds: 3500),
-        () => unawaited(status(Duration.zero, ended: true)),
-      );
-      addTearDown(ending.cancel);
-      final watch = Stopwatch()..start();
-      final (code, out, _) = await terminate();
-      expect(watch.elapsed, greaterThan(const Duration(seconds: 3)));
-      expect(code, 0);
-      expect(out, contains('Horizon is inactive.'));
-    });
-
-    test('a status that runs out while the command is still being sent is no '
-        'proof either', () async {
-      final others = signals.lock(
-        'horizon:horizon:commands:lock',
-        ttl: const Duration(seconds: 10),
-      );
-      expect(await others.get(), isTrue);
-      await status(const Duration(milliseconds: 13500));
-      final released = Timer(
-        const Duration(seconds: 3),
-        () => unawaited(others.release()),
-      );
-      addTearDown(released.cancel);
-      final (code, out, err) = await terminate();
-      expect(code, 1);
-      expect(out, isNot(contains('inactive')));
-      expect(err, contains('not known'));
-    });
-
-    for (final (what, value) in [
-      ('lost, as by cache:clear', null),
-      ('of a shape that cannot be read', '{"supervisors":{"s":["w1"]}}'),
-    ]) {
-      test('a status that is $what meanwhile is no proof either', () async {
-        await status(Duration.zero);
-        final key = HorizonSignals.statusKey('horizon');
-        final going = Timer(
-          const Duration(milliseconds: 1500),
-          () => unawaited(
-            value == null
-                ? signals.store.forget(key)
-                : signals.store.forever(key, value),
-          ),
-        );
-        addTearDown(going.cancel);
-        final (code, out, err) = await terminate();
-        expect(code, 1);
-        expect(out, isNot(contains('inactive')));
-        expect('cannot be read'.allMatches(err), hasLength(1));
-        expect(err, contains('not known'));
-      });
-    }
-
-    test('without any status there is nothing to wait for', () async {
-      await signals.store.forget(HorizonSignals.statusKey('horizon'));
-      final (code, out, _) = await terminate();
-      expect(code, 0);
-      expect(out, contains('Horizon is inactive.'));
-    });
-
-    test('a Horizon that was gone before is not waited for', () async {
-      await status(const Duration(seconds: 16));
-      final (code, out, _) = await terminate();
-      expect(code, 0);
-      expect(out, contains('had not written its status'));
-    });
+    sideBySide('a status', waits);
   });
 
   test(
@@ -455,9 +399,141 @@ void main() {
   );
 }
 
+/// What `horizon:terminate --wait` makes of a status: each with a directory of
+/// its own, which every application of its zone has ([cmdApp]).
+void waits(Cases cases) {
+  final Cases(:test, :setUp) = cases;
+  late String place;
+  late CacheRepository signals;
+  setUp(() async {
+    final directory = await Directory.systemTemp.createTemp('horizon_wait_');
+    addTearDown(() => deleteTempDirectory(directory));
+    place = directory.path;
+    final app = runZoned(cmdApp, zoneValues: {#place: place});
+    await app.boot();
+    addTearDown(app.shutdown);
+    await app.run(() => App.make<Migrator>().run());
+    signals = app.container.make<QueueManager>().signalStore!;
+  });
+
+  Future<void> status(Duration age, {bool ended = false}) =>
+      HorizonSignals.publishStatus(signals, 'horizon', {
+        'state': ended ? 'inactive' : 'running',
+        'at': DateTime.now().subtract(age).millisecondsSinceEpoch,
+        'supervisors': {
+          'supervisor-1': [
+            if (!ended) {'name': 'w1', 'busy': true},
+          ],
+        },
+      });
+
+  /// [ready] comes when the command boots its application.
+  Future<(int?, String, String)> terminate([
+    Future<void> Function()? ready,
+  ]) async {
+    final (out, err) = (_Out(), _Out());
+    final code = await runZoned(
+      () => IOOverrides.runZoned(
+        () => dartisan(['horizon:terminate', '--wait']),
+        stdout: () => out,
+        stderr: () => err,
+      ),
+      zoneValues: {#place: place, #ready: ready},
+    );
+    return (code, '${out.text}', '${err.text}');
+  }
+
+  test('a status that runs out meanwhile is no proof that the workers are '
+      'gone: it waits on, and says so', () async {
+    final (code, out, err) = await terminate(
+      () => status(const Duration(seconds: 13)),
+    );
+    expect(code, 1);
+    expect(out, isNot(contains('inactive')));
+    expect('has not written its status'.allMatches(err), hasLength(1));
+    expect(err, contains('not known'));
+  });
+
+  test('a status that comes back after it ran out ends the wait', () async {
+    final watch = Stopwatch()..start();
+    final (code, out, _) = await terminate(() async {
+      await status(const Duration(seconds: 13));
+      final ending = Timer(
+        const Duration(milliseconds: 3500),
+        () => unawaited(status(Duration.zero, ended: true)),
+      );
+      addTearDown(ending.cancel);
+    });
+    expect(watch.elapsed, greaterThan(const Duration(seconds: 3)));
+    expect(code, 0);
+    expect(out, contains('Horizon is inactive.'));
+  });
+
+  test('a status that runs out while the command is still being sent is no '
+      'proof either', () async {
+    final (code, out, err) = await terminate(() async {
+      final others = signals.lock(
+        'horizon:horizon:commands:lock',
+        ttl: const Duration(seconds: 10),
+      );
+      expect(await others.get(), isTrue);
+      await status(const Duration(milliseconds: 13500));
+      final released = Timer(
+        const Duration(seconds: 3),
+        () => unawaited(others.release()),
+      );
+      addTearDown(released.cancel);
+    });
+    expect(code, 1);
+    expect(out, isNot(contains('inactive')));
+    expect(err, contains('not known'));
+  });
+
+  for (final (what, value) in [
+    ('lost, as by cache:clear', null),
+    ('of a shape that cannot be read', '{"supervisors":{"s":["w1"]}}'),
+  ]) {
+    test('a status that is $what meanwhile is no proof either', () async {
+      final (code, out, err) = await terminate(() async {
+        await status(Duration.zero);
+        final key = HorizonSignals.statusKey('horizon');
+        final going = Timer(
+          const Duration(milliseconds: 2500),
+          () => unawaited(
+            value == null
+                ? signals.store.forget(key)
+                : signals.store.forever(key, value),
+          ),
+        );
+        addTearDown(going.cancel);
+      });
+      expect(code, 1);
+      expect(out, isNot(contains('inactive')));
+      expect('cannot be read'.allMatches(err), hasLength(1));
+      expect(err, contains('not known'));
+    });
+  }
+
+  test('without any status there is nothing to wait for', () async {
+    await signals.store.forget(HorizonSignals.statusKey('horizon'));
+    final (code, out, _) = await terminate();
+    expect(code, 0);
+    expect(out, contains('Horizon is inactive.'));
+  });
+
+  test('a Horizon that was gone before is not waited for', () async {
+    await status(const Duration(seconds: 16));
+    final (code, out, _) = await terminate();
+    expect(code, 0);
+    expect(out, contains('had not written its status'));
+  });
+}
+
 /// This file's own directory, by name and pid: the master and its worker
 /// isolates share it (the file signal store, Horizon's status), and test
 /// files running in parallel do not.
-String _basePath() => (Directory(
-  '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_cmd_base_$pid',
-)..createSync(recursive: true)).path;
+String _basePath() =>
+    Zone.current[#place] as String? ??
+    (Directory(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}horizon_cmd_base_$pid',
+    )..createSync(recursive: true)).path;

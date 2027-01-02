@@ -147,6 +147,96 @@ void main() {
       });
     });
 
+    test('a compressed answer that ends in the middle is a failed connection, '
+        'and one of several parts or without a body is whole', () async {
+      final text = utf8.encode('line of a report\n' * 5000);
+      final zipped = gzip.encode(text);
+      List<int> header(int flags) => [31, 139, 8, flags, 0, 0, 0, 0, 0, 3];
+      final bodies = <String, List<int>>{
+        '/whole': zipped,
+        // One after the other, as a log that is compressed bit by bit.
+        '/parts': [...zipped, ...zipped],
+        '/empty': gzip.encode(const []),
+        '/nothing': const [],
+        '/half': zipped.sublist(0, zipped.length ~/ 2),
+        '/head': zipped.sublist(0, 5),
+        // All of the text, but not what says that it is all.
+        '/end': zipped.sublist(0, zipped.length - 1),
+        '/second': [...zipped, ...zipped.sublist(0, 30)],
+        // In the header, whose parts may be longer than what is left: an extra
+        // field, a file name and a comment.
+        for (final length in [1, 10, 23, 0xffff])
+          '/extra$length': [...header(4), length & 0xff, length >> 8],
+        '/second-extra': [...zipped, ...header(4), 10, 0],
+        '/name': [...header(8), 0x61],
+        '/comment': [...header(16), 0x61],
+        '/headed': [
+          ...header(4 + 8 + 16),
+          ...[2, 0, 1, 1, 0x61, 0, 0x62, 0],
+          ...zipped.skip(10),
+        ],
+      };
+      final cut = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(cut.close);
+      cut.listen((socket) {
+        socket.done.ignore();
+        final asked = StringBuffer();
+        socket.listen((bytes) async {
+          asked.write(latin1.decode(bytes));
+          if (!'$asked'.endsWith('\r\n\r\n')) return;
+          final url = Uri.parse('$asked'.split(' ')[1]);
+          final body = bodies[url.path]!;
+          final length = url.hasQuery ? 'content-length: ${body.length}' : '';
+          socket
+            ..write(
+              'HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\n'
+              'connection: close\r\n$length${length.isEmpty ? '' : '\r\n'}\r\n',
+            )
+            ..add(body);
+          await socket.flush();
+          await socket.close();
+        }, onError: (Object _) {});
+      });
+      final folder = Directory.systemTemp.createTempSync('daravel_cut');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final file = File('${folder.path}/a');
+
+      await app.run(() async {
+        for (final query in ['', '?length']) {
+          Future<ClientResponse> get(String path) =>
+              Http.get('http://127.0.0.1:${cut.port}$path$query');
+          expect((await get('/whole')).bodyBytes, text);
+          expect((await get('/parts')).bodyBytes, [...text, ...text]);
+          expect((await get('/empty')).bodyBytes, isEmpty);
+          expect((await get('/nothing')).bodyBytes, isEmpty);
+          expect((await get('/headed')).bodyBytes, text);
+          for (final path in [
+            '/half',
+            '/head',
+            '/end',
+            '/second',
+            ...bodies.keys.where((path) => path.contains('extra')),
+            '/name',
+            '/comment',
+          ]) {
+            final failed = throwsA(
+              isA<ConnectionException>()
+                  .having((e) => e.message, 'message', contains('cut short'))
+                  .having((e) => e.mayHaveBeenSent, 'mayHaveBeenSent', isTrue),
+            );
+            await expectLater(get(path), failed, reason: '$path$query');
+            await expectLater(
+              Http.sinkToFile(file)
+                  .get('http://127.0.0.1:${cut.port}$path$query'),
+              failed,
+              reason: 'to a file: $path$query',
+            );
+            expect(folder.listSync(), isEmpty);
+          }
+        }
+      });
+    });
+
     test('an interim answer is not taken for the answer', () async {
       final answered = <Socket>{};
       final hints = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);

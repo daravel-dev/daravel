@@ -289,6 +289,9 @@ final class ConnectionConfig {
       var path = url.substring('sqlite:'.length);
       if (path.startsWith('//')) {
         path = path.substring(2); // sqlite:///abs/path is /abs/path
+        if (Platform.isWindows && RegExp(r'^/[A-Za-z]:').hasMatch(path)) {
+          path = path.substring(1); // and sqlite:///D:/path is D:/path
+        }
       }
       if (path.isEmpty) {
         throw FormatException('No SQLite file in "${redactUrl(url)}".');
@@ -436,6 +439,7 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['pool'],
           connection: db.defaultConnection,
         );
+        _checkTimeouts(connection.options, db.defaultConnection);
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -512,6 +516,26 @@ final class DatabaseConfig implements ConfigSection {
       }
     }
     return const [];
+  }
+
+  /// The drivers pass over a timeout that they cannot read: it would be the
+  /// default one, and for a transaction that is idle none.
+  static void _checkTimeouts(Map<String, Object?> options, String connection) {
+    const most = 0x7fffffffffffffff ~/ Duration.microsecondsPerSecond;
+    for (final (option, setting) in const [
+      ('connect_timeout', 'DB_CONNECT_TIMEOUT'),
+      ('query_timeout', 'DB_QUERY_TIMEOUT'),
+      ('idle_transaction_timeout', 'DB_IDLE_TRANSACTION_TIMEOUT'),
+    ]) {
+      final text = '${options[option] ?? ''}'.trim();
+      final seconds = text.isEmpty ? 0 : int.tryParse(text);
+      if (seconds == null || seconds > most) {
+        throw ConfigException(
+          '$setting ($option of connection [$connection]) must be a whole '
+          'number of seconds, or 0 for none, got "$text".',
+        );
+      }
+    }
   }
 
   /// The drivers that read the `pool` option ([poolSizeOption]).
@@ -743,10 +767,10 @@ final class DatabaseConfig implements ConfigSection {
   /// (`sqlite` by default). Relative SQLite paths resolve against [basePath].
   factory DatabaseConfig.fromEnv(Env env, {required String basePath}) {
     final defaultConnection = env.string('DB_CONNECTION', 'sqlite');
-    final database = env.maybeString('DB_DATABASE');
+    final database = env.filled('DB_DATABASE');
 
     final sqlitePath = switch (database) {
-      null || '' => p.join(basePath, 'database', 'database.sqlite'),
+      null => p.join(basePath, 'database', 'database.sqlite'),
       ':memory:' => ':memory:',
       final value when value.startsWith('file:') || p.isAbsolute(value) =>
         value,
@@ -765,7 +789,7 @@ final class DatabaseConfig implements ConfigSection {
       'pgsql': ConnectionConfig(
         driver: 'pgsql',
         database: database ?? 'daravel',
-        host: env.string('DB_HOST', '127.0.0.1'),
+        host: env.filled('DB_HOST') ?? '127.0.0.1',
         port: env.integer('DB_PORT', 5432),
         username: _orNull(env, 'DB_USERNAME'),
         password: _orNull(env, 'DB_PASSWORD'),
@@ -797,7 +821,7 @@ final class DatabaseConfig implements ConfigSection {
           'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           // Laravel's 'search_path' (8 calls it 'schema').
           'search_path':
-              env.maybeString('DB_SEARCH_PATH') ?? env.maybeString('DB_SCHEMA'),
+              env.filled('DB_SEARCH_PATH') ?? env.filled('DB_SCHEMA'),
         },
       ),
       // MySQL and MariaDB (Laravel 11+ names both); the driver comes from
@@ -806,7 +830,7 @@ final class DatabaseConfig implements ConfigSection {
         driver: ConnectionConfig(
           driver: driver,
           database: database ?? 'daravel',
-          host: env.string('DB_HOST', '127.0.0.1'),
+          host: env.filled('DB_HOST') ?? '127.0.0.1',
           port: env.integer('DB_PORT', 3306),
           username: _orNull(env, 'DB_USERNAME'),
           password: _orNull(env, 'DB_PASSWORD'),
@@ -829,13 +853,13 @@ final class DatabaseConfig implements ConfigSection {
             'idle_transaction_timeout': env.maybeString(
               'DB_IDLE_TRANSACTION_TIMEOUT',
             ),
-            'charset': env.string('DB_CHARSET', 'utf8mb4'),
-            'collation': env.string('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'charset': env.filled('DB_CHARSET') ?? 'utf8mb4',
+            'collation': env.filled('DB_COLLATION') ?? 'utf8mb4_unicode_ci',
             'timezone': env.maybeString('DB_TIMEZONE'),
             // Laravel's 'strict', 'modes' and 'isolation_level'.
             'strict': env.maybeString('DB_STRICT'),
             'modes': env.maybeString('DB_SQL_MODES'),
-            'isolation_level': env.maybeString('DB_ISOLATION_LEVEL'),
+            'isolation_level': env.filled('DB_ISOLATION_LEVEL'),
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),

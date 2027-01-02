@@ -1,10 +1,10 @@
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-/// The message of `gt`, `gte`, `lt` and `lte` against a field that is `true`
-/// or `false`: Laravel's `getSize` (`laravel/framework` 12.75 `ValidatesAttributes.php`
-/// :3185-3203) counts the characters of PHP's text of it, one for `true` and
-/// none for `false`.
+/// The message of `gt`, `gte`, `lt` and `lte` against a field that is `true`,
+/// `false` or a number: Laravel's `getSize` (`laravel/framework` 12.75
+/// `ValidatesAttributes.php` :3185-3203) counts the characters of PHP's text of
+/// it, one for `true` and none for `false`.
 void main() {
   Future<String?> error(Object? value, String rule, Object? other) async =>
       (await Validator(
@@ -24,6 +24,25 @@ void main() {
     expect(
       await error([1], 'gte:other', true),
       'The x field must have 1 items or more.',
+    );
+  });
+
+  test('and that of a number when no number is compared with it', () async {
+    expect(
+      await error('0x1A', 'gte:other', 100000000000),
+      'The x field must be greater than or equal to 12 characters.',
+    );
+    expect(
+      await error('abc', 'lt:other', 5),
+      'The x field must be less than 1 characters.',
+    );
+    expect(
+      await error('x', 'gt:other', -2.5),
+      'The x field must be greater than 4 characters.',
+    );
+    expect(
+      await error(3, 'gt:other', 7),
+      'The x field must be greater than 7.',
     );
   });
 

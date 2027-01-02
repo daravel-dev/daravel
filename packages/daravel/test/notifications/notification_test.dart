@@ -361,6 +361,7 @@ void main() {
       DB.transaction(() async {
         for (final sql in [
           'CREATE ROLE daravel_tenant',
+          'GRANT SELECT ON migrations TO daravel_tenant',
           'ALTER TABLE notifications OWNER TO daravel_tenant',
           'ALTER TABLE notifications ENABLE ROW LEVEL SECURITY',
           'ALTER TABLE notifications FORCE ROW LEVEL SECURITY',

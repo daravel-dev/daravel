@@ -1304,6 +1304,17 @@ final class LocalCoordinatorChannel implements TypedCoordinatorChannel {
     Object message, {
     Duration timeout = const Duration(seconds: 1),
   }) => coordinator._handleHere(service, '', message, timeout);
+
+  /// [callTyped] of a service that answers at once: its answer itself, or its
+  /// error thrown.
+  @internal
+  Object? callHere(String service, Object message) =>
+      coordinator._invoke(service, '', message);
+
+  /// Counts a request that was answered from a service of [coordinator]
+  /// without a call, as one that it has handled.
+  @internal
+  void answeredHere() => coordinator._handled++;
 }
 
 /// Request/response over [SendPort] with correlation ids and timeouts.
@@ -1507,7 +1518,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        _tellTimeout(waiting.service);
+        _tell(onCallTimeout, waiting.service);
         continue;
       }
       // Refused now rather than sent to be refused (ACK 238, Addendum 1).
@@ -1700,16 +1711,30 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     return call.completer.future;
   }
 
-  void _sweep() {
+  /// Ends the calls whose time is over. An isolate that stood still may have
+  /// their answers in its queue, behind the timer: they get one more turn of
+  /// the event loop, which takes in what has come, before the second look
+  /// ends those that were over at [looked], the time of the first. A call
+  /// whose time has ended since waits for the next sweep: with a third look
+  /// for it, and a fourth, a busy isolate that nobody answers did nothing
+  /// else.
+  void _sweep([int? looked]) {
     final now = ProcessClock.now;
+    var over = false;
+    // For the hook, which may call in here: once all that is over is gone.
+    List<String>? timedOut;
     _pending.removeWhere((_, call) {
       if (now < call.deadline) {
+        return false;
+      }
+      if (looked == null || looked < call.deadline) {
+        over = looked == null;
         return false;
       }
       call.completer.completeError(
         CoordinatorTimeoutException(call.service, call.timeout),
       );
-      _tellTimeout(call.service);
+      (timedOut ??= []).add(call.service);
       if (call.bulk) {
         _bulkTimedOut++;
       }
@@ -1723,12 +1748,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         if (now < waiting.deadline) {
           return false;
         }
+        if (looked == null || looked < waiting.deadline) {
+          over = looked == null;
+          return false;
+        }
         waiting.completer.completeError(
           CoordinatorTimeoutException(waiting.service, waiting.timeout),
         );
-        _tellTimeout(waiting.service);
+        (timedOut ??= []).add(waiting.service);
         return true;
       });
+    }
+    if (over) {
+      Timer.run(() => _sweep(now)); // In the root zone, as this one.
     }
     // Not a refill on a timer (ACK 206), which would fire exactly when the
     // coordinator is slow.
@@ -1737,13 +1769,14 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       _sweeper?.cancel();
       _sweeper = null;
     }
+    timedOut?.forEach((service) => _tell(onCallTimeout, service));
   }
 
-  /// Calls [onCallTimeout]. An error of it is reported, and keeps no other
-  /// call from its end.
-  void _tellTimeout(String service) {
+  /// Calls [hook] ([onCallTimeout], [onShortCircuit]). An error of it is
+  /// reported, and keeps no other call from its end.
+  void _tell(void Function(String service)? hook, String service) {
     try {
-      onCallTimeout?.call(service);
+      hook?.call(service);
     } catch (error, stackTrace) {
       _reportHook(error, stackTrace);
     }
@@ -1890,17 +1923,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (next == CoordinatorState.saturated && _bulkWaiting.isNotEmpty) {
       // The bulk calls waiting for credit that the coordinator now refuses
       // fail at once (counted as short-circuits), not when sent.
-      final kept = ListQueue<_BufferedBulk>();
-      for (final waiting in _bulkWaiting) {
-        if (shortCircuits(waiting.service, waiting.op)) {
-          waiting.completer.completeError(shortCircuit(waiting.service));
-        } else {
-          kept.add(waiting);
-        }
+      final refused = <_BufferedBulk>[];
+      _bulkWaiting.removeWhere((waiting) {
+        final isRefused = shortCircuits(waiting.service, waiting.op);
+        if (isRefused) refused.add(waiting);
+        return isRefused;
+      });
+      for (final waiting in refused) {
+        waiting.completer.completeError(CoordinatorOverloaded(waiting.service));
       }
-      _bulkWaiting
-        ..clear()
-        ..addAll(kept);
+      // The hook may call in here.
+      for (final waiting in refused) {
+        _tell(onShortCircuit, waiting.service);
+      }
     }
   }
 
@@ -1919,7 +1954,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Records a call failed at once ([shortCircuits], or a store deciding
   /// so for a call it would otherwise wait on) and returns its error.
   CoordinatorOverloaded shortCircuit(String service) {
-    onShortCircuit?.call(service);
+    _tell(onShortCircuit, service);
     return CoordinatorOverloaded(service);
   }
 

@@ -51,10 +51,10 @@ final class PgColumns {
     if (at != body.length) {
       throw const FormatException('A row description that is too long.');
     }
-    return PgColumns._(body, names, kinds, oids);
+    return PgColumns._(data, names, kinds, oids);
   }
 
-  final Uint8List _description;
+  final ByteData _description;
 
   /// The columns for rows that are read by position, or null when two of them
   /// have one name.
@@ -72,14 +72,22 @@ final class PgColumns {
   /// The `pg_type` of each.
   final List<int> oids;
 
-  /// Whether the RowDescription `bytes[start..end)` is that of these columns.
-  bool isSame(Uint8List bytes, int start, int end) {
+  /// Whether the RowDescription `data[start..end)` is that of these columns.
+  bool isSame(ByteData data, int start, int end) {
     final known = _description;
-    if (end - start != known.length) {
+    final length = known.lengthInBytes;
+    if (end - start != length) {
       return false;
     }
-    for (var i = 0; i < known.length; i++) {
-      if (known[i] != bytes[start + i]) {
+    var i = 0;
+    for (; i + 8 <= length; i += 8) {
+      if (known.getInt64(i, Endian.little) !=
+          data.getInt64(start + i, Endian.little)) {
+        return false;
+      }
+    }
+    for (; i < length; i++) {
+      if (known.getUint8(i) != data.getUint8(start + i)) {
         return false;
       }
     }

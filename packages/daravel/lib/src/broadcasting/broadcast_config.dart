@@ -58,9 +58,29 @@ final class BroadcastConfig implements ConfigSection {
     final connection = env.string('BROADCAST_CONNECTION', 'daravel');
     final pusher = connection == 'pusher';
     String? read(String name) =>
-        env.maybeString(pusher ? 'PUSHER_$name' : 'REVERB_$name');
-    final cluster = env.maybeString('PUSHER_APP_CLUSTER');
+        env.filled(pusher ? 'PUSHER_$name' : 'REVERB_$name');
+    final cluster = env.filled('PUSHER_APP_CLUSTER');
     final scheme = read('SCHEME') ?? 'https';
+    // Each of these with 0 is a timer without a pause, or a limit that never
+    // applies.
+    int seconds(String name, int fallback) {
+      final value = env.integer(name, fallback);
+      if (value <= 0) {
+        throw ConfigException('$name must be more than 0, got "$value".');
+      }
+      return value;
+    }
+
+    final scalingPoll = env.duration(
+      'REVERB_SCALING_POLL',
+      const Duration(milliseconds: 100),
+    );
+    if (scalingPoll <= Duration.zero) {
+      throw ConfigException(
+        'REVERB_SCALING_POLL must be more than 0, got '
+        '"${env.maybeString('REVERB_SCALING_POLL')}".',
+      );
+    }
     return BroadcastConfig(
       connection: connection,
       appId: read('APP_ID') ?? '',
@@ -72,7 +92,7 @@ final class BroadcastConfig implements ConfigSection {
       port: int.tryParse(read('PORT') ?? '') ?? (scheme == 'https' ? 443 : 80),
       scheme: scheme,
       allowedOrigins: env.list('REVERB_ALLOWED_ORIGINS', const ['*']),
-      activityTimeout: env.integer('REVERB_APP_ACTIVITY_TIMEOUT', 30),
+      activityTimeout: seconds('REVERB_APP_ACTIVITY_TIMEOUT', 30),
       maxMessageSize: env.integer('REVERB_APP_MAX_MESSAGE_SIZE', 10000),
       maxBufferedBytes: env.integer(
         'REVERB_MAX_BUFFERED_BYTES',
@@ -106,12 +126,12 @@ final class BroadcastConfig implements ConfigSection {
         60,
       ),
       rateLimitDecay: Duration(
-        seconds: env.integer('REVERB_APP_RATE_LIMIT_DECAY_SECONDS', 60),
+        seconds: seconds('REVERB_APP_RATE_LIMIT_DECAY_SECONDS', 60),
       ),
       rateLimitTerminate: env.boolean('REVERB_APP_RATE_LIMIT_TERMINATE', false),
       afterCommit: env.boolean('BROADCAST_AFTER_COMMIT', true),
       pulseIngestInterval: Duration(
-        seconds: env.integer('REVERB_PULSE_INGEST_INTERVAL', 15),
+        seconds: seconds('REVERB_PULSE_INGEST_INTERVAL', 15),
       ),
       drainSpread: env.duration(
         'REVERB_DRAIN_SPREAD',
@@ -130,15 +150,12 @@ final class BroadcastConfig implements ConfigSection {
         null || '' => null,
         final name => name,
       },
-      scalingPoll: env.duration(
-        'REVERB_SCALING_POLL',
-        const Duration(milliseconds: 100),
-      ),
+      scalingPoll: scalingPoll,
       scalingReconcile: env.duration(
         'REVERB_SCALING_RECONCILE',
         const Duration(seconds: 30),
       ),
-      serverId: env.maybeString('REVERB_SERVER_ID'),
+      serverId: env.filled('REVERB_SERVER_ID'),
     );
   }
 

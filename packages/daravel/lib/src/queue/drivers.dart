@@ -16,6 +16,8 @@ import '../logging/context.dart';
 import '../logging/logger.dart';
 import '../database/query/query_builder.dart';
 import '../database/query_executor.dart';
+import '../database/schema/blueprint.dart';
+import '../database/schema/keeps_tables.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
 import '../server/coordinator.dart';
@@ -52,7 +54,66 @@ final class JobPayload {
     this.debounceOwner,
     this.tags = const <String>[],
     this.context,
-  });
+  }) : _written = null;
+
+  /// The job of another framework in [_written], a JSON object: only its names
+  /// are read, and [encode] gives the text as it is.
+  const JobPayload._foreign(
+    String this._written, {
+    required this.uuid,
+    required this.jobName,
+  }) : displayName = jobName,
+       data = const {},
+       maxTries = 0,
+       maxExceptions = null,
+       failOnTimeout = false,
+       backoffSeconds = const [],
+       timeout = const Duration(minutes: 1),
+       pushedAt = 0,
+       retryUntil = null,
+       uniqueKey = null,
+       uniqueOwner = null,
+       debounceOwner = null,
+       tags = const [],
+       context = null;
+
+  /// The seconds a job of Laravel's may be tried in, which [laravelRetry] adds.
+  static const String _retryWindow = 'daravel:retryWindow';
+
+  /// A failed job of Laravel's, [raw], to push again: every member stays as
+  /// Laravel wrote it, but for what its `queue:retry` changes too
+  /// (`RetryCommand`): `attempts` starts again, and so does a retry window
+  /// whose length can be told (`createdAt`, from Laravel 12 on). That length
+  /// goes with the job, for the next retry. Throws a [FormatException] when
+  /// [raw] is no JSON object.
+  @internal
+  factory JobPayload.laravelRetry(String raw) {
+    final json = jsonDecode(raw);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('The payload is no JSON object.');
+    }
+    final window = switch ((
+      json[_retryWindow],
+      json['retryUntil'],
+      json['createdAt'],
+    )) {
+      (final int known, int(), _) => known,
+      (_, final int until, final int created) => until - created,
+      _ => null,
+    };
+    final changed = <String, Object?>{
+      if (json['attempts'] != null) 'attempts': 0,
+      if (window != null) ...{
+        'retryUntil': Clock.now().millisecondsSinceEpoch ~/ 1000 + window,
+        _retryWindow: window,
+      },
+    };
+    return JobPayload._foreign(
+      changed.isEmpty ? raw : jsonEncode({...json, ...changed}),
+      uuid: '${json['uuid']}',
+      jobName: '${json['job']}',
+    );
+  }
 
   /// The payload of [job], with its retry settings and a new UUID.
   factory JobPayload.forJob(
@@ -91,7 +152,12 @@ final class JobPayload {
     uuid: json['uuid'] as String,
     jobName: json['job'] as String,
     displayName: json['displayName'] as String? ?? json['job'] as String,
-    data: (json['data'] as Map<String, Object?>?) ?? const {},
+    data: switch (json['data']) {
+      // PHP writes an empty object so: Laravel's `queue:retry` stores the
+      // payload again.
+      [] => const {},
+      final data => (data as Map<String, Object?>?) ?? const {},
+    },
     maxTries: (json['maxTries'] as num?)?.toInt() ?? 1,
     maxExceptions: (json['maxExceptions'] as num?)?.toInt(),
     failOnTimeout: json['failOnTimeout'] as bool? ?? false,
@@ -131,6 +197,9 @@ final class JobPayload {
   /// Parses the stored JSON string.
   factory JobPayload.decode(String raw) =>
       JobPayload.fromJson(jsonDecode(raw) as Map<String, Object?>);
+
+  /// What another framework wrote, when the job is its own.
+  final String? _written;
 
   /// A unique id of this dispatch, kept across retries.
   final String uuid;
@@ -208,7 +277,7 @@ final class JobPayload {
   };
 
   /// The payload as a JSON string.
-  String encode() => jsonEncode(toJson());
+  String encode() => _written ?? jsonEncode(toJson());
 }
 
 /// A reserved job handed to the worker.
@@ -305,6 +374,16 @@ final class QueuedJob {
 /// deadline even inside a transaction of the application; another driver
 /// it cannot tell from one that uses that transaction's connection.
 abstract interface class NonDatabaseQueueDriver implements QueueDriver {}
+
+/// A [QueueDriver] whose [clear] tells of the jobs with a unique lock that it
+/// took away while they waited. The queue manager then gives the lock back:
+/// nobody else would, and dispatches of that id were skipped until it ended.
+/// The lock of a job that a worker has is that worker's to give back.
+abstract interface class ClearedLocksQueueDriver implements QueueDriver {
+  /// Called with each of those jobs, after it was deleted. Set by the queue
+  /// manager.
+  abstract Future<void> Function(JobPayload payload)? onCleared;
+}
 
 /// Queue backend (BLUEPRINT_V2 §7.9.1).
 abstract interface class QueueDriver {
@@ -630,6 +709,25 @@ final class JobStillQueuedException extends DaravelException {
   final String queue;
 }
 
+/// Thrown for a failed job of Laravel's that this application cannot give back
+/// to it: only a queue in the `jobs` table is one that both work. Its record
+/// in `failed_jobs` stays, for Laravel's own `queue:retry`.
+final class ForeignJobException extends DaravelException {
+  /// The job [uuid] of Laravel's failed on [connection].
+  ForeignJobException(this.uuid, this.connection)
+    : super(
+        'The job [$uuid] is Laravel\'s, and the queue connection '
+        '[$connection] is not one that both applications work. Retry it with '
+        '`php artisan queue:retry $uuid`.',
+      );
+
+  /// The uuid of the job.
+  final String uuid;
+
+  /// The connection it failed on.
+  final String connection;
+}
+
 /// Clamps a page request to sane values.
 (int, int) _page(int limit, int offset) =>
     (limit < 0 ? 0 : limit, offset < 0 ? 0 : offset);
@@ -673,14 +771,14 @@ final class MemoryQueue
         WakeableQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
+        ClearedLocksQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in this isolate's memory; [clock] is for tests.
   MemoryQueue({DateTime Function()? clock}) : _clock = clock ?? _utcNow;
 
   final DateTime Function() _clock;
 
-  /// [DatabaseQueue.onCleared], of this queue.
-  @internal
+  @override
   Future<void> Function(JobPayload payload)? onCleared;
 
   final List<_MemoryEntry> _entries = <_MemoryEntry>[];
@@ -731,8 +829,10 @@ final class MemoryQueue
     });
   }
 
+  /// Ends every wait, whose timer would keep the process alive: a worker beside
+  /// the one that stops looks for a job once more, and waits again.
   @override
-  Future<void> stopWaiting() async {}
+  Future<void> stopWaiting() async => [..._waiting.keys].forEach(_wake);
 
   @override
   Future<QueuedJob?> pop(String queue) async {
@@ -895,6 +995,7 @@ final class DatabaseQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
+        ClearedLocksQueueDriver,
         ReservationQueueDriver {
   /// A queue in the [table] (`jobs`) of [db], shared with Laravel's
   /// database queue.
@@ -920,10 +1021,7 @@ final class DatabaseQueue
   /// cannot be claimed ([pop]).
   final Logger? logger;
 
-  /// Told of each job with a unique lock that [clear] took away while it
-  /// waited, to give the lock back: nobody else would, and dispatches of that
-  /// id were skipped until it ended. Set by the queue manager.
-  @internal
+  @override
   Future<void> Function(JobPayload payload)? onCleared;
 
   /// The database holding the jobs.
@@ -1108,6 +1206,10 @@ final class DatabaseQueue
   /// would leave a listener behind on the same future.
   final Set<Completer<void>> _untilSubscribed = {};
 
+  /// The ends of all waits, which [stopWaiting] brings about: a timer that is
+  /// left would keep the process alive.
+  final Set<Completer<void>> _untilOver = {};
+
   /// Counts [stopWaiting]: what was being opened before the last is not used.
   int _stops = 0;
 
@@ -1125,7 +1227,11 @@ final class DatabaseQueue
   Future<void> waitForWork(List<String> queues, Duration maxWait) async {
     // From here on: the server may take long to answer, or never do so.
     final over = Completer<void>();
-    final timer = Timer(maxWait, over.complete);
+    _untilOver.add(over);
+    final timer = Timer(maxWait, () {
+      _untilOver.remove(over);
+      over.complete();
+    });
     final waiter = Completer<void>();
     final subscribed = Completer<void>();
     try {
@@ -1151,6 +1257,7 @@ final class DatabaseQueue
       await Future.any([waiter.future, over.future]);
     } finally {
       timer.cancel();
+      _untilOver.remove(over);
       _untilSubscribed.remove(subscribed);
       for (final queue in queues) {
         _waiting[queue]?.remove(waiter);
@@ -1236,6 +1343,10 @@ final class DatabaseQueue
     _stops++;
     _listenDeadline?.cancel();
     _subscribed();
+    for (final over in _untilOver) {
+      over.complete();
+    }
+    _untilOver.clear();
     _listenAfter = null;
     _notifiable = true;
     await _dropNotifications();
@@ -1945,7 +2056,9 @@ final class FailedJob {
   /// The row id.
   final Object id;
 
-  /// The job's UUID, used by `queue:retry`.
+  /// The job's UUID, used by `queue:retry`. Where the table has none for it, as
+  /// Laravel's driver `database` of failed jobs leaves it, the row id, by which
+  /// it is retried and forgotten too.
   final String uuid;
 
   /// The queue connection it ran on.
@@ -2340,7 +2453,7 @@ final class DatabaseFailedJobProvider
 
   static FailedJob _fromRow(Map<String, Object?> row) => FailedJob(
     id: row['id']!,
-    uuid: row['uuid'] as String,
+    uuid: row['uuid'] as String? ?? '${row['id']}',
     connection: row['connection'] as String,
     queue: row['queue'] as String,
     payload: row['payload'] as String,
@@ -2472,8 +2585,10 @@ Future<int> _deleteInChunks(
 }
 
 /// Creates `jobs`, `job_batches` and `failed_jobs` with Laravel 11's schema
-/// and migration name.
-final class CreateJobsTable extends Migration {
+/// and migration name. Those that are there are kept: up to Laravel 10 its
+/// migrations of them have other names. A `failed_jobs` of Laravel 7 or older
+/// has no `uuid`; `migrate` then prints the statement that adds it.
+final class CreateJobsTable extends Migration implements KeepsTables {
   /// The migration creating `jobs` and `failed_jobs`, as Laravel's.
   const CreateJobsTable();
 
@@ -2482,16 +2597,8 @@ final class CreateJobsTable extends Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async {
-    await schema.create('jobs', (table) {
-      table.id();
-      table.string('queue').index();
-      table.longText('payload');
-      table.tinyInteger('attempts').unsigned();
-      table.unsignedInteger('reserved_at').nullable();
-      table.unsignedInteger('available_at');
-      table.unsignedInteger('created_at');
-    });
-    await schema.create('job_batches', (table) {
+    await schema.createIfNotExists('jobs', _defineJobs);
+    await schema.createIfNotExists('job_batches', (table) {
       table.string('id').primary();
       table.string('name');
       table.integer('total_jobs');
@@ -2503,22 +2610,50 @@ final class CreateJobsTable extends Migration {
       table.integer('created_at');
       table.integer('finished_at').nullable();
     });
-    await schema.create('failed_jobs', (table) {
-      table.id();
-      table.string('uuid').unique();
-      table.text('connection');
-      table.text('queue');
-      table.longText('payload');
-      table.longText('exception');
-      table.timestamp('failed_at').useCurrent();
-    });
+    await schema.createIfNotExists('failed_jobs', _defineFailedJobs);
   }
 
+  static void _defineJobs(Blueprint table) {
+    table.id();
+    table.string('queue').index();
+    table.longText('payload');
+    table.tinyInteger('attempts').unsigned();
+    table.unsignedInteger('reserved_at').nullable();
+    table.unsignedInteger('available_at');
+    table.unsignedInteger('created_at');
+  }
+
+  static void _defineFailedJobs(Blueprint table) {
+    table.id();
+    table.string('uuid').unique();
+    table.text('connection');
+    table.text('queue');
+    table.longText('payload');
+    table.longText('exception');
+    table.timestamp('failed_at').useCurrent();
+  }
+
+  /// Of `job_batches` only what [DatabaseBatchRepository] goes by.
+  @internal
+  @override
+  Future<List<String>> lacking(SchemaBuilder schema) async => [
+    ...await schema.lacking('jobs', _defineJobs),
+    ...await schema.lacking('job_batches', (table) {
+      table.integer('cancelled_at').nullable();
+      table.integer('created_at');
+      table.integer('finished_at').nullable();
+    }),
+    ...await schema.lacking('failed_jobs', _defineFailedJobs),
+  ];
+
+  /// Drops those without rows that no migration of Laravel's is recorded to
+  /// have made: [up] keeps the ones it finds. Its migration of `jobs` makes all
+  /// three since Laravel 11.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    await schema.dropIfExists('failed_jobs');
-    await schema.dropIfExists('job_batches');
-    await schema.dropIfExists('jobs');
+    await schema.dropUnlessFilled('failed_jobs', by: name, madeWith: 'jobs');
+    await schema.dropUnlessFilled('job_batches', by: name, madeWith: 'jobs');
+    await schema.dropUnlessFilled('jobs', by: name);
   }
 }
 

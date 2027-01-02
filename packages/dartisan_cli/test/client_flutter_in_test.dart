@@ -53,6 +53,13 @@ void main() {
     ([Rules.enumValues(_Role.values)], null),
     ([Rules.enum_(_Role.values)], 'enum'),
     (['array', Rules.enum_(_Role.values)], 'enum'),
+    // A size beside one of these is told for items, whatever was sent, and
+    // beside a rule of numbers for a number.
+    ('array|max:0', null),
+    ('array|size:3', null),
+    ('list|min:3', null),
+    ('array|numeric|between:7,8', null),
+    ('numeric|max:-1', null),
   ];
   // As the server reads them: from JSON.
   final values = jsonDecode(
@@ -129,7 +136,8 @@ void main() => print(jsonEncode($print));
   }
 
   test(
-    'in and not_in of the client say what those of the server say',
+    'in and not_in of the client, and a size beside array or numeric, say what '
+    'those of the server say',
     () async {
       final inputs = client.files['lib/src/inputs.dart']!;
       final ofClient = await run('''

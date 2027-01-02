@@ -22,7 +22,7 @@ atau `middleware.redirectGuestsTo('/login')`, sama seperti Laravel (lihat
 [Session](sessions.md)).
 
 ## Personal access token (Sanctum)
-<!-- sha256:2392c630ab84 -->
+<!-- sha256:63592ad03f56 -->
 
 <!-- include: packages/daravel/test/docs/security_examples_test.dart#auth-token -->
 ```dart
@@ -66,7 +66,7 @@ menyimpan SHA-256 dari semua bagian setelah `|`, dan `tokenable_type` adalah
 kelas Laravel milik model (`App\Models\User`). Token yang dibuat Laravel bisa
 dipakai login di Daravel, begitu juga sebaliknya. `SANCTUM_TOKEN_PREFIX`
 menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
-menetapkan masa berlaku global. Tanpa variabel itu, token yang
+menetapkan masa berlaku global. Tanpa variabel itu, atau dengan `0` seperti di Sanctum, token yang
 `expires_at`-nya `NULL` (atau `infinity` di PostgreSQL) tidak pernah
 kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
@@ -163,7 +163,7 @@ sendiri yang bertanya ke database seperti itu bisa berbuat sama:
 apakah dua teks dihitung sebagai satu.
 
 ## JWT
-<!-- sha256:701c3fa316bd -->
+<!-- sha256:d83117610199 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau [EdDSA](#eddsa) atau [ES256](#es256) dengan `JWT_PUBLIC_KEY` /
@@ -193,10 +193,8 @@ buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
 menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000).
-Bila penuh, id yang kedaluwarsa dihapus, paling sering sekali untuk setiap
-seperenam belas dari jumlah itu id baru; bila itu tidak memberi tempat, atau
-baru saja dilakukan, yang dibuang adalah id yang pencabutan atau pemakaian
-terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
+Bila penuh, id yang kedaluwarsa memberi tempat; bila tidak ada satu pun, yang
+dibuang adalah id yang pencabutan atau pemakaian terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
 lagi** sampai kedaluwarsa, dan server mencatat peringatan
 saat itu pertama kali terjadi. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai

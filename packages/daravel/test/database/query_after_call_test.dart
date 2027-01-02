@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -57,6 +59,35 @@ void main() {
     ..limit(1)
     ..offset(1)
     ..from('others');
+
+  /// A second query is asked where the rows do not have what `select()` named
+  /// with a star.
+  test('a column that the rows lack is read as called', () async {
+    await db.table('others').insert([
+      for (var id = 1; id <= 6; id++) {'id': id, 'shop_id': id, 'name': 'o$id'},
+    ]);
+    await db.statement('ALTER TABLE others ADD COLUMN mail TEXT');
+    await db.statement("UPDATE others SET mail = 'm' || id");
+    for (final (read, answer)
+        in <(Future<Object?> Function(QueryBuilder), Object?)>[
+          ((q) => q.pluck('mail'), ['m1', 'm3', 'm5']),
+          ((q) => q.pluck('mail', 'items.id'), {1: 'm1', 3: 'm3', 5: 'm5'}),
+          ((q) => q.value<String>('mail'), 'm1'),
+        ]) {
+      final query = db
+          .table('items')
+          .join('others', 'others.id', '=', 'items.id')
+          .where('items.shop_id', 1)
+          .orderBy('items.id')
+          .select(['items.*']);
+      final reading = read(query);
+      query
+        ..orWhere('items.shop_id', 2)
+        ..reorder('items.id', 'desc')
+        ..offset(1);
+      expect(await reading, answer);
+    }
+  });
 
   group('a read runs as called:', () {
     final reads = <String, (Future<Object?> Function(QueryBuilder), Object?)>{
@@ -165,6 +196,22 @@ void main() {
       });
       expect(seen, [1, 3, 5]);
     });
+
+    // A caller that keeps the future and awaits it later, or gives it to
+    // Future.wait, hears of the error there and nowhere before.
+    test('one that cannot be written as SQL fails in its future', () async {
+      final reads = <Future<Object?> Function()>[
+        () => db.table('items').select(['']).get(),
+        () => db.table('items').select(['']).getRows(),
+        () => Item.definition.query(db: db).select(['']).get(),
+        () => Item.definition.query(db: db).select(['']).first(),
+      ];
+      for (final read in reads) {
+        late final Future<Object?> answer;
+        expect(() => answer = read(), returnsNormally);
+        await expectLater(answer, throwsArgumentError);
+      }
+    });
   });
 
   group('a write goes to the table it was called on:', () {
@@ -205,6 +252,49 @@ void main() {
         expect(await db.table('items').where('name', 'new').pluck('id'), [7]);
       });
     }
+
+    test('update, with the values as they were given, also when it is what '
+        'opens the connection', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_update');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      DatabaseManager open() {
+        final db = DatabaseManager(
+          DatabaseConfig(
+            defaultConnection: 'sqlite',
+            connections: {
+              'sqlite': ConnectionConfig(
+                driver: 'sqlite',
+                database: '${dir.path}/a.sqlite',
+              ),
+            },
+          ),
+        );
+        addTearDown(db.closeAll);
+        return db;
+      }
+
+      final first = open();
+      await first.statement('CREATE TABLE items (id INTEGER, name TEXT)');
+      await first.table('items').insert([
+        {'id': 1, 'name': 'n1'},
+        {'id': 2, 'name': 'n2'},
+      ]);
+      await first.closeAll();
+
+      final db = open();
+      for (final (id, name) in [(1, 'new'), (2, 'newer')]) {
+        final values = <String, Object?>{'name': name};
+        final query = db.table('items').where('id', id);
+        final pending = query.update(values);
+        query.where('id', 3 - id);
+        values['name'] = 'later';
+        expect(await pending, 1);
+      }
+      expect(await db.table('items').orderBy('id').pluck('name'), [
+        'new',
+        'newer',
+      ]);
+    });
 
     test('truncate', () async {
       await db.table('others').insert({'id': 1});

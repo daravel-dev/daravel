@@ -869,10 +869,10 @@ sampingnya, jadi sisanya di sana dihapus dengan tangan.
 | `MEDIA_CHECK_NAME_MATCHES_CONTENT` | `true` | Menolak file yang nama dan isinya tidak sepakat bila salah satunya halaman atau XML ([Nama dan tipe konten](#nama-dan-tipe-konten)) |
 
 ## Media Laravel
-<!-- sha256:e712bf47ea7f -->
+<!-- sha256:8c8ed9cd9752 -->
 
 `bench/interop/medialibrary.sh` menjalankan Laravel 12 dengan
-spatie/laravel-medialibrary 11.23 dan Daravel di satu database SQLite dan
+spatie/laravel-medialibrary 11 dan Daravel di satu database SQLite dan
 satu disk public. Migration Spatie membuat tabelnya; masing-masing membaca
 baris, custom property, dan konversi (ukuran sama) dari sisi lain,
 menyajikannya di URL yang sama, dan menghapusnya beserta file-nya.

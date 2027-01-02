@@ -56,6 +56,84 @@ void main() {
       });
     });
 
+    test(
+      'an answer that fails at once leaves no file and its own error',
+      () async {
+        await app.run(() async {
+          Http.fake({
+            '*': (ClientRequest request) =>
+                Http.response(Stream<List<int>>.error(StateError('cut'))),
+          });
+          // Some fail before their file is open: three at a time, often enough.
+          await Future.wait([
+            for (var lane = 0; lane < 3; lane++)
+              () async {
+                for (var i = 0; i < 300; i++) {
+                  await expectLater(
+                    Http.sinkToFile(File('${temp.path}/$lane-$i.bin'))
+                        .get('https://h.test/a'),
+                    throwsA(isNot(isA<FileSystemException>())),
+                  );
+                }
+              }(),
+          ]);
+          expect(leftIn(temp), isEmpty);
+        });
+      },
+    );
+
+    test('a file that somebody else has open goes when they let it', () async {
+      await app.run(() async {
+        Http.fake({
+          '*': (ClientRequest request) =>
+              Http.response(Stream<List<int>>.error(StateError('cut'))),
+        });
+        final file = File('${temp.path}/a.bin');
+        final held = <_Held>[];
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Http.sinkToFile(file).get('https://h.test/a'),
+            throwsA(isNot(isA<FileSystemException>())),
+          ),
+          createFile: (path) {
+            held.add(_Held(Zone.root.run(() => File(path))));
+            return held.last;
+          },
+        );
+        expect(
+          [
+            for (final file in held)
+              if (file._tries > 0) file._tries,
+          ],
+          [5],
+        );
+        expect(leftIn(temp), isEmpty);
+      });
+    });
+
+    test('a file that cannot be looked for goes too, and the error is that of '
+        'the download', () async {
+      await app.run(() async {
+        Http.fake({'*': Http.response('a body')});
+        final file = File('${temp.path}/a.bin');
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Http.sinkToFile(file).get('https://h.test/a'),
+            throwsA(
+              isA<FileSystemException>().having(
+                (error) => error.message,
+                'message',
+                'disk full',
+              ),
+            ),
+          ),
+          createFile: (path) =>
+              _Held(Zone.root.run(() => File(path)), isHidden: true),
+        );
+        expect(leftIn(temp), isEmpty);
+      });
+    });
+
     test('a stream stub is written as it comes', () async {
       await app.run(() async {
         Http.fake({
@@ -511,6 +589,53 @@ final class _ThrowingDisk implements Disk {
     throw const FileSystemException('denied');
   }
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A file that Windows does not delete before the fifth try; one that
+/// [isHidden] it does not even look for, and its disk is full.
+final class _Held implements File {
+  _Held(this._file, {this.isHidden = false});
+
+  final File _file;
+  final bool isHidden;
+  int _tries = 0;
+
+  @override
+  String get path => _file.path;
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    final opened = await _file.open(mode: mode);
+    return isHidden ? _Full(opened) : opened;
+  }
+
+  @override
+  Future<bool> exists() async =>
+      isHidden ? throw FileSystemException('denied', path) : _file.exists();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      ++_tries < 5
+      ? throw PathAccessException(path, const OSError('in use', 32))
+      : _file.delete();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// An open file that takes nothing.
+final class _Full implements RandomAccessFile {
+  _Full(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) async => throw const FileSystemException('disk full');
+  @override
+  Future<void> close() => _file.close();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

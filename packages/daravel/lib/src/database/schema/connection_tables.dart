@@ -34,6 +34,15 @@ mixin ConnectionTables on Migration {
   @internal
   bool get laravelTables => false;
 
+  /// The table in whose migration Laravel makes [laravelTables], when that is
+  /// not their own.
+  @internal
+  String? get laravelTablesMadeWith => null;
+
+  /// Whether the rows of [laravelTables] sign a user in, by the id they hold.
+  @internal
+  bool get laravelTablesSignIn => false;
+
   /// Makes [connectionTables] on [schema], only those not there yet: on a connection of
   /// their own, `migrate:fresh` (which empties the default connection) leaves
   /// them, and runs this again.
@@ -54,7 +63,7 @@ mixin ConnectionTables on Migration {
 
   @override
   Future<void> up(SchemaBuilder schema) async =>
-      createTables(await _schema(schema));
+      createTables(await schemaOn(schema));
 
   /// Drops [connectionTables]. Of [laravelTables], and on a connection of their
   /// own of any, only those that are empty: that database may be another
@@ -62,11 +71,16 @@ mixin ConnectionTables on Migration {
   /// so the rows need not be this one's.
   @override
   Future<void> down(SchemaBuilder schema) async {
-    final on = await _schema(schema);
+    final on = await schemaOn(schema);
     for (final table in connectionTables.reversed) {
       if (identical(on, schema)) {
         await (laravelTables
-            ? on.dropUnlessFilled(table)
+            ? on.dropUnlessFilled(
+                table,
+                by: name,
+                madeWith: laravelTablesMadeWith,
+                signIn: laravelTablesSignIn,
+              )
             : on.dropIfExists(table));
       } else if (on.grammar.dialect.isMySqlFamily) {
         // Its DDL ends a transaction.
@@ -75,7 +89,7 @@ mixin ConnectionTables on Migration {
         // The migration is in no transaction there. This one keeps others
         // from writing between the look and the drop.
         await Container.current.make<DatabaseManager>().transaction(
-          () async => _dropIfEmpty(await _schema(schema), table),
+          () async => _dropIfEmpty(await schemaOn(schema), table),
           connection: _elsewhere,
         );
       }
@@ -84,7 +98,16 @@ mixin ConnectionTables on Migration {
 
   Future<void> _dropIfEmpty(SchemaBuilder on, String table) async {
     if (await _isEmpty(on, table)) {
-      await on.dropUnlessFilled(table);
+      final config = Container.current.make<DatabaseManager>().config;
+      final recorded = config.connections[config.defaultConnection];
+      final there = config.connections[_elsewhere];
+      await on.dropUnlessFilled(
+        table,
+        // Of another database the same name is another application's record.
+        by: name,
+        isOwn: recorded != null && (there?.readsTablesOf(recorded) ?? false),
+        madeWith: laravelTablesMadeWith,
+      );
     }
   }
 
@@ -158,7 +181,9 @@ mixin ConnectionTables on Migration {
     return name == db.config.defaultConnection ? null : name;
   }
 
-  Future<SchemaBuilder> _schema(SchemaBuilder given) async {
+  /// The schema of the connection the setting names, or [given].
+  @internal
+  Future<SchemaBuilder> schemaOn(SchemaBuilder given) async {
     final name = _elsewhere;
     if (name == null) {
       return given;

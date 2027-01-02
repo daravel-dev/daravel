@@ -1,5 +1,5 @@
 <!-- source: testing.md -->
-<!-- sha256:fdd3be2dfd4a -->
+<!-- sha256:7401f8d505b6 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -39,7 +39,12 @@
   SQL-nya sendiri (`COMMIT`, juga di dalam skrip; di MySQL dan MariaDB juga
   `CREATE TABLE`) gagal dengan `StateError`, sebab barisnya akan tertinggal.
 - Fake: `Event.fake()`, `Queue.fake()`, `Storage.fake()`, dengan
-  `assertDispatched`, `assertPushed`, ...
+  `assertDispatched`, `assertPushed`, ... `refreshDatabase` melepas fake
+  `Event` dan `Queue` setelah setiap test, juga fake `Mail`,
+  `Notifications`, `Broadcast`, `Storage`, dan `Http` (sejak 1.38.0) yang
+  dipasang oleh test atau `setUp`; yang dipasang di `setUpAll` tetap ada.
+  Tanpa `refreshDatabase`, `Http.fake()` tetap terpasang sampai
+  `Http.factory.restore()`.
 - Gangguan: `Storm` membuat Redis, database, atau upstream gagal selama satu
   test ([di bawah](#saat-ada-yang-gagal)).
 - Waktu: `freezeTime()`, `travel(duration)`, `travelTo(time)`; waktu domain
@@ -360,7 +365,7 @@ ditawarkan sebagai baris tersendiri; `expectsConfirmation` menjawab `yes`
 atau `no` (default `answer: false`).
 
 ## Di dalam proses atau lewat socket
-<!-- sha256:fdf8b8922184 -->
+<!-- sha256:7ad26dcea09c -->
 
 `TestClient` memanggil `Application.handle` secara langsung: cepat, dan
 cukup untuk sebagian besar test. Apa yang dilakukan `dart:io` sendiri
@@ -379,7 +384,10 @@ final client = TestClient(app, transport: .socket); // satu client
 Aplikasi melihat request yang sama dengan cara mana pun (host `localhost`,
 byte JSON, form, dan multipart yang sama), `actingAs`, `withSession`, serta
 assertion session dan guard tetap bekerja, redirect hanya diikuti dengan
-`followingRedirects()`, dan body gzip tidak dibuka. Dua hal tetap di dalam proses:
+`followingRedirects()`, dan body gzip tidak dibuka. `terminate()` milik
+middleware dan callback `request.defer` sudah berjalan saat panggilan
+kembali, dan error yang tidak di-`await` siapa pun menggagalkan panggilan itu
+bila muncul sebelum itu. Dua hal tetap di dalam proses:
 `withoutExceptionHandling()` (exception tidak bisa menyeberangi socket) dan
 header yang tidak bisa dikirim `HttpClient` (nilai non-ASCII, seperti pada
 fuzzing). Di bawah `refreshDatabase`, server berjalan di dalam transaksi

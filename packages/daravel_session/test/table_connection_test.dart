@@ -72,8 +72,14 @@ void main() {
     await within(const {}, (logs) async {
       await App.make<Migrator>().run();
       await handler().write('one', 'payload');
-      await App.make<Migrator>().rollback();
+      final told = StringBuffer();
+      await IOOverrides.runZoned(
+        App.make<Migrator>().rollback,
+        stderr: () => _Told(told),
+      );
       expect(await handler().read('one'), 'payload');
+      // A new table of users begins at 1 again, and so would its sessions.
+      expect('$told', allOf(contains('[sessions]'), contains('users')));
 
       await App.make<Migrator>().run();
       await handler().destroy('one');
@@ -141,6 +147,40 @@ void main() {
     },
   );
 
+  // Since Laravel 11 its migration of `users` makes `sessions` too.
+  for (final (where, env, connection) in [
+    ('the default connection', const <String, String>{}, null),
+    ('SESSION_CONNECTION', second, 'visitors'),
+  ]) {
+    test("a rollback on $where leaves the empty table that Laravel's migration "
+        'of users made', () async {
+      await within(env, (logs) async {
+        final db = App.make<DatabaseManager>();
+        final schema = SchemaBuilder(await db.executor(connection));
+        await schema.create('migrations', (table) {
+          table.id();
+          table.string('migration');
+          table.integer('batch');
+        });
+        await db.table('migrations', connection: connection).insert({
+          'migration': '0001_01_01_000000_create_users_table',
+          'batch': 1,
+        });
+        await schema.create(
+          'sessions',
+          (table) => table.string('id').primary(),
+        );
+        final migrator = App.make<Migrator>();
+        await migrator.run();
+
+        expect(await migrator.rollback(), hasLength(1));
+
+        // Laravel does not make it again: its migration is recorded.
+        expect(await tableOn(connection), isTrue);
+      });
+    });
+  }
+
   test('SESSION_CONNECTION= is the default connection', () async {
     await within({'SESSION_CONNECTION': ''}, (logs) async {
       await App.make<Migrator>().run();
@@ -148,4 +188,17 @@ void main() {
       expect(await handler().read('one'), 'payload');
     });
   });
+}
+
+/// A `stderr` that keeps what is written to it.
+final class _Told implements Stdout {
+  _Told(this.text);
+
+  final StringBuffer text;
+
+  @override
+  void writeln([Object? object = '']) => text.writeln(object);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

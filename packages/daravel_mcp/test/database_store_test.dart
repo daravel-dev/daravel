@@ -21,16 +21,15 @@ void main() {
     );
     await app.boot();
     addTearDown(app.shutdown);
-    await app.run(() async {
+    Future<SchemaBuilder> dropped() async {
       final schema = await Schema.builder();
-      await const CreateCacheTable().down(schema);
-      await const CreateCacheTable().up(schema);
-    });
-    addTearDown(
-      () => app.run(
-        () async => const CreateCacheTable().down(await Schema.builder()),
-      ),
-    );
+      await schema.dropIfExists('cache');
+      await schema.dropIfExists('cache_locks');
+      return schema;
+    }
+
+    await app.run(() async => const CreateCacheTable().up(await dropped()));
+    addTearDown(() => app.run(dropped));
     final mcp = McpTestClient(TestClient(app));
     // Without `notifications/initialized`, which is one of the changes.
     final started = await mcp.post(

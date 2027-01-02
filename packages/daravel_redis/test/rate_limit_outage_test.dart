@@ -1,11 +1,23 @@
 import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_test/daravel_test.dart';
-import 'package:test/test.dart';
+import 'package:test/test.dart' hide addTearDown, printOnFailure;
+
+import '../../daravel/test/support/side_by_side.dart';
 
 /// `CACHE_LIMITER=redis` with no Redis: a login limit without `failsClosed()`
 /// holds on this server, for each e-mail address and client by itself.
-void main() {
+///
+/// Windows takes two seconds to refuse a connection, and each case asks for a
+/// dozen: more than the 30 s of a test when the machine is busy.
+void main() => sideBySide(
+  'a limiter while Redis is away',
+  limit: const Duration(minutes: 1),
+  outages,
+);
+
+void outages(Cases cases) {
+  final Cases(:test) = cases;
   test('five guesses a minute, not more and not none', () async {
     final app = Application.configure(basePath: '.')
         .withRedis()

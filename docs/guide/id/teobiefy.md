@@ -493,26 +493,30 @@ ikut dikirim di request yang sama tidak melindungi apa pun yang belum
 dilindungi koneksi TLS.
 
 ## Profil payload
-<!-- sha256:fb10fc8c530b -->
+<!-- sha256:81d393ec5f0e -->
 
 teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 `withTeobiefyProfiles()` menambahkan profil dan middleware
 `teobiefy.profile`:
 
 ```dart
-// bootstrap/app.dart, yang berjalan sebelum `.env` dibaca: key dengan id
-// datang dari environment prosesnya (`dart:io`).
+// bootstrap/app.dart, yang berjalan sebelum `.env` dibaca: fungsinya
+// dipanggil setelah itu.
 .withTeobiefyProfiles(
-  keys: {'v1': Platform.environment['TEOBIEFY_ENCRYPTION_KEY_V1'] ?? ''},
+  keysFromEnv: (env) => {'v1': env.string('TEOBIEFY_ENCRYPTION_KEY_V1')},
   responseProfiles: {'api/v1/exams/*': 'encrypted'},
   requestProfiles: {'api/v1/exams/*': 'encrypted'},
 )
 ```
 
-Dengan `keys:`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID` menyebut key yang dipakai
+Variabel yang tidak ada menghentikan boot dengan menyebut namanya;
+`env.string(name, '')` melewatkan key itu. `keys:` menerima map berisi key yang
+sudah tersedia, dan keduanya boleh dipakai bersama. Dengan salah satunya,
+`TEOBIEFY_ENCRYPTION_ACTIVE_KID` menyebut key yang dipakai
 menulis body baru, di sini `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; key lainnya
 tetap membaca yang pernah ditulisnya. Tanpa variabel itu response terenkripsi
-menjadi 500, dan pemeriksaan konfigurasi memperingatkannya. `signingKeys:` dan
+menjadi 500, dan pemeriksaan konfigurasi memperingatkannya.
+`signingKeysFromEnv:`, `signingKeys:`, dan
 `TEOBIEFY_SIGNING_ACTIVE_KID` sama artinya untuk profil bertanda tangan. Satu
 key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
 tanpa `keys:`. Key ditulis sebagai base64 dari byte-nya, dengan atau tanpa
@@ -532,6 +536,11 @@ router membacanya, yaitu sudah di-decode dan tanpa garis miring di akhir.
 menetapkan profil response dan request, seperti attribute `ResponseProfile`
 dan `RequestProfile`. Profilnya adalah `plain`, `compressed`, `encrypted`,
 `compressed_encrypted`, `signed`, dan `compressed_signed`.
+
+Hanya anggota `data` dari sebuah objek JSON yang diolah menurut profil. Jawaban
+tanpa `data`, misalnya map atau list biasa, dikirim apa adanya, tanpa enkripsi:
+kembalikan sebuah resource, atau bungkus sebagai `{'data': …}`.
+
 `TEOBIEFY_ENCRYPTION_DRIVER` bernilai `xchacha20-poly1305`,
 `chacha20-poly1305-ietf`, atau `aes-256-gcm`; `TEOBIEFY_ENCRYPTION_KEY`,
 `TEOBIEFY_ENCRYPTION_ACTIVE_KID`, `TEOBIEFY_SIGNING_KEY`,

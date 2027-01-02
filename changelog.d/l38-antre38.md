@@ -1,0 +1,21 @@
+### Added
+
+- `dartisan queue:work --force`, `force` of Horizon's `SupervisorPlan` and `evenInMaintenanceMode()` on a scheduled task: what works all the same while the application is down, as in Laravel.
+- `daravel_horizon`: `horizon:status` and the dashboard say when the application is down, or that it is not known, so that a queue which stands still explains itself; `GET /stats` has `down`. An `auto` supervisor starts no more workers then, as while it is paused.
+
+### Upgrade notes
+
+- `dartisan down` holds the queue workers and the scheduler too, as Laravel's does. It stopped only requests before, and jobs and scheduled tasks went on. A worker (`queue:work`, the embedded one, Horizon's) finishes its job and takes no new one until `dartisan up`; it hears of either within a second or two. `queue:work --stop-when-empty` and `--once` end then, without a job. A scheduled task that is due is skipped with the reason `maintenance`, and not made up for.
+- What has to go on while the application is down says so now: `queue:work --force`, `force: true` in a `SupervisorPlan` of Horizon, `evenInMaintenanceMode()` on a scheduled task. A scheduled `up` needs the last, or the application stays down. An embedded worker has no such setting: run `queue:work --force` beside the server.
+- `dartisan down` does not wait for the jobs that run. What must not meet one, such as a migration that changes a table in use, still needs the workers stopped. Workers and schedulers of 1.37 go on while the application is down.
+- New public names for the maintenance mode: `WorkerOptions.force`, `SupervisorPlan.force`, `HorizonWorkerStart.force`, `ScheduledTask.evenInMaintenanceMode`, `ScheduledTask.runsInMaintenanceMode`, and `isDownForMaintenance` of `QueueManager`, `Scheduler` and `HorizonMaster`. Give the last to one that you make yourself: without it `dartisan down` does not hold that one.
+- New public name: `ClearedLocksQueueDriver`, for a queue driver of your own whose `clear` can tell of the unique jobs that it deleted, so that their locks are given back.
+- A job that calls `ctx.release(delay)` and then throws, or runs out of time, is tried again after that delay, as in Laravel. It was tried again after its `backoff`, so at once without one. So it is for a job whose middleware released it before `WithoutOverlapping` found its lock store out of reach: it came back after 5 seconds to a minute, however long its delay was. On its last try such a job fails, as before.
+- `MemoryStore.size` can count entries that have expired: a full `memory` cache store drops them in small steps now, and no longer all at once. `pruneExpired()` says a larger number for the same reason. For the number of entries that are still good, `await store.pruneExpired()` before you read `size`.
+- `daravel_redis`: `queue:clear` and `horizon:clear` need more commands from Redis, which matters to a user of Redis' ACL who is given single ones: `HGET`, `ZRANGEBYSCORE` on the `list` engine, and `GET` where the unique locks are in Redis too. Without one of the first two the command fails and deletes nothing.
+
+### Fixed
+
+- The `memory` and `process` cache stores and the JWT denylist, once full, dropped the least recently used entry although expired ones were still there: they looked for those once per sixteenth of their limit only. A stored answer of an idempotent route could go before its time, and a revoked token was accepted again. An entry that is still good now goes only when none has expired.
+- A put into a full `memory` or `process` cache store took longer the more entries the store holds: about 30 microseconds with 100,000, where one below the limit takes less than one. It takes between one and two now. The order in which entries go is the same.
+- `daravel_redis`: `queue:clear` and `horizon:clear` left the unique locks of the jobs they deleted, those pushed while a long queue was cleared among them: every dispatch of those ids was skipped until `uniqueFor` ended, by default a year later. As on the `database` queue, the lock of each job that waited is given back, and that of a job a worker has stays until it is done. It stays too where Redis does not say whether a worker has the job (an ACL without `XPENDING`, on the `stream` engine). Laravel leaves them all.

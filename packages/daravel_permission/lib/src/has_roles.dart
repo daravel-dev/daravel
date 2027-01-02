@@ -48,6 +48,19 @@ base mixin HasRoles on Model {
       key ??
       (throw StateError('Save the $runtimeType before giving it roles.'));
 
+  /// Refuses a model that has been deleted: its rows would be those of the
+  /// next model with its key, where one is given again (a key that the
+  /// application sets, a table made without `AUTOINCREMENT`). Spatie writes
+  /// none for it either (`$model->exists`). One that the application made
+  /// itself for a row that is there was never read, and is taken by its word.
+  void _requireRow() {
+    if (!exists && original[modelDefinition.primaryKey] != null) {
+      throw ModelNotFoundException(Relation.morphClassOf(modelDefinition), [
+        _id,
+      ]);
+    }
+  }
+
   Future<Access> _access(String? guard, Object? team) => PermissionRegistrar
       .current
       .accessOf(_types.first, _id, guard ?? guardName, team: team);
@@ -134,6 +147,7 @@ base mixin HasRoles on Model {
 
   Future<void> _assign(List<Role> roles, Object? team, String type) async {
     if (roles.isNotEmpty) {
+      _requireRow();
       await ensureHoldsModelId('model_has_roles', _id);
     }
     await CancellationToken.unbroken(() async {
@@ -291,6 +305,7 @@ base mixin HasRoles on Model {
     String type,
   ) async {
     if (permissions.isNotEmpty) {
+      _requireRow();
       await ensureHoldsModelId('model_has_permissions', _id);
     }
     await CancellationToken.unbroken(() async {

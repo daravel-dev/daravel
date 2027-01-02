@@ -88,6 +88,52 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | Route | nama, URI, dan parameter `apiResource` |
 | Signed URL | yang relatif (`absolute: false`, `signed:relative`): HMAC-SHA256 dari path dan query dengan kunci `APP_KEY` apa adanya; `APP_PREVIOUS_KEYS` ikut memverifikasi ([Routing](routing.md#signed-url)) |
 
+**Menambahkan Laravel ke proyek Daravel.** `dartisan new` membuat `users` dalam
+migrasi yang namanya sama dengan milik Laravel, jadi `php artisan migrate`
+menganggap migrasinya sendiri sudah dijalankan, dan `password_reset_tokens`
+serta `sessions`, yang juga dibuat migrasi itu, tidak ada. Beri aplikasi Laravel
+sebuah migrasi yang membuat keduanya, dengan panggilan `Schema::create` dari
+`0001_01_01_000000_create_users_table` miliknya, sebelum ia me-reset password
+atau menyimpan session di database (default-nya). Biarkan migrasi itu bertanya
+ke `Schema::hasTable` dulu untuk masing-masing tabel, dan biarkan `down()`-nya
+tidak menghapus apa pun: di database kosong migrasi Laravel sendiri sudah
+membuat keduanya, dan `sessions` bisa jadi buatan `CreateSessionsTable`.
+
+**Tabel yang sudah dibuat Laravel.** `dartisan migrate` memakai tabel yang sudah
+ada, seperti `personal_access_tokens` dan `features`, apa pun nama migrasi yang
+membuatnya (`php artisan install:api` memberinya tanggal hari itu). Tabel dari
+rilis yang lebih lama bisa jadi tidak punya kolom yang dipakai di sini. Setiap
+`migrate` menyebutnya di stderr, lengkap dengan `ALTER TABLE` yang
+menambahkannya, sampai kolom itu ada:
+
+| Tabel | Tanpa | Selama itu |
+|---|---|---|
+| `personal_access_tokens` dari Sanctum 2 | `expires_at` | `Auth.issueToken` gagal |
+| `failed_jobs` dari Laravel 7 dan yang lebih lama | `uuid` | job yang gagal tidak bisa dicatat |
+| `activity_log` dari Spatie 3.x | `event`, `batch_uuid` | tidak ada yang bisa dicatat |
+| `activity_log` dari Spatie 5.x | `batch_uuid` | tidak ada yang bisa dicatat |
+| `media` dari Spatie 8.x dan yang lebih lama | `generated_conversions`; sampai 7.x juga `uuid`, `conversions_disk` | file tidak bisa ditambahkan |
+
+Kolomnya ditambahkan dalam keadaan kosong. Isinya untuk baris yang sudah ada,
+menurut paket Laravel-nya, dijelaskan di panduan upgrade paket itu.
+
+**Rollback.** `dartisan migrate:rollback` dan `migrate:reset` melewati migrasi
+milik Laravel, seperti `php artisan` melewati milik Daravel, dan migrasi itu
+tetap tercatat. Bila sebuah tabel hilang padahal salah satunya menambahkan kolom
+ke sana, kolom itu tidak kembali bersama tabelnya: `php artisan migrate`
+menganggap migrasinya sudah dijalankan. Jadi rollback dulu migrasi Laravel.
+
+Migrasi yang dikenal keduanya dengan nama yang sama adalah satu migrasi untuk
+keduanya, dan rollback di sini juga menghapus tabel-tabelnya. **`users`
+terhapus bersama semua barisnya**; token, `features`, tabel cache, queue, dan
+tabel lain yang [mungkin milik Laravel](database.md#migrasi) tetap ada selama
+berisi baris. Token, session, dan fitur mengenali penggunanya dari id, dan
+`users` yang baru mulai lagi dari 1: kosongkan juga tabel-tabel itu, atau
+isinya berlaku untuk siapa pun yang mendapat id tersebut. Namanya lalu tidak
+tercatat lagi, dan `php artisan migrate` akan berhenti di tabel itu: jalankan
+dulu `dartisan migrate`, yang memakai tabel itu apa adanya dan mencatat lagi
+namanya.
+
 ## Perbedaan yang disengaja
 
 | Laravel | Daravel | Alasannya |
@@ -168,6 +214,12 @@ berjalan satu kali untuk masing-masing; dalam kasus yang jarang, pada
 penyimpanan lock selain `database`, hanya yang lebih lama dari dua dispatch
 yang dibuat bersamaan yang berjalan.
 
+**Rate limit.** Middleware `throttle` dan `RateLimiter` tiap aplikasi menghitung
+sendiri-sendiri, juga di satu cache store: batas 5 login per menit menjadi 5 di
+masing-masing selama keduanya melayani endpoint itu. Biarkan satu aplikasi saja
+yang melayaninya, atau hitung dengan [`Redis.throttle`](redis.md), yang dibagi
+keduanya.
+
 **Queue.** Kedua framework bisa memakai satu tabel `jobs`, tetapi
 masing-masing hanya menjalankan job miliknya sendiri: payload Laravel
 membawa command yang di-serialize PHP, sedangkan payload Daravel membawa job
@@ -178,6 +230,19 @@ tidak bisa melakukan hal yang sama untuk job Daravel, jadi beri Daravel nama
 queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
+Keduanya juga bisa memakai satu tabel `failed_jobs`: `queue:retry` di sisi mana
+pun mengembalikan job milik sisi lain ke queue-nya. Daravel mempertahankan payload
+yang ditulis Laravel, kecuali jumlah percobaan dan jendela retry, yang dimulai lagi
+seperti pada `queue:retry` milik Laravel; panjang jendelanya ditambahkan sebagai
+`daravel:retryWindow`. Jendela itu hanya dimulai lagi untuk job Laravel 12 atau
+lebih baru: panjangnya dihitung dari `createdAt`, yang tidak ada di payload
+versi sebelumnya, dan menjadi terlalu panjang untuk job yang sudah pernah diulang
+oleh Laravel sendiri. Laravel menulis ulang payload job Daravel dari array PHP,
+sehingga objek kosong di data job (`{"options": {}}`) menjadi list kosong; jadi
+buat `fromJson` menerima keduanya. Daravel hanya mengembalikan job yang
+koneksinya adalah tabel `jobs` di sini; job Laravel di Redis atau SQS diulang
+dengan `php artisan queue:retry`.
+
 [Tabel paritas](../parity.md) mencantumkan setiap API yang dipetakan dan apa
 yang belum ada.
 

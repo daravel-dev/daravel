@@ -31,7 +31,10 @@ database that ran Spatie's migration keeps it. A rollback leaves the tables too
 when the `migrations` table has that migration
 (`<timestamp>_create_permission_tables`), and otherwise drops them with their
 rows. With only some of the others there (a run on MySQL that stopped part
-way), it throws and names those that are missing.
+way), it throws and names those that are missing. `dartisan migrate` says on
+stderr when the tables lack a column that is read here: the team column while
+`PERMISSION_TEAMS` is on ([Teams](#teams)), or `model_id`, whose name
+`model_morph_key` changes in Laravel and nothing changes here.
 
 ## The model
 
@@ -99,6 +102,13 @@ and `checkPermissionTo` answers `false` instead, as both do with wildcards on. `
 `givePermissionTo` takes ids too (`givePermissionTo(3)`). `Role.create` refuses a
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
 given (`GuardDoesNotMatch`); the messages are Spatie's.
+
+A model that you have deleted is given nothing: `assignRole`,
+`givePermissionTo`, `syncRoles` and `syncPermissions` throw a
+`ModelNotFoundException`, a `404` in a request. The two syncs ask the database
+for the row. The other two do not: a model that was read before something else
+deleted its row still gets the role, so read it again first where that can
+happen.
 
 ### Keys that are texts
 
@@ -259,6 +269,14 @@ cache store shared between servers (`CACHE_STORE=database` or `redis`),
 on every server. A change made by a
 Laravel application shows within `PERMISSION_CACHE_TTL` (5 minutes).
 
+Spatie keeps the list of roles and permissions in Laravel's cache for 24 hours,
+so Laravel may not know a permission that was created here, or that a role lost
+one. A change made through Daravel drops that list when both use one cache store
+(`database` or `redis`) with the same `CACHE_PREFIX`, and Laravel keeps Spatie's
+`permission.cache.key`. Otherwise run `php artisan permission:cache-reset` after
+it. Which roles and permissions a
+model has is read from the database each time.
+
 Clearing the cache changes nothing in this: the shared version then gets a
 new value, and each server reads roles and permissions again. While the
 cache store cannot be reached, checks read the database about once a second
@@ -376,7 +394,8 @@ without teams, add `AddPermissionTeamFields` after it, Spatie's
 ])
 ```
 
-List it only when turning teams on: while teams are off it throws before
+Without it, each `migrate` with teams on says on stderr that the column is
+missing. List it only when turning teams on: while teams are off it throws before
 changing anything, so it is not recorded as run and still upgrades the
 tables once teams are on (Spatie's returns without a word, and is then
 never run again). When the tables are in the teams shape already (made

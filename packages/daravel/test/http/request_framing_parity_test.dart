@@ -54,9 +54,7 @@ void main() {
     var ignoredUpgrades = 0;
     var escapedTargets = 0;
     var oddLines = 0;
-    for (var n = 0; n < 10000; n++) {
-      final streamCase = cases.next();
-      final chunks = cases.split(streamCase.bytes);
+    Future<void> check(_Case streamCase, List<Uint8List> chunks) async {
       final handed = _handOn(chunks);
       var out = _asSent(handed.bytes, streamCase.bytes);
       if (out.length < handed.bytes.length) {
@@ -118,10 +116,20 @@ void main() {
               '  dart:io: ${plain.records}\n  framed: ${framed.records}',
         ),
       );
-      if (failures.length > 5) {
-        break;
+    }
+
+    // Some at once: behind a text that is no request `dart:io` stops reading
+    // before it ends the connection, and the client has its second to take the
+    // answer before, whether it is there or not.
+    var n = 0;
+    Future<void> lane() async {
+      while (n++ < 10000 && failures.length <= 5) {
+        final streamCase = cases.next();
+        await check(streamCase, cases.split(streamCase.bytes));
       }
     }
+
+    await Future.wait([for (var i = 0; i < 32; i++) lane()]);
     expect(failures, isEmpty, reason: failures.take(5).join('\n\n'));
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
@@ -865,7 +873,7 @@ final class _FakeSocket extends Stream<Uint8List> implements Socket {
   bool setOption(SocketOption option, bool enabled) => true;
 
   @override
-  Uint8List getRawOption(RawSocketOption option) => Uint8List(0);
+  Uint8List getRawOption(RawSocketOption option) => option.value;
 
   @override
   void setRawOption(RawSocketOption option) {}

@@ -35,6 +35,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     this._connections,
     this._wrap, {
     required this._heardAgain,
+    required this._inLine,
     required this._backlog,
     required this._listensLess,
   }) : super(_connections.stream);
@@ -123,7 +124,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// then up to [listeners] times); each connection accepted is handed on
   /// through [wrap], if given.
   /// [heardAgain] tells how many requests came on kept connections so far
-  /// ([portion]).
+  /// ([portion]), and [inLine] how many have been read and wait for their turn
+  /// ([stopAccepting]).
   /// Up to [backlog] connections wait in the kernel to be accepted (it caps
   /// the number: `net.core.somaxconn` on Linux).
   static Future<GracefulServerSocket> bind(
@@ -133,6 +135,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     int backlog = ServeOptions.listenBacklog,
     Socket Function(Socket connection)? wrap,
     int Function()? heardAgain,
+    int Function()? inLine,
     @visibleForTesting bool? isLinux,
   }) async {
     // Bound first: nothing to leak if it fails.
@@ -172,6 +175,7 @@ final class GracefulServerSocket extends StreamView<Socket>
       connections,
       wrap,
       heardAgain: heardAgain ?? () => 0,
+      inLine: inLine ?? () => 0,
       backlog: backlog,
       listensLess: listensLess,
     );
@@ -285,6 +289,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   final Zone _zone = Zone.current;
   final int _backlog;
   final int Function() _heardAgain;
+  final int Function() _inLine;
   final Socket Function(Socket connection)? _wrap;
   final StreamController<Socket> _connections;
 
@@ -454,10 +459,11 @@ final class GracefulServerSocket extends StreamView<Socket>
       : AcceptQueue(address, port).length;
 
   /// Whether those of the last call are refused from now on, all of them and
-  /// for good: once the server falls behind ([refuseRest]), or half of the
-  /// time there was when it ended has gone by, or no more is left than the
-  /// refusals take ([_refusals], or three turns of the event loop as long as
-  /// the last). Before that the oldest are served, as long as it goes well.
+  /// for good, with those that waited in line then ([_inLine]): once the server
+  /// falls behind ([refuseRest]), or half of the time there was when it ended
+  /// has gone by, or no more is left than the refusals take ([_refusals], or
+  /// three turns of the event loop as long as the last). Before that the oldest
+  /// are served, as long as it goes well.
   ///
   /// It is asked for each request that has been read, and looks at the clock
   /// itself: on a machine that is late a timer waits behind the requests it is
@@ -483,7 +489,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// its connection, on a machine at rest and on one that is late.
   Duration get _refusals => _takenIn == 0
       ? Duration.zero
-      : _takingIn * (5 * _waiting.length / _takenIn);
+      : _takingIn * (5 * (_waiting.length + _inLine()) / _takenIn);
 
   Stopwatch _sinceStop = Stopwatch();
 
@@ -539,18 +545,19 @@ final class GracefulServerSocket extends StreamView<Socket>
     await Future.any([_closeListeners(), _isFinishing.future])
         .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
-    if (_waiting.isEmpty) {
+    if (_waiting.isEmpty && _inLine() == 0) {
       return;
     }
     final ended = watch.elapsed;
     final half = ended + (within - ended) ~/ 2;
     var last = ended;
     // Those that are served a few at a time, and the next when their requests
-    // have been read: more at once put a server on a busy machine behind by
+    // have been read, and nobody is in line, where whoever is has waited for
+    // longer: more at once put a server on a busy machine behind by
     // themselves, and it would refuse all others for that. On Windows, where
     // [_pace] takes a tick of the clock, they are read before any timer.
     final pace = _isWindows ? Duration.zero : _pace;
-    while (_waiting.isNotEmpty) {
+    while (_waiting.isNotEmpty || _inLine() > 0) {
       final now = watch.elapsed;
       if (now >= within) {
         _letGo();
@@ -566,7 +573,9 @@ final class GracefulServerSocket extends StreamView<Socket>
       _lateAt = latest < half ? latest : half;
       _isLate = isLate;
       final most = !_isLate
-          ? portion ~/ 2
+          ? _inLine() > 0
+                ? 0
+                : portion ~/ 2
           : within - now < threeTurns
           ? _waiting.length
           : refusedAtOnce;

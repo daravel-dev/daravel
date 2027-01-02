@@ -224,11 +224,16 @@ final class RedisKeysAuditCommand extends DaravelCommand {
     final cachePrefix =
         '${redis.prefix}${config.section<CacheConfig>().prefix}';
     final match = argResults!['match'] as String? ?? '${redis.prefix}*';
+    final given = (argResults!['limit']! as String).trim();
+    final limit = given.isEmpty
+        ? 20
+        : int.tryParse(given) ??
+              usageException('--limit must be an integer, got "$given".');
     final audit = await auditRedisKeys(
       Redis.connection(_connection(this)),
       match: match,
       cachePrefix: cachePrefix,
-      limit: int.tryParse(argResults!['limit']! as String) ?? 20,
+      limit: limit,
     );
     stdout.writeln('${audit.keys} keys match $match');
     for (final MapEntry(key: type, value: count) in audit.types.entries) {

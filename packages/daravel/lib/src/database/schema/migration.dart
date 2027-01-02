@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:meta/meta.dart';
 
@@ -8,6 +9,7 @@ import '../advisory_lock.dart';
 import '../database_manager.dart';
 import '../query/query_builder.dart';
 import '../query_executor.dart';
+import 'keeps_tables.dart';
 import 'schema_builder.dart';
 
 /// A schema migration. [name] must be unique and stable (it is recorded in
@@ -298,6 +300,35 @@ final class Migrator {
   }
 
   Future<List<String>> _run() async {
+    final migrated = await _runPending();
+    // After them: one of the application's own may add the column.
+    await _tellLacking();
+    return migrated;
+  }
+
+  /// Says on stderr what the tables lack that [KeepsTables] kept. It is no
+  /// error: an application that does not use the column runs without it, and
+  /// one that cannot be looked at is no reason to stop a deployment.
+  Future<void> _tellLacking() async {
+    for (final migration in _byName().values) {
+      if (migration is! KeepsTables) {
+        continue;
+      }
+      try {
+        final lines = await migration.lacking(
+          SchemaBuilder(await _db.executor()),
+        );
+        lines.forEach(stderr.writeln);
+      } on Object catch (error) {
+        stderr.writeln(
+          'Could not look whether the tables of [${migration.name}] have '
+          'every column: $error',
+        );
+      }
+    }
+  }
+
+  Future<List<String>> _runPending() async {
     final all = _byName().values;
     await install();
     final ran = await _ranNames();
@@ -401,26 +432,38 @@ final class Migrator {
     ];
   }
 
-  /// Rolls back [names], which stand in the order of [recorded].
+  /// Rolls back [names], which stand in the order of [recorded]. One that is
+  /// not registered, a Laravel application's say, is told on stderr and passed
+  /// over, as Laravel does; it stays recorded.
   Future<List<String>> _rollbackNames(
     List<String> names,
     Future<List<String>> Function() recorded,
   ) async {
     final byName = _byName();
     final rolledBack = <String>[];
+    final passed = <String>{};
     for (final name in names) {
       final migration = byName[name];
       if (migration == null) {
-        throw StateError(
-          'Migration [$name] was recorded in the database but is not registered '
-          'in withMigrations(); cannot roll it back.',
+        stderr.writeln(
+          'Migration not found: [$name]. It is recorded in the table [$table], '
+          'but not listed in withMigrations(), and was not rolled back.',
         );
+        passed.add(name);
+        continue;
       }
       await _ensureLocked();
-      final applied = await _apply(migration, recorded: recorded, () async {
-        await migration.down(SchemaBuilder(await _db.executor()));
-        await CancellationToken.uncancellable(() => _forget(name));
-      });
+      final applied = await _apply(
+        migration,
+        recorded: () async => [
+          for (final name in await recorded())
+            if (!passed.contains(name)) name,
+        ],
+        () async {
+          await migration.down(SchemaBuilder(await _db.executor()));
+          await CancellationToken.uncancellable(() => _forget(name));
+        },
+      );
       if (applied) {
         rolledBack.add(name);
       }

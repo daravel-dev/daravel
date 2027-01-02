@@ -17,6 +17,8 @@ List<Object?>? mysqlBindings(List<Object?> bindings) {
   for (var i = 0; i < values.length; i++) {
     final value = bindings[i];
     values[i] = switch (value) {
+      // Nearly all: asked first, before the six kinds that are not.
+      null || String() || num() => value,
       bool() => value ? 1 : 0,
       DateTime() => formatDateTime(value),
       Enum() => value.name,

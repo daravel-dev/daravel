@@ -279,18 +279,29 @@ final class AdoptCommand extends Command<int> {
     } else if (report.failed) {
       report.note('.env not changed because of the failures above.');
     } else {
-      var content = target.existsSync() ? target.readAsStringSync() : '';
-      if (content.isNotEmpty) {
-        File('${target.path}.before-adopt').writeAsStringSync(content);
-      }
+      final before = target.existsSync() ? target.readAsStringSync() : '';
+      var content = before;
       for (final MapEntry(:key, :value) in adopted.entries) {
         content = setEnvValue(content, key, _quote(value));
       }
-      target.writeAsStringSync(content);
-      report.ok(
-        'Wrote ${adopted.length} setting(s) to .env'
-        '${content.isEmpty ? '' : ' (previous file: .env.before-adopt)'}',
-      );
+      if (content == before) {
+        report.ok('.env not changed: it has these settings already.');
+      } else {
+        File? kept;
+        if (before.isNotEmpty) {
+          // An earlier one stays: it may have the only copy of a key.
+          kept = File('${target.path}.before-adopt');
+          for (var n = 2; kept!.existsSync(); n++) {
+            kept = File('${target.path}.before-adopt-$n');
+          }
+          kept.writeAsStringSync(before);
+        }
+        target.writeAsStringSync(content);
+        report.ok(
+          'Wrote ${adopted.length} setting(s) to .env'
+          '${kept == null ? '' : ' (previous file: ${p.basename(kept.path)})'}',
+        );
+      }
     }
     report.print();
     return report.failed ? 1 : 0;

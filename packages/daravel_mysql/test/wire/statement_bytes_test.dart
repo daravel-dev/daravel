@@ -108,16 +108,20 @@ void main() {
     });
 
     test('are read anew when a single byte of them is different', () {
-      final known = read([first, second])!;
-      // Not the lengths in it: with those the definition cannot be read.
-      final name = utf8.encode('a_column_of_some_length').length;
-      for (var at = second.length - 13 - name; at < second.length; at++) {
-        if (at == second.length - 13) continue;
-        final changed = Uint8List.fromList(second)..[at] ^= 1;
-        final columns = read([first, changed], known)!;
-        expect(columns, isNot(same(known)), reason: 'byte $at');
-        expect(columns.packets, hasLength(2));
-        expect(columns.packets.first.name, 'id');
+      // Eight lengths, as they are compared eight bytes at a time.
+      for (var name = 16; name < 24; name++) {
+        final second = _definition('x' * name);
+        final known = read([first, second])!;
+        // Not the lengths in it: with those the definition cannot be read.
+        for (var at = second.length - 13 - name; at < second.length; at++) {
+          if (at == second.length - 13) continue;
+          final changed = Uint8List.fromList(second)..[at] ^= 1;
+          final columns = read([first, changed], known)!;
+          final reason = 'byte $at of ${second.length}';
+          expect(columns, isNot(same(known)), reason: reason);
+          expect(columns.packets, hasLength(2));
+          expect(columns.packets.first.name, 'id');
+        }
       }
     });
 
@@ -131,6 +135,79 @@ void main() {
       expect(other.add(first, 0, first.length), isNull);
       final changed = _definition('a_column_of_some_lengtX');
       expect(other.add(changed, 0, changed.length), isNot(same(known)));
+    });
+
+    /// [definitions] as packets, the first behind that of their number.
+    Uint8List packets(List<Uint8List> definitions, {int first = 2}) =>
+        Uint8List.fromList([
+          for (final (i, definition) in definitions.indexed) ...[
+            ...[definition.length, definition.length >> 8, 0, first + i],
+            ...definition,
+          ],
+        ]);
+
+    test('are passed over together when they are those of the last time', () {
+      // Eight lengths, as they are compared eight bytes at a time; and more
+      // columns than a packet's place has numbers.
+      for (final definitions in [
+        for (var length = 16; length < 24; length++)
+          [first, _definition('x' * length)],
+        [first],
+        List.filled(300, second),
+      ]) {
+        final known = read(definitions)!;
+        final all = packets(definitions);
+        for (final before in [0, 5]) {
+          final buffer =
+              Uint8List.fromList([...Uint8List(before), ...all, 5, 0, 0, 4]);
+          final reader = ColumnsReader(known, definitions.length);
+          expect(reader.pass(buffer, before), before + all.length);
+          expect(reader.known, same(known));
+          expect(reader.pass(buffer, before), before, reason: 'only once');
+        }
+        // Nothing behind them.
+        final reader = ColumnsReader(known, definitions.length);
+        expect(reader.pass(all, 0), all.length);
+      }
+    });
+
+    test('are read one by one when a byte is another or is not there yet', () {
+      for (var name = 16; name < 24; name++) {
+        final definitions = [first, _definition('x' * name)];
+        final known = read(definitions)!;
+        final all = packets(definitions);
+        for (var at = 0; at < all.length; at++) {
+          final reason = 'byte $at of ${all.length}';
+          final changed = Uint8List.fromList(all)..[at] ^= 1;
+          expect(ColumnsReader(known, 2).pass(changed, 0), 0, reason: reason);
+          final cut = Uint8List.sublistView(all, 0, at);
+          expect(ColumnsReader(known, 2).pass(cut, 0), 0, reason: reason);
+        }
+        // What was not passed over is read as it would have been.
+        final other = _definition('y' * name);
+        final changed = packets([first, other]);
+        final reader = ColumnsReader(known, 2);
+        expect(reader.pass(changed, 0), 0);
+        expect(reader.add(changed, 4, 4 + first.length), isNull);
+        final columns =
+            reader.add(changed, changed.length - other.length, changed.length)!;
+        expect([for (final column in columns.packets) column.name],
+            ['id', 'y' * name]);
+      }
+    });
+
+    test('are not passed over when there are others, or some were read', () {
+      final known = read([first, second])!;
+      final all = packets([first, second]);
+      expect(ColumnsReader(null, 2).pass(all, 0), 0);
+      expect(ColumnsReader(known, 1).pass(all, 0), 0);
+      expect(ColumnsReader(known, 3).pass(all, 0), 0);
+      final reader = ColumnsReader(known, 2)..add(all, 4, 4 + first.length);
+      expect(reader.pass(all, 0), 0);
+      // The places of a later result go on from the one before.
+      expect(
+          ColumnsReader(known, 2).pass(packets([first, second], first: 7), 0),
+          0);
     });
   });
 }

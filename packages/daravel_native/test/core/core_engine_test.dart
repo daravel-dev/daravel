@@ -189,8 +189,8 @@ void main() {
     expect(ClientSockets.openerFor('127.0.0.1', client: 'test'), isNull);
   });
 
-  test('a request read while the loop is behind gets 503 with Retry-After, '
-      'and the connection is kept', () async {
+  test('a request that was read when the loop had been behind for too long '
+      'gets 503 with Retry-After, and the connection is kept', () async {
     final entered = Completer<void>();
     final release = Completer<void>();
     final (server, _) = await serve(
@@ -210,9 +210,10 @@ void main() {
     await answers.moveNext();
     socket.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n');
     await socket.flush();
-    // The request is sent, and the loop held before it can be read.
-    final held = Stopwatch()..start();
-    while (held.elapsed < const Duration(seconds: 1)) {}
+    // The request is sent, and the loop held before it can be read: for longer
+    // than a burst may take, also if a timer comes before it, of which a late
+    // one counts for a quarter.
+    sleep(const Duration(seconds: 2));
     await answers.moveNext();
     expect(
       answers.current,

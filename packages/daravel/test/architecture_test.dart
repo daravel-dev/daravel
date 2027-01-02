@@ -799,7 +799,7 @@ const Map<String, String> _knownFutureFields = {
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
-  'database/orm/model.dart:done':
+  'database/orm/model.dart:waited':
       'the end of an insert: completed without a value, never with an error',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
@@ -881,6 +881,7 @@ const Map<String, String> _knownFutureFields = {
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',
   'queue/drivers.dart:_untilSubscribed': 'completed with no error',
+  'queue/drivers.dart:_untilOver': 'completed with no error',
   'queue/queue_manager.dart:_future': 'per PendingDispatch, one owner',
   'queue/queue_manager.dart:_idle': 'completed with no error',
   'schedule/schedule.dart:_ticks': 'the scheduler, one owner',

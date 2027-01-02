@@ -74,8 +74,9 @@ void main() {
     Directory(dir).createSync(recursive: true);
     final stamp = age == null ? null : DateTime.now().subtract(age);
     for (var i = 0; i < count; i++) {
-      final file = File(p.join(dir, '$prefix${'$i'.padLeft(6, '0')}'))
-        ..writeAsStringSync('a:0:{}');
+      final file = File(
+        p.join(dir, '$prefix${'$i'.padLeft(40 - prefix.length, '0')}'),
+      )..writeAsStringSync('a:0:{}');
       if (stamp != null) {
         file.setLastModifiedSync(stamp);
       }
@@ -111,12 +112,41 @@ void main() {
 
       travel(const Duration(minutes: 121));
       expect(
-        await handler.read('new000000'),
+        await handler.read('new'.padRight(40, '0')),
         isNull,
         reason: 'travel() ages the files',
       );
       await handler.gc(lifetime);
       expect(left(dir, 'new'), isEmpty);
+    });
+
+    test('deletes no file that is not named as a session is', () async {
+      files(base.path, 'old', 1, age: const Duration(days: 2));
+      // What an application's directory holds: `SESSION_FILES=` left empty.
+      const others = [
+        'pubspec.yaml',
+        'database.sqlite',
+        'LICENSE',
+        'README.md',
+      ];
+      for (final name in others) {
+        File(p.join(base.path, name))
+          ..writeAsStringSync('not a session')
+          ..setLastModifiedSync(
+            DateTime.now().subtract(const Duration(days: 2)),
+          );
+      }
+      final handler = FileSessionHandler(
+        base.path,
+        lifetime: lifetime,
+        gcBudget: unbounded,
+      );
+      await handler.gc(lifetime);
+      expect(left(base.path, 'old'), isEmpty);
+      expect([
+        for (final name in others)
+          if (File(p.join(base.path, name)).existsSync()) name,
+      ], others);
     });
 
     test('a clock moved back expires nothing', () async {
@@ -126,7 +156,7 @@ void main() {
       travel(const Duration(hours: -3));
       await handler.gc(lifetime);
       expect(left(dir, 'new'), hasLength(5));
-      expect(await handler.read('new000000'), 'a:0:{}');
+      expect(await handler.read('new'.padRight(40, '0')), 'a:0:{}');
     });
 
     test('one call examines at most gcBatch files', () async {

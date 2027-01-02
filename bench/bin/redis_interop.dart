@@ -48,7 +48,7 @@ Future<void> main(List<String> args) async {
       case 'throttle':
         final result = await Redis.throttle('reports')
             .allow(2)
-            .every(const Duration(seconds: 60))
+            .every(const Duration(minutes: 10))
             .block(Duration.zero)
             .then(() => 'ran', (error) => 'refused');
         return 'throttle=$result';

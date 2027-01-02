@@ -11,7 +11,15 @@ import 'package:test/test.dart';
 ///
 /// Registered first in `main` (`tearDown(expectWebSocketCountsReleased)`),
 /// it runs after the tests' own tear-downs, the engine's stop included.
-Future<void> expectWebSocketCountsReleased() async {
+Future<void> expectWebSocketCountsReleased() async => expect(
+  await webSocketCountsLeft(),
+  isEmpty,
+  reason: 'released once the connections ended',
+);
+
+/// The counts of [expectWebSocketCountsReleased] that are not zero, once they
+/// are or five seconds passed.
+Future<Map<String, int?>> webSocketCountsLeft() async {
   const names = [
     'assembling',
     'held',
@@ -28,9 +36,8 @@ Future<void> expectWebSocketCountsReleased() async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     counts = WebSocketGuardStats.toJson();
   }
-  expect(
-    {for (final name in names) name: counts[name]},
-    {for (final name in names) name: 0},
-    reason: 'released once the connections ended',
-  );
+  return {
+    for (final name in names)
+      if (counts[name] != 0) name: counts[name],
+  };
 }

@@ -67,6 +67,11 @@ void main() {
         ConnectionConfig.fromUrl('sqlite:///var/app.sqlite').database,
         '/var/app.sqlite',
       );
+      // The one way to write a whole path of Windows as a URL.
+      expect(
+        ConnectionConfig.fromUrl('sqlite:///D:/data/app.sqlite').database,
+        Platform.isWindows ? 'D:/data/app.sqlite' : '/D:/data/app.sqlite',
+      );
     });
 
     test('rejects what is not a database URL', () {
@@ -338,6 +343,50 @@ void main() {
         reason: 'only MySQL and MariaDB read it',
       );
     });
+  });
+
+  test('the boot check refuses a timeout that is no number of seconds', () {
+    Iterable<ConfigIssue> check(Map<String, String> env) {
+      final repository = ConfigRepository()
+        ..register<DatabaseConfig>(
+          DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv'),
+        );
+      return DatabaseConfig.check(Env.fromMap(env), repository);
+    }
+
+    for (final driver in ['pgsql', 'mysql', 'mariadb']) {
+      for (final name in [
+        'DB_CONNECT_TIMEOUT',
+        'DB_QUERY_TIMEOUT',
+        'DB_IDLE_TRANSACTION_TIMEOUT',
+      ]) {
+        for (final bad in ['30s', '1.5', 'abc', '99999999999999999']) {
+          expect(
+            check({'DB_CONNECTION': driver, name: bad}).single,
+            isA<ConfigIssue>()
+                .having((i) => i.level, 'level', ConfigIssueLevel.error)
+                .having(
+                  (i) => i.message,
+                  'message',
+                  allOf(contains(name), contains('"$bad"')),
+                ),
+            reason: '$driver $name=$bad',
+          );
+        }
+        for (final good in ['', '0', '15']) {
+          expect(
+            check({'DB_CONNECTION': driver, name: good}),
+            isEmpty,
+            reason: '$driver $name=$good',
+          );
+        }
+      }
+    }
+    expect(
+      check({'DB_CONNECTION': 'sqlite', 'DB_QUERY_TIMEOUT': '30s'}),
+      isEmpty,
+      reason: 'SQLite does not read it',
+    );
   });
 
   group('DB_INIT_COMMANDS (#709)', () {

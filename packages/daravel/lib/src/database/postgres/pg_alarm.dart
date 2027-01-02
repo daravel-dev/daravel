@@ -1,8 +1,15 @@
 import 'dart:async';
 
+import '../../foundation/process_clock.dart';
+
 /// Time that only goes forward, in microseconds.
-int pgNow() => _clock.elapsedMicroseconds;
-final Stopwatch _clock = Stopwatch()..start();
+int pgNow() {
+  // The start first: the first reading makes it.
+  final start = _start;
+  return ProcessClock.now - start;
+}
+
+final int _start = ProcessClock.now;
 
 /// The moment [timeout] from now, as [pgNow] counts; [never] without one.
 int pgDeadline(Duration? timeout) =>

@@ -37,6 +37,52 @@ final class Member extends Model with AuthenticatableModel {
   ModelDefinition<Member> get modelDefinition => Member.definition;
 }
 
+/// Whose rows give another column the name that is asked for.
+final class Renamed extends Model with AuthenticatableModel {
+  static final ModelDefinition<Renamed> definition = ModelDefinition<Renamed>(
+    table: 'members',
+    factory: Renamed.new,
+    timestamps: false,
+    globalScopes: [
+      (query) => query.select(['members.*', 'members.nick as name']),
+    ],
+  );
+
+  @override
+  ModelDefinition<Renamed> get modelDefinition => Renamed.definition;
+}
+
+/// Whose rows give the number that is asked for the text of another column.
+final class Mistaken extends Model with AuthenticatableModel {
+  static final ModelDefinition<Mistaken> definition = ModelDefinition<Mistaken>(
+    table: 'members',
+    factory: Mistaken.new,
+    timestamps: false,
+    globalScopes: [
+      (query) => query.select(['members.id', 'members.nick as company_id']),
+    ],
+  );
+
+  @override
+  ModelDefinition<Mistaken> get modelDefinition => Mistaken.definition;
+}
+
+/// As [Mistaken], in a way of writing it that only the database reads.
+final class Unseen extends Model with AuthenticatableModel {
+  static final ModelDefinition<Unseen> definition = ModelDefinition<Unseen>(
+    table: 'members',
+    factory: Unseen.new,
+    timestamps: false,
+    globalScopes: [
+      (query) =>
+          query.select(['members.*']).selectRaw("members.nick 'company_id'"),
+    ],
+  );
+
+  @override
+  ModelDefinition<Unseen> get modelDefinition => Unseen.definition;
+}
+
 /// A database finds a user by more texts than the one that is stored. A
 /// limiter counts by the text that came, in its plain spelling: a user is
 /// found by the spellings that count as one, and by no others.
@@ -173,6 +219,36 @@ void main() {
     test('one that the query selects under another name', () async {
       expect(await found({'members.name': 'Ana'}), isTrue);
       expect(await found({'members.name': 'Annie'}), isFalse);
+      final renamed = ModelUserProvider<Renamed>(Renamed.definition);
+      await app.run(() async {
+        expect(await renamed.retrieveByCredentials({'name': 'ana'}), isNotNull);
+        expect(await renamed.retrieveByCredentials({'name': 'Annie'}), isNull);
+      });
+    });
+
+    test('one whose name the rows have for another, which holds just what was '
+        'typed', () async {
+      final mistaken = ModelUserProvider<Mistaken>(Mistaken.definition);
+      await app.run(() async {
+        await DB.table('members').update({'nick': '7.0'});
+        expect(
+          await mistaken.retrieveByCredentials({'company_id': 7}),
+          isNotNull,
+        );
+        expect(
+          await mistaken.retrieveByCredentials({'company_id': '7.0'}),
+          isNull,
+        );
+        final unseen = ModelUserProvider<Unseen>(Unseen.definition);
+        expect(
+          await unseen.retrieveByCredentials({'company_id': 7}),
+          isNotNull,
+        );
+        expect(
+          await unseen.retrieveByCredentials({'company_id': '7.0'}),
+          isNull,
+        );
+      });
     });
 
     test('a value inside of a JSON column', () async {

@@ -853,14 +853,114 @@ final class Application {
   bool get servesBroadcastingOnly => _broadcastingOnly != null;
 
   /// The configuration checks [boot] runs besides `ConfigValidator`'s
-  /// defaults: the database's, the queue's and those packages registered
-  /// with [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs
-  /// them too.
+  /// defaults: the database's, the mail's, the cache's, the queue's, that of
+  /// the drivers' names and those packages registered with
+  /// [ApplicationBuilder.withConfigCheck]. `dartisan doctor` runs them too.
   List<ConfigCheck> get configChecks => List.unmodifiable([
     DatabaseConfig.check,
+    MailConfig.check,
+    _checkCacheLimits,
     _checkQueueConfig,
+    _checkDriverNames,
     ..._builder._configChecks,
   ]);
+
+  /// Of the [CacheConfig] in force, from `.env` or written in Dart: a store
+  /// below 0 fails every write, and a denylist of 0 entries keeps no revoked
+  /// token.
+  static Iterable<ConfigIssue> _checkCacheLimits(
+    Env env,
+    ConfigRepository config,
+  ) {
+    final cache = config.section<CacheConfig>();
+    return [
+      for (final (name, value, least) in [
+        ('CACHE_MAX_ENTRIES (maxEntries)', cache.maxEntries, 0),
+        (
+          'CACHE_PROCESS_MAX_ENTRIES (processMaxEntries)',
+          cache.processMaxEntries,
+          0,
+        ),
+        (
+          'JWT_DENYLIST_MAX_ENTRIES (jwtDenylistMaxEntries)',
+          cache.jwtDenylistMaxEntries,
+          1,
+        ),
+      ])
+        if (value < least)
+          ConfigIssue(
+            ConfigIssueLevel.error,
+            '$name must be $least or more, got $value.',
+          ),
+    ];
+  }
+
+  /// Warns of a cache store, a queue connection or a mail transport that
+  /// nothing has registered: only the first request that uses it would tell.
+  /// Of the booted application, which has what its providers registered.
+  Iterable<ConfigIssue> _checkDriverNames(Env env, ConfigRepository config) {
+    final cache = config.section<CacheConfig>();
+    ConfigIssue? unknown(
+      String setting,
+      String? name,
+      Set<String> known,
+      Iterable<String> Function() registered, [
+      String then = 'what uses it fails',
+    ]) {
+      if (name == null || known.contains(name)) {
+        return null;
+      }
+      final Iterable<String> names;
+      try {
+        // A provider may have extended the manager. Only for such a name is
+        // it made here.
+        names = registered();
+      } on Object {
+        return null; // One that cannot be built says so where it is used.
+      }
+      return names.contains(name)
+          ? null
+          : ConfigIssue(
+              ConfigIssueLevel.warning,
+              '$setting=$name is not defined (${names.join(', ')}): $then.',
+            );
+    }
+
+    final stores = {
+      ...const ['process', 'memory', 'array', 'file', 'database'],
+      ..._builder._cacheStores.keys,
+    };
+    final mails = {
+      ...const ['smtp', 'log', 'array'],
+      ..._builder._mailTransports.keys,
+    };
+    Iterable<String> cacheStores() => container.make<CacheManager>().storeNames;
+    return [
+      ?unknown('CACHE_STORE', cache.defaultStore, stores, cacheStores),
+      ?unknown(
+        'CACHE_LIMITER',
+        cache.limiter,
+        stores,
+        cacheStores,
+        'each server counts its rate limits by itself',
+      ),
+      ?unknown(
+        'QUEUE_CONNECTION',
+        config.section<QueueConfig>().defaultConnection,
+        {
+          ...const ['sync', 'memory', 'database'],
+          ..._builder._queueDrivers.keys,
+        },
+        () => container.make<QueueManager>().connectionNames,
+      ),
+      ?unknown(
+        'MAIL_MAILER',
+        config.section<MailConfig>().mailer,
+        mails,
+        () => mails,
+      ),
+    ];
+  }
 
   /// Warns when the database queue keeps unique-job locks where separate
   /// `queue:work` processes cannot release them: in a store that not every
@@ -1147,6 +1247,8 @@ final class Application {
         AuthConfig.check,
         HashConfig.check,
         DatabaseConfig.check,
+        MailConfig.check,
+        _checkCacheLimits,
         ..._builder._configChecks,
       ],
     );
@@ -1914,7 +2016,10 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
-    for (final issue in _checkQueueConfig(env, config)) {
+    for (final issue in [
+      ..._checkQueueConfig(env, config),
+      ..._checkDriverNames(env, config),
+    ]) {
       logger.warning('Config: ${issue.message}');
     }
     // Once, in the main isolate rather than in every worker. A test may
@@ -1954,6 +2059,12 @@ final class Application {
           ),
         _ => FileBasedMaintenanceMode.at(basePath),
       };
+
+  /// What the queue workers and the scheduler ask.
+  late final _MaintenanceWatch _maintenanceWatch = _MaintenanceWatch(
+    () => maintenanceMode,
+    () => logger,
+  );
 
   /// A boot with `APP_MAINTENANCE_DRIVER=cache` fails on a store that is
   /// not defined, instead of every request, and warns, outside `testing`,
@@ -2018,7 +2129,7 @@ final class Application {
       debounceStore: () => lockStore,
       exceptionStore: () => lockStore,
       uniqueLockStore: () => lockStore,
-    );
+    )..isAway = exceptions.isUnavailable;
     manager =
         QueueManager(
             config: queueConfig,
@@ -2030,6 +2141,7 @@ final class Application {
             lockStore: lockStore,
             signalStore: signalStore,
             logger: logger,
+            isDownForMaintenance: _maintenanceWatch.isDown,
           )
           ..extend('sync', SyncQueue.new)
           ..extend('memory', MemoryQueue.new)
@@ -2074,6 +2186,7 @@ final class Application {
     container: container,
     signalStore: container.make<CacheManager>().store(),
     onResult: onResult,
+    isDownForMaintenance: _maintenanceWatch.isDown,
   );
 
   /// The id a rate limit counts by, null for a guest.
@@ -2187,7 +2300,7 @@ final class Application {
     // Live API reference (Laravel Scramble): local only unless API_DOCS.
     final appConfig = config.section<AppConfig>();
     if (env.boolean('API_DOCS', appConfig.env == 'local')) {
-      final docs = env.string('API_DOCS_PATH', '/docs/api');
+      final docs = env.filled('API_DOCS_PATH') ?? '/docs/api';
       router
           .get(docs, (_) => _apiDocsPage('$docs.json'))
           .name('daravel.api-docs');
@@ -2923,7 +3036,12 @@ final class Application {
   /// Handles one request inside a fresh request scope (used by the server
   /// engine and the test client).
   /// [prepare] runs inside the request scope before the kernel (the test
-  /// client uses it for `actingAs`).
+  /// client uses it for `actingAs`), and [answered] with the response once
+  /// the kernel has given it, before the scope ends: the test client reads
+  /// the body there and then runs what the server engine runs after a
+  /// response (`kernel.terminate`), which this method leaves to its caller.
+  /// The body of a response given to [answered] is its to read, and the
+  /// scope has ended when the call returns.
   ///
   /// A response with a streamed body keeps the request's scope, and what
   /// the scope holds (its uploaded files, whatever its `onDispose`
@@ -2935,6 +3053,7 @@ final class Application {
   Future<Response> handle(
     Request request, {
     FutureOr<void> Function()? prepare,
+    FutureOr<void> Function(Response response)? answered,
   }) async {
     // Not awaited again by every request: a boot happens once.
     if (!_booted) {
@@ -2946,6 +3065,10 @@ final class Application {
       scope.onDispose(request.releaseRefusedBody);
       await prepare?.call();
       final response = await kernel.handle(request);
+      if (answered != null) {
+        await answered(response);
+        return response;
+      }
       if (response.body case StreamBody(:final stream, :final contentLength)) {
         // The server engine writes a streamed body inside the request's
         // scope; so does this path: the scope ends once the body is read
@@ -3114,6 +3237,15 @@ final class Application {
   /// Those of a child of [processes] are [childArguments], and are let
   /// through.
   ///
+  /// Given [arguments], also an empty list, it speaks for the program: a
+  /// start that fails (the port is taken, a setting is wrong, a provider does
+  /// not reach its database) is one line on stderr and the exit code 1, as
+  /// `dartisan serve` has it ([commandFailureReport]; `DARAVEL_DEBUG=true`
+  /// adds the stack trace). Without them the error is thrown, as is one that
+  /// is not reported that way. A program that sets its `exitCode` to that 1
+  /// and is still running a second later, by what the failed start left, is
+  /// ended, unless it has called this again.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -3147,9 +3279,10 @@ final class Application {
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
-    List<String> arguments = const <String>[],
+    List<String>? arguments,
   }) async {
-    if (arguments.isNotEmpty &&
+    if (arguments != null &&
+        arguments.isNotEmpty &&
         !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
       if (arguments.first == swapCommand) {
         // Not booted: the server that runs has all it needs.
@@ -3166,7 +3299,7 @@ final class Application {
       );
       return 64;
     }
-    if (arguments.isEmpty && swapArgumentLost()) {
+    if ((arguments == null || arguments.isEmpty) && swapArgumentLost()) {
       _writeToStderr(
         '`$swapCommand` was not started: bin/server.dart keeps its arguments '
         'to itself, so this would be a second server. Hand them on: '
@@ -3174,6 +3307,44 @@ final class Application {
         '`main(List<String> arguments)`.',
       );
       return 64;
+    }
+    if (arguments != null) {
+      try {
+        return await serveWith(
+          factory,
+          host: host,
+          port: port,
+          isolates: isolates,
+          embedQueue: embedQueue,
+          embedScheduler: embedScheduler,
+          embedWorkers: embedWorkers,
+          maxInFlight: maxInFlight,
+          maxQueueDelay: maxQueueDelay,
+          maxConcurrency: maxConcurrency,
+          concurrency: concurrency,
+          commandRunner: commandRunner,
+          processes: processes,
+          childArguments: childArguments,
+        );
+      } on Object catch (error, stackTrace) {
+        final report = commandFailureReport(error, stackTrace, const []);
+        if (report == null) {
+          rethrow;
+        }
+        _writeToStderr(report);
+        // Thrown, the error would end the process, whatever the boot left
+        // running. Not where a program runs this in an isolate of its own,
+        // nor where it does not end with what this returns.
+        if (Isolate.current.debugName == 'main') {
+          await ExitBackstop.arm(
+            const Duration(seconds: 1),
+            1,
+            () async {},
+            ifFailed: true,
+          );
+        }
+        return 1;
+      }
     }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
@@ -3193,6 +3364,8 @@ final class Application {
       );
     }
     concurrency?.checkBounds('concurrency');
+    // A server before this one may have ended, or failed to start.
+    ExitBackstop.disarm();
     final guard = ServeGuard();
     final probe = guard.create(factory);
     // Command-line flags: the config checks at boot see the embedded
@@ -3390,7 +3563,9 @@ final class Application {
       final logger = probe.logger;
       final health = probe.healthPath;
       await probe.shutdown();
-      final report = await SwapReport.open(
+      // The server before this one may have it still, and so may one that goes
+      // on, and a disk may be away: the supervisor sees to that.
+      Future<SwapReport?> open(Duration wait) => SwapReport.open(
         probe.basePath,
         port: options.port,
         // The new processes get ready, then the old ones drain.
@@ -3399,7 +3574,16 @@ final class Application {
             options.shutdownTimeout +
             const Duration(seconds: 2),
         logger: logger,
+        wait: wait,
+        onHeld: () {},
+        throws: true,
       );
+      SwapReport? report;
+      try {
+        report = await open(const Duration(seconds: 2));
+      } on FileSystemException {
+        // Warned of when the next look fails too.
+      }
       if (starting.asked) {
         await report?.close();
         return 0;
@@ -3429,6 +3613,13 @@ final class Application {
           'DARAVEL_PROCESS_OVERRIDES': probe._handedToChildren(children),
         },
       )..report = report;
+      supervisor
+        ..holder = (() => runningServer(probe.basePath, options.port))
+        ..servers = () => runningServers(probe.basePath);
+      if (report == null) {
+        // Not waited for: it is asked for again.
+        supervisor.takeReport = () => open(Duration.zero);
+      }
       // It watches the signals from the moment it runs.
       final running = supervisor.run();
       starting.handOver();
@@ -3440,7 +3631,7 @@ final class Application {
           rethrow;
         }
       } finally {
-        await report?.close();
+        await supervisor.report?.close();
       }
       if (supervisor.stoppedBySignal) {
         probe._limitExit(options, code);
@@ -3978,6 +4169,7 @@ final class Application {
         'serve again: build another. It had failed with: $failure',
       );
     }
+    ExitBackstop.disarm(); // As [serveWith].
     final guard = ServeGuard()..app = this;
     // As [serveWith], which boots before it calls this.
     final starting = _booted || _supervised || options?.handleSignals == false
@@ -5793,6 +5985,99 @@ final class _GateAbilities implements AbilityChecker {
   @override
   Future<bool> allows(String ability, List<Object?> arguments) =>
       _gate.allows(ability, arguments);
+}
+
+/// Whether the application is down, for what runs without a request: the
+/// queue workers before each job, the scheduler before each task.
+///
+/// The `down` file is looked at every time. A store is asked at most once a
+/// second, whatever it said and also when it said nothing: a busy worker
+/// does not ask it for each job, nor a scheduler that waits five seconds for
+/// it for each task. All who ask during a read get the answer of that one.
+/// One that does not end is given up after five seconds: the next may run
+/// beside it, and what it says later counts for nothing. A store that cannot
+/// be read, or does not answer in time, keeps the state read last, as
+/// `PreventRequestsDuringMaintenance` does: an outage must not send the
+/// workers into the migration they were held for. Before any read has
+/// succeeded the application counts as down.
+final class _MaintenanceWatch {
+  _MaintenanceWatch(this._driver, this._logger);
+
+  final MaintenanceModeDriver Function() _driver;
+  final Logger Function() _logger;
+
+  static const Duration _interval = Duration(seconds: 1);
+  static const Duration _readTimeout = Duration(seconds: 5);
+
+  /// Null before any read succeeded.
+  bool? _down;
+  final Stopwatch _sinceRead = Stopwatch();
+  bool _failing = false;
+  SharedResult<bool>? _reading;
+
+  Future<bool> isDown() async {
+    // Never so for the file, which is no store.
+    if (_reading == null &&
+        _sinceRead.isRunning &&
+        _sinceRead.elapsed < _interval) {
+      return _down ?? true;
+    }
+    final MaintenanceModeDriver driver;
+    try {
+      driver = _driver();
+    } on Object catch (error, stackTrace) {
+      // Its cache store cannot be made.
+      return _unread('driver', error, stackTrace);
+    }
+    if (driver is FileBasedMaintenanceMode) {
+      return driver.file.active;
+    }
+    final reading = _reading ??= SharedResult.detached(() async {
+      try {
+        return await _read(driver);
+      } finally {
+        _reading = null;
+      }
+    }, name: 'maintenance state');
+    return reading.value;
+  }
+
+  Future<bool> _read(MaintenanceModeDriver driver) async {
+    try {
+      final down = _down = await driver.active().timeout(_readTimeout);
+      _startInterval();
+      if (_failing) {
+        _failing = false;
+        _logger().notice(
+          'Maintenance mode: the ${driver.runtimeType} can be read again; the '
+          'application is ${down ? 'down' : 'up'}.',
+        );
+      }
+      return down;
+    } on Object catch (error, stackTrace) {
+      return _unread('${driver.runtimeType}', error, stackTrace);
+    }
+  }
+
+  void _startInterval() => _sinceRead
+    ..reset()
+    ..start();
+
+  /// What counts while nobody can say: what was read last.
+  bool _unread(String driver, Object error, StackTrace stackTrace) {
+    _startInterval();
+    if (!_failing) {
+      _failing = true;
+      _logger().error(
+        'Maintenance mode: the $driver could not be read; '
+        'queue workers and scheduled tasks '
+        '${_down == false ? 'go on' : 'wait'} until it can be read.',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+    return _down ?? true;
+  }
 }
 
 /// The application's maintenance driver, resolved at its first use: the

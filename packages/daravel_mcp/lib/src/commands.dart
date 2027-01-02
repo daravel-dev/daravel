@@ -32,7 +32,8 @@ final class McpAppCommand extends DaravelCommand {
       valueHelp: 'id',
       help:
           'Authenticate every message as the user with this id (Auth.user(), '
-          'Gate), through the default guard\'s user provider.',
+          'Gate), through the default guard\'s user provider. An id nobody '
+          'has is an error.',
     );
   }
 
@@ -80,14 +81,26 @@ final class McpAppCommand extends DaravelCommand {
             );
             return 1;
           }
+          // Never null: a message of a user who is gone is not one of a guest.
+          Future<Authenticatable> user() async =>
+              await Auth.onceUsingId<Authenticatable>(userId!) ??
+              (throw StateError(
+                'The default guard has no user with the id "$userId".',
+              ));
+          if (userId != null) {
+            try {
+              await app.container.runScoped('request', (_) => user());
+            } on StateError catch (error) {
+              stderr.writeln('mcp:app: ${error.message}');
+              return 1;
+            }
+          }
           stderr.writeln(
             '[mcp] ${server.name} ${server.version} on stdio (JSON-RPC 2.0).',
           );
           await McpStdioRunner(
             server,
-            actingAs: userId == null
-                ? null
-                : () => Auth.onceUsingId<Authenticatable>(userId),
+            actingAs: userId == null ? null : user,
           ).serve(stdin, protocol);
           return 0;
         }),

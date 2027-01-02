@@ -148,6 +148,25 @@ ServerTransportResponse _whole(
 ServerTransportResponse _parts(Stream<List<int>> stream) =>
     ServerTransportResponse(status: 200, headers: Headers(), stream: stream);
 
+/// An address of an application's making, which does something as it is read.
+final class _Address implements InternetAddress {
+  _Address(this._read);
+
+  final void Function() _read;
+
+  @override
+  Uint8List get rawAddress {
+    _read();
+    return InternetAddress.loopbackIPv4.rawAddress;
+  }
+
+  @override
+  String get host => 'an address';
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   final core = testCore();
   if (core == null) {
@@ -186,6 +205,37 @@ void main() {
   const get = 'GET / HTTP/1.1\r\nHost: a\r\n\r\n';
   const getAndClose = 'GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n';
 
+  test('each request has the address of its own client, on a server for both '
+      'kinds of address too', () async {
+    final server = await CoreTransport().bind(
+      const ServeOptions(host: '::', port: 0),
+      (exchange) => exchange.respond(
+        ServerTransportResponse(
+          status: 200,
+          headers: Headers(),
+          bytes: utf8.encode('from ${exchange.remoteAddress}'),
+        ),
+      ),
+    );
+    addTearDown(server.forceClose);
+    // Only Linux has all of 127.0.0.0/8, and a container may have no ::1.
+    final other = Platform.isLinux ? '127.0.0.2' : '::1';
+    Future<String> ask(String address) async {
+      final socket = await Socket.connect(
+        address,
+        server.port,
+        sourceAddress: address,
+      );
+      addTearDown(socket.destroy);
+      socket.write('GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+      return latin1.decode([for (final part in await socket.toList()) ...part]);
+    }
+
+    for (final address in ['127.0.0.1', other, '127.0.0.1', other]) {
+      expect(await ask(address).timeout(_soon), endsWith(address));
+    }
+  });
+
   test('a core that was closed refuses what needs it', () async {
     await serve((_) {}); // Has the isolate's core, so the next is another.
     final own = NativeCore.forServer()!;
@@ -217,6 +267,28 @@ void main() {
     await expectLater(
       CoreSocket.connect(own, '127.0.0.1', 1).timeout(_soon),
       closed,
+    );
+  });
+
+  test('a core that the address to listen on closes, as it is read, is not '
+      'listened on', () async {
+    await serve((_) {}); // Has the isolate's core, so the next is another.
+    final own = NativeCore.forServer()!;
+    expect(
+      () => own.listen(
+        _Address(own.close),
+        0,
+        shared: false,
+        headBytes: 1024,
+        headFields: 10,
+        inlineBody: 0,
+        maxConnections: 0,
+        idle: _soon,
+        head: _soon,
+        body: _soon,
+        stall: _soon,
+      ),
+      throwsStateError,
     );
   });
 

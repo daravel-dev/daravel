@@ -7,6 +7,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
+import 'number_options.dart';
 
 /// The SQLite file of the default connection, or `null` with a message.
 String? _sqlitePath(Application app) {
@@ -79,16 +80,34 @@ final class DbReplicateCommand extends DaravelCommand {
       return 1;
     }
     final r = argResults!;
+    final interval = seconds('interval') ?? const Duration(seconds: 1);
+    // It says what to delete: no number in place of an empty one, and 0 is not
+    // "without a limit".
+    final retain = parseWholeNumber('retain', r['retain'] as String);
+    if (retain < 1) {
+      usageException('--retain must be 1 or more, got "$retain".');
+    }
+    // 0 would be a new snapshot with each sync, which deletes the older
+    // generations that `db:restore --at` reads.
+    final snapshotHours = amount('snapshot-hours', unit: 'hours') ?? 24;
+    for (final (option, value) in [
+      ('interval', interval.inMilliseconds),
+      ('snapshot-hours', snapshotHours),
+    ]) {
+      if (value <= 0) {
+        usageException('--$option must be more than 0, got "${r[option]}".');
+      }
+    }
     final (disk, path) = _replica(this, database);
     final replicator = SqliteReplicator(
       database,
       disk,
       prefix: path,
-      checkpointPages: int.parse(r['checkpoint-pages'] as String),
+      checkpointPages: wholeNumber('checkpoint-pages') ?? 1000,
       snapshotInterval: Duration(
-        minutes: (double.parse(r['snapshot-hours'] as String) * 60).round(),
+        milliseconds: (snapshotHours * Duration.millisecondsPerHour).ceil(),
       ),
-      retain: int.parse(r['retain'] as String),
+      retain: retain,
     );
     void report(ReplicationSync sync) {
       if (sync.newGeneration) {
@@ -124,9 +143,6 @@ final class DbReplicateCommand extends DaravelCommand {
             }
           }),
       ];
-      final interval = Duration(
-        milliseconds: (double.parse(r['interval'] as String) * 1000).round(),
-      );
       while (!stop.isCompleted) {
         try {
           report(await replicator.sync());

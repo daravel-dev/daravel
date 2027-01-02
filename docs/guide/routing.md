@@ -674,9 +674,9 @@ runs again:
   persistence.
 - `process`, the default, does not promise it. It is shared by the isolates
   of one process, forgets everything at a restart, so at every deployment,
-  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind
-  it drops the least recently used. The server logs a warning the first time
-  that is a stored answer.
+  and when it holds `CACHE_PROCESS_MAX_ENTRIES` (10 000) entries of any kind,
+  none of them expired, it drops the least recently used. The server logs a
+  warning the first time that is a stored answer.
 - `memory` is the same for each isolate alone, without that warning.
 
 In production use one of the first two, for the application or with `store:`
@@ -745,7 +745,15 @@ The handler can run twice for one key when
 
 - the process is killed after the order was saved and before the answer was,
 - the lock is lost while the handler still runs: the store restarted empty,
-  dropped it, or could not be reached for longer than it lasts, or
+  dropped it, or could not be reached for longer than it lasts,
+- the server stands still for longer than the lock lasts, such as a virtual
+  machine that is paused, or a handler that computes for that long without an
+  `await`: nothing extends the lock meanwhile. Such work belongs in
+  [`Concurrency.run`](background.md) or in a job,
+- the lock is in the `database` store, which goes by the clocks of the servers,
+  and that of one is ahead of another's by more than two thirds of `lockFor:` (20
+  seconds by default): it takes the lock for one that has run out. Keep the
+  clocks together (NTP). `redis` goes by its own clock, or
 - the store is down after the handler for longer than the server goes on trying.
 
 It also runs again after a 4xx, whatever it had saved before that.

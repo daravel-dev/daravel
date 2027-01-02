@@ -52,13 +52,27 @@ sealed class ResponseBody {
 /// No body.
 final class EmptyBody extends ResponseBody {
   /// The empty body.
-  const EmptyBody() : withheldType = null, withheldLength = 0;
+  const EmptyBody()
+    : withheldType = null,
+      withheldLength = 0,
+      _isUnsized = false;
+
+  /// What a `HEAD` leaves of a stream whose length nobody knows: no length is
+  /// declared, since 0 is not the one a `GET` gets (RFC 9110, 8.6).
+  const EmptyBody._unsized()
+    : withheldType = null,
+      withheldLength = 0,
+      _isUnsized = true;
 
   /// The body of a `304` whose `200` would have had [withheldLength] bytes
   /// of [withheldType]: `CompressResponseMiddleware` needs both to give the
   /// `304` the headers it would have given the `200`.
   @internal
-  const EmptyBody.withheld(this.withheldType, this.withheldLength);
+  const EmptyBody.withheld(this.withheldType, this.withheldLength)
+    : _isUnsized = false;
+
+  /// Whether the length of what was left out is not known.
+  final bool _isUnsized;
 
   /// The `Content-Type` of the body left out; null when none was.
   @internal
@@ -424,7 +438,8 @@ final class Response {
 
   /// Server-sent events (Laravel's `response()->eventStream()`): each item of
   /// [events] (an [SseEvent], or a value sent as an `update` event) is
-  /// written as it comes, a `: keep-alive` comment every [heartbeat] keeps
+  /// written as it comes, a `: keep-alive` comment every [heartbeat] (none for
+  /// null or less than a millisecond) keeps
   /// proxies from closing an idle stream, and [endStreamWith] (`</stream>`,
   /// as Laravel; `null` for none) closes it. The stream also ends when the
   /// server starts draining, so `EventSource` reconnects elsewhere. A client
@@ -599,7 +614,13 @@ final class Response {
       return jsonDate(value);
     }
     if (value is JsonSerializable) {
-      return value.toJson();
+      final json = value.toJson();
+      // An object is asked for once, so nobody sees to the keys of this one.
+      return json is Map &&
+              json is! Map<String, Object?> &&
+              json.keys.any((key) => key is! String)
+          ? _jsonMap(json)
+          : json;
     }
     if (value is Enum) {
       return value.name;
@@ -610,11 +631,30 @@ final class Response {
     if (value is PhpObject) {
       return value.properties;
     }
+    if (value is Map) {
+      return _jsonMap(value);
+    }
     if (pgValueText(value) case final text?) {
       return text;
     }
     throw JsonUnsupportedObjectError(value);
   }
+
+  /// [map] of another key than text, as `pluck('name', 'id')` gives.
+  static Map<String, Object?> _jsonMap(Map<Object?, Object?> map) => {
+    for (final MapEntry(:key, :value) in map.entries) _jsonKey(key): value,
+  };
+
+  /// [key] of a map as PHP has it in an array, where that can hold it. An
+  /// object that is no value of a column is an error, as it is for a value.
+  static String _jsonKey(Object? key) => switch (key) {
+    final String text => text,
+    null => '',
+    final bool isTrue => isTrue ? '1' : '0',
+    num() || BigInt() => '$key',
+    DateTime() || Enum() => '${_toEncodable(key)}',
+    _ => pgValueText(key) ?? (throw JsonUnsupportedObjectError(key)),
+  };
 
   /// The bytes of PHP's `json_encode()` for [data] (`phpCompatible`):
   /// escaped slashes and non-ASCII, an empty map as `[]` (an empty PHP
@@ -725,6 +765,12 @@ final class Response {
     return Response(
       status: status,
       headers: headers.copy(),
+      body: switch (body) {
+        StreamBody() when length == null || length < 0 =>
+          const EmptyBody._unsized(),
+        EmptyBody(_isUnsized: true) => body, // Taken away before.
+        _ => const EmptyBody(),
+      },
       contentLengthOverride: length,
       exception: exception,
     );
@@ -790,7 +836,7 @@ final class Response {
   }) async {
     _writeHead(out);
     switch (body) {
-      case _ when !_statusHasBody:
+      case _ when _endsWithHead(head):
         if (body case StreamBody(:final stream)) {
           _letGo(stream);
         }
@@ -846,7 +892,7 @@ final class Response {
       throw StateError('A streamed response is written by writeTo.');
     }
     _writeHead(out);
-    if (!_statusHasBody) {
+    if (_endsWithHead(head)) {
       _noBody(out);
       return const <int>[];
     }
@@ -860,6 +906,21 @@ final class Response {
     }
     out.contentLength = declared;
     return const <int>[];
+  }
+
+  /// [headers] without the length, for a transport: their lists were handed
+  /// out, so what they hold now is checked again, or the bytes of a value are
+  /// not its characters.
+  Headers _checkedHeaders() {
+    final checked = Headers();
+    headers.forEachList((name, values) {
+      if (name != 'content-length') {
+        for (final value in values) {
+          checked.add(name, Headers.wireValue(name, value));
+        }
+      }
+    });
+    return checked;
   }
 
   /// This response as a `ServerTransport` writes it, by the rules of
@@ -879,19 +940,10 @@ final class Response {
           ? headers
           : (headers.copy()..remove('content-length'));
     } else {
-      // Its lists were handed out: what they hold now is checked again. Or
-      // the bytes of a value are not its characters.
-      wireHeaders = Headers();
-      headers.forEachList((name, values) {
-        if (name != 'content-length') {
-          for (final value in values) {
-            wireHeaders.add(name, Headers.wireValue(name, value));
-          }
-        }
-      });
+      wireHeaders = _checkedHeaders();
     }
     final body = this.body;
-    if (!_statusHasBody) {
+    if (_endsWithHead(head)) {
       if (body case StreamBody(:final stream)) {
         _letGo(stream);
       }
@@ -948,6 +1000,19 @@ final class Response {
   /// `dart:io` does not send without a body, so it carries none.
   bool get _statusHasBody => status >= 200 && status != 204 && status != 304;
 
+  /// Whether nothing follows the headers and they declare no length: by the
+  /// status, or as the answer to a `HEAD` whose `GET` has a length that
+  /// nobody knows.
+  bool _endsWithHead(bool head) =>
+      !_statusHasBody ||
+      head &&
+          switch (body) {
+            EmptyBody(_isUnsized: final unsized) => unsized,
+            StreamBody(:final contentLength) =>
+              contentLength == null || contentLength < 0,
+            BytesBody() => false,
+          };
+
   /// The status and the headers, but for the length.
   void _writeHead(HttpResponse out) {
     out.statusCode = status;
@@ -986,7 +1051,7 @@ final class Response {
     kept.setRange(0, kept.length, values, values.length - kept.length);
   }
 
-  /// No length and no chunks declared, for a status without a body.
+  /// No length and no chunks declared, for an answer that is all head.
   static void _noBody(HttpResponse out) =>
       out.headers.chunkedTransferEncoding = false;
 

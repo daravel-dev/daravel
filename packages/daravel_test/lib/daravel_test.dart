@@ -8,6 +8,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:io' as io show HttpException;
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -389,22 +390,25 @@ final class TestClient {
         request.attributes[ExceptionHandler.rethrowAttribute] = true;
       }
       final capture = _Capture();
+      var bodyBytes = const <int>[];
+      late final Headers headers;
       final handled = await app.handle(
         request,
         prepare: () => capture.prepare(request, user, guard, sessionData),
+        // As the server does: the body first, then `terminate()` and the
+        // deferred callbacks, also after a body that failed.
+        answered: (response) async {
+          headers = response.headers.copy();
+          try {
+            bodyBytes = await response.bodyBytes();
+          } finally {
+            await app.kernel.terminate(request, response);
+          }
+        },
       );
-      final bodyBytes = await handled.bodyBytes();
-      if (handled.body is StreamBody) {
-        // The scope of a streamed response ends once its body has been
-        // read, and the guards are read where it is disposed.
-        await capture.done.future.timeout(
-          const Duration(seconds: 10),
-          onTimeout: () {},
-        );
-      }
       response = capture.response(
         status: handled.status,
-        headers: handled.headers,
+        headers: headers,
         bodyBytes: bodyBytes,
         request: request,
       );
@@ -553,23 +557,56 @@ bool _sendable(Headers headers) => headers.entries.every(
   ),
 );
 
-/// One `ServerEngine` per application for [TestTransport.socket], started on
-/// the first request and stopped when the test ends.
+/// What the server of a [_SocketHarness] logs of a request and no answer
+/// shows: an error nobody waited for, or a body that failed half way. In
+/// process both fail the call.
+final class _FailureLog implements LogHandler {
+  static final RegExp _failure = RegExp(
+    '^(?:Uncaught asynchronous error in|Failed to write response for) '
+    r'request ([^\s:]+)',
+  );
+
+  final Map<String, LogRecord> _first = {};
+
+  /// The first failure of the request with [id].
+  LogRecord? of(String? id) => _first[id];
+
+  @override
+  void handle(LogRecord record) {
+    if (_failure.firstMatch(record.message)?[1] case final id?) {
+      _first[id] ??= record;
+    }
+  }
+
+  @override
+  Future<void> close() async {}
+}
+
+/// One `ServerEngine` per application and zone for [TestTransport.socket],
+/// started on the first request and stopped when the test ends.
+///
+/// A server answers in the zone it was started in, and a transaction, among
+/// others, is a value of the zone: a request that a test makes in one belongs
+/// to it, and the requests after it do not.
 final class _SocketHarness {
   _SocketHarness._(this.app);
 
-  static final Expando<_SocketHarness> _byApp = Expando('socket harness');
+  static final Expando<Expando<_SocketHarness>> _byApp = Expando(
+    'socket harness',
+  );
 
   static _SocketHarness of(Application app) =>
-      _byApp[app] ??= _SocketHarness._(app);
+      (_byApp[app] ??= Expando())[Zone.current] ??= _SocketHarness._(app);
 
   final Application app;
+  final Zone _zone = Zone.current;
   final Map<
     String,
     (_Capture, Authenticatable?, String?, Map<String, Object?>?)
   >
   _pending = {};
   final Random _random = Random.secure();
+  final _FailureLog _failures = _FailureLog();
   ServerEngine? _engine;
   HttpClient? _client;
   Future<void>? _starting;
@@ -590,7 +627,7 @@ final class _SocketHarness {
         shutdownTimeout: Duration(seconds: 2),
       ),
       kernel: app.kernel,
-      logger: Logger(minimumLevel: LogLevel.critical),
+      logger: Logger(minimumLevel: LogLevel.warning, handlers: [_failures]),
       prepare: (request) {
         final token = request.header(requestHeader);
         final pending = token == null ? null : _pending.remove(token);
@@ -612,7 +649,7 @@ final class _SocketHarness {
   }
 
   Future<void> _stop() async {
-    _byApp[app] = null;
+    _byApp[app]?[_zone] = null;
     _client?.close(force: true);
     await _engine?.stop();
   }
@@ -661,25 +698,51 @@ final class _SocketHarness {
       outgoing.contentLength = body.length;
       outgoing.add(body);
     }
-    final incoming = await outgoing.close();
-    final bytes = await incoming.fold<List<int>>(
-      <int>[],
-      (all, chunk) => all..addAll(chunk),
-    );
+    final HttpClientResponse incoming;
+    final List<int> bytes;
+    try {
+      incoming = await outgoing.close();
+      bytes = await incoming.fold<List<int>>(
+        <int>[],
+        (all, chunk) => all..addAll(chunk),
+      );
+    } on IOException catch (error, stackTrace) {
+      // A reset, which is a `SocketException`, as well as an end too soon.
+      // The reason is told if the server comes to an end with the request.
+      await _ended(
+        token,
+        capture,
+      ).timeout(const Duration(seconds: 10), onTimeout: () {});
+      final failure = _failures.of(capture.request?.id);
+      if (failure == null) {
+        rethrow;
+      }
+      // The client only knows that the connection was closed.
+      Error.throwWithStackTrace(
+        failure.error ??
+            io.HttpException(
+              '${switch (error) {
+                io.HttpException(:final message) => message,
+                SocketException(:final message) => message,
+                _ => '$error',
+              }}: ${failure.message}',
+              uri: url,
+            ),
+        failure.stackTrace ?? stackTrace,
+      );
+    }
     final headers = Headers();
     incoming.headers.forEach((name, values) {
       for (final value in values) {
-        headers.add(name, value);
+        headers.add(name, _text(value));
       }
     });
-    _pending.remove(token);
-    if (capture.request != null) {
-      // The engine writes the response before it disposes the scope, where
-      // the guards are read.
-      await capture.done.future.timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {},
-      );
+    await _ended(token, capture);
+    if (_failures.of(capture.request?.id) case LogRecord(
+      :final error?,
+      :final stackTrace,
+    )) {
+      Error.throwWithStackTrace(error, stackTrace ?? StackTrace.current);
     }
     return capture.response(
       status: incoming.statusCode,
@@ -687,6 +750,30 @@ final class _SocketHarness {
       bodyBytes: bytes,
       request: fake,
     );
+  }
+
+  /// A header [value] as it was given: it goes out as UTF-8, and
+  /// `HttpClient` makes a character of each byte.
+  static String _text(String value) {
+    if (value.codeUnits.every((unit) => unit < 0x80)) {
+      return value;
+    }
+    try {
+      return utf8.decode(latin1.encode(value));
+    } on FormatException {
+      return value;
+    }
+  }
+
+  /// Waits until the server is done with the request of [token], however long
+  /// that takes, as in process.
+  Future<void> _ended(String token, _Capture capture) async {
+    _pending.remove(token);
+    if (capture.request != null) {
+      // The engine writes the response before it disposes the scope, where
+      // the guards are read.
+      await capture.done.future;
+    }
   }
 }
 

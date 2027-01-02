@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../../database/orm/model.dart';
 import '../../database/orm/model_collection.dart';
 import '../../database/orm/relations.dart';
@@ -13,7 +15,8 @@ const String _mediaType = 'application/vnd.api+json';
 /// reflection, so it names the resource for its models.
 final class JsonApiRelationship<R extends Model> {
   /// A relationship whose models the given function turns into resources;
-  /// [resolver] replaces the loaded relation.
+  /// [resolver] replaces the loaded relation, with models, or with a
+  /// [JsonApiResource] or [JsonApiCollection] that is used as it is.
   JsonApiRelationship(this._wrap, {this.resolver});
 
   final JsonApiResource<R> Function(R model) _wrap;
@@ -29,6 +32,25 @@ final class JsonApiRelationship<R extends Model> {
 
   /// The related models of [parent] from the [resolver].
   Object? resolve(Model parent) => resolver!(parent);
+
+  /// The resources of what [resolver], or the loaded relation [name], gives
+  /// for [parent]: a list, one or null.
+  Object? _relatedOf(Model parent, String name) =>
+      switch (isCustom ? resolve(parent) : parent.relations[name]) {
+        final JsonApiCollection<Object?> given => given._resources,
+        final Iterable<Object?> many => [
+          for (final child in many) ?_resourceOf(child),
+        ],
+        final related => _resourceOf(related),
+      };
+
+  /// The resource of [related], or null when that is neither a model nor a
+  /// resource.
+  JsonApiResource<Object?>? _resourceOf(Object? related) => switch (related) {
+    final JsonApiResource<Object?> given => given,
+    final Model model => wrap(model),
+    _ => null,
+  };
 }
 
 /// An entry of `included`, before duplicates go.
@@ -39,8 +61,8 @@ final class _Include {
   final String type;
   final String id;
 
-  /// False for `BelongsToMany`: the same row with other pivot data is another
-  /// entry.
+  /// False for `BelongsToMany`: the same row with other content (its pivot
+  /// data) is another entry.
   final bool unique;
 }
 
@@ -77,13 +99,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
 
   static int _depth = 5;
 
-  /// Numbers the entries that must not count as duplicates.
-  static int _sequence = 0;
-
-  /// How deep `?include=` reaches.
+  /// How deep `?include=` reaches, and a resolver whose resources lead on.
   static int get relationshipDepth => _depth;
 
-  /// Limits how deep `?include=` reaches (5 by default).
+  /// Limits how deep `?include=` reaches, and a resolver whose resources lead
+  /// on (5 by default).
   static void maxRelationshipDepth(int depth) {
     _depth = depth < 0 ? 0 : depth;
   }
@@ -131,6 +151,16 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   /// Set on included resources: what is loaded shows as well.
   bool _includesLoaded = false;
 
+  /// How many relationships lead to it from the resource that was returned, the
+  /// shortest way, in the answer to [_levelFor].
+  int _level = 0;
+  WeakReference<JsonApiQuery>? _levelFor;
+
+  /// [_level] in the answer to [query]: 0 for the one that is returned. One
+  /// that is kept over requests begins anew.
+  int _levelIn(JsonApiQuery query) =>
+      identical(_levelFor?.target, query) ? _level : 0;
+
   List<_Include>? _includes;
 
   /// The query [_includes] is for: another one asks for other relations. It
@@ -164,27 +194,37 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     if (model is! Model) {
       return;
     }
+    final given = query.given.remove(this) ?? const {};
+    final declared =
+        query.declared.remove(this) ?? toRelationships(query.request);
     final identifiers = <String, Object?>{};
     final requested = _requestedOf(query);
-    final relationships = toRelationships(query.request);
-    for (final MapEntry(key: name, value: relationship)
-        in relationships.entries) {
+    final level = _levelIn(query) + 1;
+    for (final MapEntry(key: name, value: relationship) in declared.entries) {
+      // What is loaded has an end. A resolver may make its models anew, each
+      // with the next: it is followed as deep as a request can ask.
       final nested =
           requested[name] ??
-          (_includesLoaded && model.relationLoaded(name) ? .none : null);
+          (_includesLoaded &&
+                  model.relationLoaded(name) &&
+                  (!relationship.isCustom || level <= _depth)
+              ? .none
+              : null);
       if (nested == null) {
         continue;
       }
-      final Object? related;
-      if (relationship.isCustom) {
-        related = relationship.resolve(model);
-      } else if (model.relationLoaded(name)) {
-        related = model.relations[name];
-      } else {
+      if (!relationship.isCustom && !model.relationLoaded(name)) {
         continue;
       }
-      Map<String, Object?> identify(Model child, {required bool unique}) {
-        final included = relationship.wrap(child).._requested = nested;
+      Map<String, Object?> identify(
+        JsonApiResource<Object?> included, {
+        required bool unique,
+      }) {
+        final known = included._levelIn(query);
+        included
+          .._requested = nested
+          .._level = known == 0 ? level : min(known, level)
+          .._levelFor = query.weak;
         if (!nested.isEmpty) {
           included
             .._includesLoaded = true
@@ -196,21 +236,24 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         return {'id': id, 'type': type};
       }
 
-      identifiers[name] = switch (related) {
-        final Model child => {'data': identify(child, unique: true)},
-        final Iterable<Object?> children => {
+      final related = given.containsKey(name)
+          ? given[name]
+          : relationship._relatedOf(model, name);
+      if (related is List<JsonApiResource<Object?>>) {
+        final unique =
+            model.modelDefinition.relation(name) is! BelongsToMany<Model>;
+        identifiers[name] = {
           'data': [
-            for (final child in children.whereType<Model>())
-              identify(
-                child,
-                unique: model.modelDefinition.relation(
-                  name,
-                ) is! BelongsToMany<Model>,
-              ),
+            for (final resource in related) identify(resource, unique: unique),
           ],
-        },
-        _ => {'data': null},
-      };
+        };
+      } else {
+        identifiers[name] = {
+          'data': related is JsonApiResource<Object?>
+              ? identify(related, unique: true)
+              : null,
+        };
+      }
     }
     _identifiers = identifiers;
   }
@@ -241,12 +284,12 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   }
 
   /// Breadth first, each object once per type: `chaperone`d relations loop.
-  List<(String, Map<String, Object?>)> _resolveIncludes(JsonApiQuery query) {
+  List<(_Include, Map<String, Object?>)> _resolveIncludes(JsonApiQuery query) {
     if (resource is! Model) {
       return const [];
     }
     _compile(query);
-    final results = <(String, Map<String, Object?>)>[];
+    final results = <(_Include, Map<String, Object?>)>[];
     final queue = [..._includes!];
     final visited = Map<Object?, Set<String>>.identity()
       ..[resource] = {toType(query.request)};
@@ -263,9 +306,8 @@ abstract class JsonApiResource<T> extends JsonResource<T>
         query.request,
       );
       queue.addAll(include.resource._includes ?? const []);
-      final key = '${include.id}:${include.type}';
       results.add((
-        include.unique ? key : '$key:${_sequence++}',
+        include,
         {
           'id': include.id,
           'type': include.type,
@@ -282,13 +324,34 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     return results;
   }
 
+  /// Each object once, as `uniqueStrict('_uniqueKey')`: by its id and type,
+  /// and one of a `BelongsToMany` by its content too, also beside one that
+  /// another relation names. It is written out only when there is another to
+  /// compare it with.
   static List<Map<String, Object?>> _unique(
-    Iterable<(String, Map<String, Object?>)> included,
+    Iterable<(_Include, Map<String, Object?>)> included,
   ) {
-    final seen = <String>{};
+    final seen = <(String, String)>{};
+    final first = <(String, String), Map<String, Object?>>{};
+    final contents = <(String, String), Set<String>>{};
+    bool isNew(_Include include, Map<String, Object?> object) {
+      final key = (include.id, include.type);
+      if (include.unique && !seen.add(key)) {
+        return false;
+      }
+      final other = first[key];
+      if (other == null) {
+        first[key] = object;
+        return true;
+      }
+      return (contents[key] ??= {
+        Response.encodeJson(other),
+      }).add(Response.encodeJson(object));
+    }
+
     return [
-      for (final (key, object) in included)
-        if (seen.add(key)) object,
+      for (final (include, object) in included)
+        if (isNew(include, object)) object,
     ];
   }
 
@@ -303,64 +366,82 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     if (resources.isEmpty) {
       return;
     }
-    for (final resource in resources) {
-      // Compiled before the load below, it would miss what that brings.
-      resource._includes = null;
-    }
     final query = JsonApiQuery.of(request);
-    final first = resources.first;
-    await _loadMissing(
-      query,
-      [
-        for (final resource in resources)
-          if (resource.resource case final Model model) model,
-      ],
-      first,
-      first._requestedOf(query),
-    );
+    await _loadMissing(query, resources, resources.first._requestedOf(query));
   }
 
   static Future<void> _loadMissing(
     JsonApiQuery query,
-    List<Model> models,
-    JsonApiResource<Object?> sample,
+    List<JsonApiResource<Object?>> resources,
     IncludedRelations requested,
   ) async {
-    if (models.isEmpty) {
+    final parents = [
+      for (final resource in resources)
+        if (resource.resource case final Model model)
+          // Compiled before the load below, it would miss what that brings.
+          (resource.._includes = null, model),
+    ];
+    if (parents.isEmpty || requested.isEmpty) {
       return;
     }
-    final relationships = sample.toRelationships(query.request);
-    final loadable = [
-      for (final name in requested.names)
-        if (relationships[name] case final JsonApiRelationship<Model> found
-            when !found.isCustom &&
-                models.first.modelDefinition.relation(name) != null)
-          name,
+    final definition = parents.first.$2.modelDefinition;
+    bool known(String name) => definition.relation(name) != null;
+    final declared = [
+      for (final (resource, model) in parents)
+        (resource.toRelationships(query.request), model),
     ];
-    await ModelCollection<Model>(models).loadMissing(loadable);
-    for (final name in loadable) {
+    for (final name in requested.names.where(known)) {
+      final missing = [
+        for (final (relationships, model) in declared)
+          if (relationships.containsKey(name) && !model.relationLoaded(name))
+            model,
+      ];
+      if (missing.isEmpty) {
+        continue;
+      }
+      await ModelCollection<Model>(missing).loadMissing([name]);
+      for (final model in missing) {
+        // Loaded for `relationships` and `included` only: attributes made
+        // from the model's JSON do not hold it.
+        model.makeHidden([name]);
+      }
+    }
+    // Declared again: what was declared before the load may hold its absence.
+    final loaded = [
+      for (final (resource, model) in parents)
+        (
+          query.declared[resource] = resource.toRelationships(query.request),
+          model,
+          query.given[resource] ??= {},
+        ),
+    ];
+    for (final name in requested.names) {
       final nested = requested[name]!;
       if (nested.isEmpty) {
         continue;
       }
-      final byDefinition = <Object, List<Model>>{};
-      for (final model in models) {
-        final children = switch (model.relations[name]) {
-          final Model child => [child],
-          final Iterable<Object?> many => many.whereType<Model>(),
-          _ => const <Model>[],
-        };
-        for (final child in children) {
-          byDefinition.putIfAbsent(child.modelDefinition, () => []).add(child);
+      final byDefinition = <Object, List<JsonApiResource<Object?>>>{};
+      for (final (relationships, model, given) in loaded) {
+        final relationship = relationships[name];
+        if (relationship == null || !(relationship.isCustom || known(name))) {
+          continue;
+        }
+        final related = given.putIfAbsent(
+          name,
+          () => relationship._relatedOf(model, name),
+        );
+        for (final child in switch (related) {
+          final List<JsonApiResource<Object?>> many => many,
+          final JsonApiResource<Object?> one => [one],
+          _ => const <JsonApiResource<Object?>>[],
+        }) {
+          if (child.resource case final Model found) {
+            (byDefinition[found.modelDefinition] ??= []).add(child);
+          }
         }
       }
       for (final group in byDefinition.values) {
-        await _loadMissing(
-          query,
-          group,
-          relationships[name]!.wrap(group.first),
-          nested,
-        );
+        await _loadMissing(query, group, nested);
       }
     }
   }

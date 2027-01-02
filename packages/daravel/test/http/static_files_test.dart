@@ -6,8 +6,11 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 Future<String> text(Response response) async {
-  final body = response.body as StreamBody;
-  return utf8.decode(await body.stream.expand((chunk) => chunk).toList());
+  final chunks = switch (response.body) {
+    BytesBody(:final bytes) => [bytes],
+    final body => await (body as StreamBody).stream.toList(),
+  };
+  return utf8.decode([for (final chunk in chunks) ...chunk]);
 }
 
 void main() {
@@ -168,6 +171,29 @@ void main() {
       final app = await boot(prefix: '/');
       expect((await get(app, '/neo.css')).status, 200);
       expect(await app.run(() => asset('neo.css')), startsWith('/neo.css?v='));
+    });
+
+    test('at the root a route of one segment goes before a file, unless its '
+        'constraint leaves the name to it', () async {
+      for (final (pattern, isFile) in [(null, false), ('[^.]+', true)]) {
+        final app = await boot(
+          prefix: '/',
+          routes: (router) {
+            final route = router.get('/{slug}', (q) => 'the page');
+            if (pattern != null) {
+              route.where('slug', pattern);
+            }
+          },
+        );
+        for (final (path, body) in [
+          ('/neo.css', isFile ? 'body{}' : 'the page'),
+          ('/about', 'the page'),
+        ]) {
+          final response = await get(app, path);
+          expect(response.status, 200, reason: '$path, $pattern');
+          expect(await text(response), body, reason: '$path, $pattern');
+        }
+      }
     });
 
     test('beside the catch-all of a single page application, a file is the '

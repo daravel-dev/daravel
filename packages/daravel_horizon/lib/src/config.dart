@@ -51,6 +51,7 @@ final class SupervisorPlan {
     this.backoff,
     this.timeout,
     this.sleep = const Duration(seconds: 3),
+    this.force = false,
     this.nice = 0,
   });
 
@@ -81,10 +82,10 @@ final class SupervisorPlan {
   /// How often the pool is evaluated.
   final Duration balanceCooldown;
 
-  /// A worker is replaced after this long (`--max-time`).
+  /// A worker is replaced after this long (`--max-time`; 0 is never).
   final Duration? maxTime;
 
-  /// A worker is replaced after this many jobs (`--max-jobs`).
+  /// A worker is replaced after this many jobs (`--max-jobs`; 0 is never).
   final int? maxJobs;
 
   /// Overrides the jobs' `tries`.
@@ -98,6 +99,10 @@ final class SupervisorPlan {
 
   /// The wait of an idle worker between polls.
   final Duration sleep;
+
+  /// The workers take jobs in maintenance mode too (`dartisan down`), when
+  /// those of the other supervisors wait (`--force`).
+  final bool force;
 
   /// Horizon's `nice`: accepted for parity, with no effect on isolates.
   final int nice;
@@ -119,6 +124,7 @@ final class SupervisorPlan {
     'backoff': backoff == null ? null : [for (final b in backoff!) b.inSeconds],
     'timeout': timeout?.inSeconds,
     'sleep': sleep.inSeconds,
+    'force': force,
     'nice': nice,
   };
 }
@@ -209,7 +215,10 @@ final class HorizonConfig implements ConfigSection {
       null || '' => null,
       final name => name,
     },
-    path: env.string('HORIZON_PATH', '/horizon'),
+    path: switch (env.maybeString('HORIZON_PATH')?.trim().toLowerCase()) {
+      null || '' || 'null' || '(null)' => '/horizon',
+      _ => env.string('HORIZON_PATH'),
+    },
     store: env.string('HORIZON_STORE', 'process'),
     storeConnection: switch (env.maybeString('HORIZON_STORE_CONNECTION')) {
       null || '' => null,
@@ -612,6 +621,17 @@ final class HorizonConfig implements ConfigSection {
           ),
         );
       }
+      if (plan.balance == BalanceStrategy.auto &&
+          plan.balanceCooldown < const Duration(milliseconds: 1)) {
+        issues.add(
+          ConfigIssue(
+            ConfigIssueLevel.error,
+            'Horizon supervisor [${plan.name.value}]: balanceCooldown must '
+            'be at least 1 ms: it is the pause between two rounds of '
+            'balancing.',
+          ),
+        );
+      }
       if (plan.queues.isEmpty) {
         issues.add(
           ConfigIssue(
@@ -665,6 +685,15 @@ final class HorizonConfig implements ConfigSection {
           ConfigIssueLevel.error,
           'HORIZON_STORE_MAX_PER_STATUS=${horizon.storeMaxPerStatus}: the '
           'redis store lists at least one job per status.',
+        ),
+      );
+    }
+    if (horizon.killGrace.isNegative) {
+      issues.add(
+        ConfigIssue(
+          ConfigIssueLevel.error,
+          'HORIZON_KILL_GRACE=${horizon.killGrace.inSeconds}: below 0 a job '
+          'is killed before its timeout (10 by default).',
         ),
       );
     }

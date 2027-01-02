@@ -64,6 +64,16 @@ final class StoreServer {
       Future<void> drop() async {
         final schema = await Schema.builder();
         await schema.dropIfExists('orders');
+        // Their migrations leave those that have rows.
+        for (final table in [
+          'cache',
+          'cache_locks',
+          'jobs',
+          'job_batches',
+          'failed_jobs',
+        ]) {
+          await schema.dropIfExists(table);
+        }
         for (final migration in migrations) {
           await migration.down(schema);
         }

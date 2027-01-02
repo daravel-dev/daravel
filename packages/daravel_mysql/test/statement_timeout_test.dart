@@ -334,7 +334,8 @@ void main() {
       MySqlDriver waiter,
       String sql,
     ) async {
-      final holder = driver();
+      // It is not what is under test: a slow disk may hold up its tables.
+      final holder = driver(queryTimeout: const Duration(seconds: 30));
       await holder.connect();
       addTearDown(holder.close);
       await holder.execute('DROP TABLE IF EXISTS db1_lock_wait');
@@ -468,7 +469,7 @@ void main() {
 
     test('transaction(attempts: 2) after a 1205 rolls the whole first attempt '
         'back: its earlier statements are not applied twice', () async {
-      final holder = driver();
+      final holder = driver(queryTimeout: const Duration(seconds: 30));
       await holder.connect();
       addTearDown(holder.close);
       await holder.execute('DROP TABLE IF EXISTS db1_retry_lock');

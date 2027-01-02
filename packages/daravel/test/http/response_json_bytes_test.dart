@@ -36,6 +36,13 @@ final class _Custom {
   Object? toJson() => json();
 }
 
+final class _Given implements JsonSerializable {
+  _Given(this.json);
+  final Object? json;
+  @override
+  Object? toJson() => json;
+}
+
 Object? _callToJson(Object? object) => (object as dynamic).toJson();
 
 List<int> _body(Object? data) => (Response.json(data).body as BytesBody).bytes;
@@ -310,6 +317,53 @@ void main() {
     });
   });
 
+  test('a map that a toJson gives is written as the map itself, whatever its '
+      'keys are', () {
+    for (final map in <Map<Object?, Object?>>[
+      {1: 'Ana', 2: 'Budi'},
+      {
+        true: {1.5: 'x'},
+        null: [
+          {3: 'y'},
+        ],
+      },
+      {
+        7: _Given({
+          8: _Given(<Object?, Object?>{'a': 1, 9: null}),
+        }),
+      },
+      <Object?, Object?>{'name': 'Ana'},
+      <String, Object?>{'name': 'Ana'},
+      <int, String>{},
+    ]) {
+      final given = _Given(map);
+      expect(_body(given), _body(map));
+      expect(_body([given]), _body([map]));
+      expect(Response.encodeJson(given), Response.encodeJson(map));
+      // And so does `phpCompatible`, to which an empty map is an empty list.
+      if (map.isEmpty) continue;
+      for (final data in [
+        map,
+        given,
+        [map],
+        {'data': map},
+      ]) {
+        expect(
+          Response.encodePhpJson(data),
+          phpJsonFromDart(Response.encodeJson(data)),
+        );
+      }
+    }
+    expect(
+      () => Response.json(_Given({const _NotJson(): 1})),
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
+    expect(
+      () => Response.encodePhpJson({const _NotJson(): 1}),
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
+  });
+
   group('Response.json errors', () {
     void same(Object? Function() make, String reason) {
       // One document for both, so the objects in the errors are the same.
@@ -326,20 +380,28 @@ void main() {
       selfList.add(selfList);
       final selfMap = <String, Object?>{'a': 1};
       selfMap['self'] = selfMap;
+      final deep = <Object?>[];
+      var inmost = deep;
+      for (var i = 0; i < 40; i++) {
+        final next = <Object?>[i];
+        inmost.add(next);
+        inmost = next;
+      }
+      inmost.add(deep);
       final cases = <String, Object? Function()>{
+        'a loop through 40 lists': () => deep,
         'NaN': () => double.nan,
         'NaN in a list': () => [1, 'two', double.nan],
         'infinity': () => double.infinity,
         'negative infinity': () => {'x': double.negativeInfinity},
         'an unsupported object': () => {'a': 'é', 'b': const _NotJson()},
-        'an int key': () => {1: 'one'},
-        'a null key': () => [
-          {'ok': true},
-          {null: 1},
-        ],
         'a key that is not a string, after a bad value': () => {
           'a': const _NotJson(),
           2: 'two',
+        },
+        'a key that is no value of a column': () => {
+          'a': 1,
+          const _NotJson(): 2,
         },
         'a list in itself': () => selfList,
         'a map in itself': () => {'outer': selfMap},

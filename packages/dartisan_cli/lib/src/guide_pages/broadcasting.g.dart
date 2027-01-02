@@ -49,7 +49,8 @@ details for a presence channel. As in Laravel an empty answer (`null`, `0`,
 `'0'`, an empty text, list or map) admits nobody: the next pattern that
 matches is asked. An empty `Set`, or what `where` gives without a match,
 counts as an empty list here; in Laravel an empty `Collection` admits. The
-routes:
+details may hold dates, enums and sets. A value without JSON is a `500`, and the
+log names the channel and the type of the value. The routes:
 
 | Route | Purpose |
 | :-- | :-- |

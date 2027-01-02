@@ -59,7 +59,7 @@ database pada saat yang dikendalikannya, lalu mengikuti log baru tanpa
 snapshot baru. Untuk itu replicator menulis satu baris di tabel
 `_daravel_replication`, seperti Litestream dengan tabelnya sendiri. Setiap
 `--snapshot-hours` (24) dibuat generasi baru agar jumlah yang diputar ulang
-saat restore tetap terbatas, dan `--retain` (2) generasi disimpan: naikkan
+saat restore tetap terbatas, dan `--retain` (2, paling sedikit 1) generasi disimpan: naikkan
 bila `db:replicate` menyala di setiap deploy dan `--at` harus menjangkau lebih
 jauh ke belakang.
 

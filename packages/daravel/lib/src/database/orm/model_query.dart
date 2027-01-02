@@ -36,8 +36,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   ModelQuery(ModelDefinition<T> definition, {DatabaseManager? db})
     : this._on(definition, db ?? Container.current.make<DatabaseManager>());
 
-  ModelQuery._on(this.definition, this._db)
-    : builder = _db.table(definition.table, connection: definition.connection) {
+  ModelQuery._on(this.definition, this._db) {
     for (final name in definition.withRelations) {
       _with[name] = null;
     }
@@ -48,7 +47,7 @@ final class ModelQuery<T extends Model> implements Subquery {
   ModelQuery._copyOf(ModelQuery<T> other)
     : definition = other.definition,
       _db = other._db,
-      builder = other.builder.clone() {
+      _builder = other._builder?.clone() {
     _with.addAll(other._with);
     _aggregates.addAll(other._aggregates);
     _tableAlias = other._tableAlias;
@@ -68,7 +67,13 @@ final class ModelQuery<T extends Model> implements Subquery {
   final DatabaseManager _db;
 
   /// The underlying builder (column-level operations delegate to it).
-  final QueryBuilder builder;
+  QueryBuilder get builder => _builder ??= _db.table(
+    definition.table,
+    connection: definition.connection,
+  );
+
+  // Made when it is asked for: a create and a load of relations never do.
+  QueryBuilder? _builder;
 
   final Map<String, RelationConstraint?> _with = {};
   final List<_Aggregate> _aggregates = [];
@@ -87,6 +92,10 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   // The loads without a constraint that this query is part of.
   _PlainLoad? _within;
+
+  /// Whether only an eager load without a constraint knows this query, which
+  /// asks it once: [readPerParent] needs no copy then.
+  bool _isOfLoad = false;
 
   // What each model this query makes is given ([giveNew]).
   Map<String, Object?> _given = const {};
@@ -143,8 +152,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       _on((b) => b.orWhereNot(nested));
 
   /// Rows whose primary key is [key].
-  ModelQuery<T> whereKey(Object? key) =>
-      where(_qualify(definition.primaryKey), key);
+  ModelQuery<T> whereKey(Object? key) => where(_qualifiedKey, key);
 
   /// Rows whose primary key is not [key].
   ModelQuery<T> whereKeyNot(Object? key) =>
@@ -1263,33 +1271,35 @@ final class ModelQuery<T extends Model> implements Subquery {
   /// (in Laravel they are added where they are called), and, as in Laravel,
   /// neither is dropped by `withTrashed()` or `withoutGlobalScopes()`, which
   /// drop only the default `deleted_at IS NULL`.
-  ModelQuery<T> _applyScopes() {
-    final scoped = ModelQuery<T>._copyOf(this);
-    if (!scoped._withoutGlobalScopes) {
+  ModelQuery<T> _applyScopes() => ModelQuery<T>._copyOf(this)._scopedItself();
+
+  /// [_applyScopes] without the copy, for a query that is not used again.
+  ModelQuery<T> _scopedItself() {
+    final only = _only;
+    if (!_withoutGlobalScopes) {
       for (final scope in definition.globalScopes) {
-        scoped._callScope(() => scope(scoped));
+        _callScope(() => scope(this));
       }
       for (final MapEntry(:key, :value)
           in definition.namedGlobalScopes.entries) {
-        if (!scoped._withoutNamedScopes.contains(key)) {
-          scoped._callScope(() => value(scoped));
+        if (!_withoutNamedScopes.contains(key)) {
+          _callScope(() => value(this));
         }
       }
     }
     if (definition.softDeletes) {
-      final column = scoped._qualify(definition.deletedAt);
-      if (scoped._onlyTrashed) {
-        scoped._callScope(() => scoped.builder.whereNotNull(column));
+      final column = _qualify(definition.deletedAt);
+      if (_onlyTrashed) {
+        _callScope(() => builder.whereNotNull(column));
       }
-      if (scoped._withoutTrashed ||
-          (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
-        scoped._callScope(() => scoped.builder.whereNull(column));
+      if (_withoutTrashed || (!_withTrashed && !_withoutGlobalScopes)) {
+        _callScope(() => builder.whereNull(column));
       }
     }
-    if (_only case final only?) {
-      scoped._callScope(() => scoped.builder.where(only()));
+    if (only != null) {
+      _callScope(() => builder.where(only()));
     }
-    return scoped;
+    return this;
   }
 
   /// The builder of this query with the columns eager loads need and the
@@ -1357,8 +1367,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       return null;
     }
     final value = where.value;
-    return (value is int || value is String) &&
-            where.column == _qualify(definition.primaryKey)
+    return (value is int || value is String) && where.column == _qualifiedKey
         ? value
         : null;
   }
@@ -1399,7 +1408,7 @@ final class ModelQuery<T extends Model> implements Subquery {
     return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
   }
 
-  Future<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
+  FutureOr<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
     // `withExists` columns read as bool, as Laravel casts them.
     final exists = [
       for (final (_, function, _, alias, _) in _aggregates)
@@ -1423,11 +1432,13 @@ final class ModelQuery<T extends Model> implements Subquery {
     return _modelsOf(rows, _with, _autoload);
   }
 
-  Future<ModelCollection<T>> _modelsOf(
+  /// The models of [rows]: at once when nobody hears that they were read and
+  /// no relation of theirs is loaded, else once both are done.
+  FutureOr<ModelCollection<T>> _modelsOf(
     List<Map<String, Object?>> rows,
     Map<String, RelationConstraint?> wants,
     bool groups,
-  ) async {
+  ) {
     final autoload = groups || Model.automaticallyEagerLoad;
     makingModelsOfQueryRows = true;
     final ModelCollection<T> models;
@@ -1436,7 +1447,24 @@ final class ModelQuery<T extends Model> implements Subquery {
     } finally {
       makingModelsOfQueryRows = false;
     }
-    if (Model.anyHearsRetrieved(models)) {
+    final isHeard = Model.anyHearsRetrieved(models);
+    if (isHeard || wants.isNotEmpty && models.isNotEmpty) {
+      return _completed(models, wants, autoload: autoload, isHeard: isHeard);
+    }
+    if (autoload) {
+      Model.groupForAutoloading(models);
+    }
+    return models;
+  }
+
+  /// [models] once their `retrieved` was heard and [wants] are loaded.
+  Future<ModelCollection<T>> _completed(
+    ModelCollection<T> models,
+    Map<String, RelationConstraint?> wants, {
+    required bool autoload,
+    required bool isHeard,
+  }) async {
+    if (isHeard) {
       final allowed = Future<bool>.value(true);
       for (final model in models) {
         final fired = Model.fireRetrieved(model, allowed);
@@ -1462,6 +1490,72 @@ final class ModelQuery<T extends Model> implements Subquery {
     List<Model> models,
     Map<String, RelationConstraint?> wants, {
     bool autoload = false,
+  }) {
+    // One relation with none under it, as most loads are, is the whole load:
+    // nothing is left to do behind it.
+    if (!autoload && wants.length == 1) {
+      try {
+        final name = wants.keys.first;
+        if (!name.contains('.')) {
+          final relation = definition.requireRelation(name);
+          final asked = wants[name];
+          final within = asked == null
+              ? _PlainLoad(definition, name, const [], _within, models)
+              : null;
+          return within != null && within.isAgain
+              ? Future<void>.value()
+              : _eagerLoad(relation, models, asked, within, const {});
+        }
+      } catch (error, stack) {
+        return Future.error(error, stack);
+      }
+    }
+    return _loadInSteps(models, wants, autoload: autoload);
+  }
+
+  /// Loads [relation] on [models] under what was [asked] of it, with the
+  /// columns its own relations [nested] read.
+  Future<void> _eagerLoad(
+    Relation<Model> relation,
+    List<Model> models,
+    RelationConstraint? asked,
+    _PlainLoad? within,
+    Set<String> nested,
+  ) {
+    // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
+    // out would bring the same rows again for each batch of parents.
+    final own = asked == null
+        ? null
+        : (ModelQuery<Model> query) =>
+              query._callScope(() => asked(query) as Object?);
+    return relation.eagerLoad(
+      models,
+      _db,
+      nested.isEmpty && within == null
+          ? own
+          : (ModelQuery<Model> query) {
+              query
+                .._within = within
+                .._isOfLoad = asked == null;
+              refuseFuture(own?.call(query) as Object?);
+              if (nested.isEmpty) {
+                return;
+              }
+              // The children's own relations read these columns.
+              Relation.keepColumns(query.builder, query.tableName, [
+                for (final name in nested)
+                  ...?query.definition.relation(name)?.parentColumns,
+              ]);
+            },
+    );
+  }
+
+  /// [loadRelationsOn] of several relations, one after the other, or of one
+  /// that has more to load behind it.
+  Future<void> _loadInSteps(
+    List<Model> models,
+    Map<String, RelationConstraint?> wants, {
+    required bool autoload,
   }) async {
     final byRoot = <String, Map<String, RelationConstraint?>>{};
     final rootConstraints = <String, RelationConstraint?>{};
@@ -1480,37 +1574,17 @@ final class ModelQuery<T extends Model> implements Subquery {
     for (final entry in byRoot.entries) {
       final relation = definition.requireRelation(entry.key);
       final asked = rootConstraints[entry.key];
-      // Grouped, as in whereHas: `fk IN (...) AND (a OR b)`. An OR that got
-      // out would bring the same rows again for each batch of parents.
-      final own = asked == null
-          ? null
-          : (ModelQuery<Model> query) =>
-                query._callScope(() => asked(query) as Object?);
       final nested = {for (final key in entry.value.keys) key.split('.').first};
       // Null under a constraint, which can ask for less than the last time.
       _PlainLoad? within;
-      if (own == null) {
+      if (asked == null) {
         final nested = entry.value.keys;
         within = _PlainLoad(definition, entry.key, nested, _within, models);
         if (within.isAgain) {
           continue;
         }
       }
-      await relation.eagerLoad(
-        models,
-        _db,
-        nested.isEmpty && within == null
-            ? own
-            : (ModelQuery<Model> query) {
-                query._within = within;
-                refuseFuture(own?.call(query) as Object?);
-                // The children's own relations read these columns.
-                Relation.keepColumns(query.builder, query.tableName, [
-                  for (final name in nested)
-                    ...?query.definition.relation(name)?.parentColumns,
-                ]);
-              },
-      );
+      await _eagerLoad(relation, models, asked, within, nested);
       if (autoload) {
         Model.groupForAutoloading(relation.loadedModels(models));
       }
@@ -1541,21 +1615,23 @@ final class ModelQuery<T extends Model> implements Subquery {
     return scoped._hydrateAll(await scoped._compiled().getRows());
   }
 
-  /// [get] for an eager-load batch of many parents. [keep] adds the
+  /// The query for an eager-load batch of many parents, ready to be sent, and
+  /// the one that makes the models of its rows ([modelsOf]): the relation
+  /// waits for the rows itself, with no future between. [keep] adds the
   /// columns the relation matches its rows on to the query once its global
   /// scopes are applied, which may have replaced the selection. A limit or
   /// offset the query has then holds for each value of the column named
   /// [partition] in the rows (holding the parent's key) instead of the
-  /// whole batch, as in Laravel 11; ties in the query's order go by [key],
-  /// the related key, qualified, in the direction of its last order. A
-  /// union or a row lock with a limit is refused before the query runs.
+  /// whole batch, as in Laravel 11; ties in the query's order go by the
+  /// related key, in the direction of its last order. A union or a row lock
+  /// with a limit is refused before the query runs. The scopes go on a copy,
+  /// for a constraint may keep the query it was given.
   @internal
-  Future<ModelCollection<T>> getPerParent({
+  (ModelQuery<T>, QueryBuilder) readPerParent({
     required String partition,
-    required String key,
     required void Function(QueryBuilder query) keep,
-  }) async {
-    final scoped = _applyScopes();
+  }) {
+    final scoped = _isOfLoad ? _scopedItself() : _applyScopes();
     keep(scoped.builder);
     final query = scoped._compiled();
     final ast = query.ast;
@@ -1575,7 +1651,7 @@ final class ModelQuery<T extends Model> implements Subquery {
       ast.groupLimit = GroupLimit(
         partition: partition,
         table: tableName,
-        key: key,
+        key: _qualifiedKey,
         limit: ast.limit,
         offset: ast.offset,
       );
@@ -1583,8 +1659,14 @@ final class ModelQuery<T extends Model> implements Subquery {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.getRows());
+    return (scoped, query);
   }
+
+  /// The models of [rows], read with this query: at once where nothing more
+  /// is to be waited for.
+  @internal
+  FutureOr<ModelCollection<T>> modelsOf(List<Map<String, Object?>> rows) =>
+      _hydrateAll(rows);
 
   /// Selects every column of the table at most once in [ast], ahead of a
   /// limit per parent: the rows become a derived table, which refuses two
@@ -1634,14 +1716,19 @@ final class ModelQuery<T extends Model> implements Subquery {
           : {..._with};
       final groups = _autoload;
       final rows = await _rowOf(key);
-      return rows.isEmpty ? null : (await _modelsOf(rows, wants, groups)).first;
+      if (rows.isEmpty) {
+        return null;
+      }
+      final models = _modelsOf(rows, wants, groups);
+      return (models is ModelCollection<T> ? models : await models).first;
     }
     final scoped = _applyScopes();
     final rows = await scoped._compiled().limit(1).getRows();
     if (rows.isEmpty) {
       return null;
     }
-    return (await scoped._hydrateAll(rows)).first;
+    final models = scoped._hydrateAll(rows);
+    return (models is ModelCollection<T> ? models : await models).first;
   }
 
   /// The first model; throws [ModelNotFoundException] (a 404) without one.
@@ -2172,6 +2259,10 @@ final class ModelQuery<T extends Model> implements Subquery {
 
   String _qualify(String column) =>
       column.contains('.') ? column : '$tableName.$column';
+
+  String get _qualifiedKey => _tableAlias == null
+      ? definition.qualifiedKey
+      : _qualify(definition.primaryKey);
 
   /// The current time for the timestamp [column]: on the wall clock of
   /// its zone when the model casts it with [Cast.dateTimeIn], as saving a

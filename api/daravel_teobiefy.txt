@@ -252,9 +252,11 @@ member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles method -> Applica
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(defaultRequest:) optional TeobiefyProfile = TeobiefyProfile.plain
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(defaultResponse:) optional TeobiefyProfile = TeobiefyProfile.plain
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(keys:) optional Map<String, String> = const {}
+member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(keysFromEnv:) optional Map<String, String> Function(Env)?
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(requestProfiles:) optional Map<String, String> = const {}
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(responseProfiles:) optional Map<String, String> = const {}
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(signingKeys:) optional Map<String, String> = const {}
+member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(signingKeysFromEnv:) optional Map<String, String> Function(Env)?
 member TeobiefyProfilesApplicationBuilder.withTeobiefyProfiles(zstdEncoder:) optional FutureOr<Uint8List> Function(Uint8List)?
 member TeobiefyProfilesConfig.check static method -> Iterable<ConfigIssue>
 member TeobiefyProfilesConfig.check(0) required Env

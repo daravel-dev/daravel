@@ -5,6 +5,7 @@ import 'dart:io';
 // dart:io's HttpException is the one the client throws; the framework's
 // (an HTTP error response) would shadow it.
 import 'package:daravel/daravel.dart' hide HttpException;
+import 'package:daravel/src/http/serve_clock.dart';
 import 'package:test/test.dart';
 
 import 'support/engine.dart';
@@ -234,6 +235,44 @@ void main() {
     await stopping.timeout(const Duration(seconds: 10));
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
   });
+
+  test(
+    'half of the time that the grace is to leave is over when it is, also if '
+    'the event loop comes back late and the grace goes on',
+    () async {
+      ServeClock.heldAt = 0;
+      addTearDown(() => ServeClock.heldAt = null);
+      final engine = await serve(
+        shutdownTimeout: const Duration(seconds: 20),
+        drainGrace: const Duration(seconds: 1),
+      );
+      // Two connections that stay.
+      for (final response in await Future.wait([
+        for (var n = 0; n < 2; n++) get(engine.port!, '/fast'),
+      ])) {
+        await response.drain<void>();
+      }
+      await waitFor(
+        () =>
+            engine.inFlight == 0 &&
+            // Another engine keeps its connections to itself.
+            (testEngine != 'io' || engine.openConnections == 2),
+      );
+
+      final stopping = engine.stop();
+      await waitFor(() => engine.isInGrace);
+      final statuses = <int>[];
+      // That half is over after 10.5 seconds.
+      for (final at in [10400, 10600]) {
+        ServeClock.heldAt = at * 1000;
+        final response = await get(engine.port!, '/fast');
+        statuses.add(response.statusCode);
+        await response.drain<void>();
+      }
+      expect(statuses, [200, 503]);
+      await stopping;
+    },
+  );
 
   test('at the shutdown timeout the connections left are closed, the '
       'warning is logged and stop ends', () async {

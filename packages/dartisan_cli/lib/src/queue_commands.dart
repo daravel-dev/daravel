@@ -8,10 +8,7 @@ import 'package:meta/meta.dart';
 
 import '../dartisan_cli.dart';
 import 'command_run.dart';
-
-List<Duration> _parseBackoff(String? raw) => raw == null || raw.trim().isEmpty
-    ? const <Duration>[]
-    : [for (final s in raw.split(',')) Duration(seconds: int.parse(s.trim()))];
+import 'number_options.dart';
 
 /// `queue:work` — processes jobs until stopped.
 final class QueueWorkCommand extends DaravelCommand {
@@ -21,14 +18,17 @@ final class QueueWorkCommand extends DaravelCommand {
       ..addOption('queue', help: 'Comma separated queues in priority order.')
       ..addOption('tries', help: 'Attempts before failing (0 = job default).')
       ..addOption('backoff', help: 'Comma separated retry delays in seconds.')
-      ..addOption('timeout', help: 'Per-job timeout in seconds.')
+      ..addOption('timeout', help: 'Per-job timeout in seconds (0 = no limit).')
       ..addOption(
         'sleep',
         defaultsTo: '3',
-        help: 'Seconds to sleep when empty.',
+        help: 'Seconds to sleep when empty; a fraction such as 0.5 too.',
       )
-      ..addOption('max-jobs', help: 'Stop after this many jobs.')
-      ..addOption('max-time', help: 'Stop after this many seconds.')
+      ..addOption('max-jobs', help: 'Stop after this many jobs (0 = no limit).')
+      ..addOption(
+        'max-time',
+        help: 'Stop after this many seconds, or a fraction (0 = no limit).',
+      )
       ..addOption(
         'memory',
         help: 'Stop (exit code 12) once memory use reaches this many MB.',
@@ -42,6 +42,11 @@ final class QueueWorkCommand extends DaravelCommand {
         'stop-when-empty',
         negatable: false,
         help: 'Exit once the queue is empty.',
+      )
+      ..addFlag(
+        'force',
+        negatable: false,
+        help: 'Take jobs even in maintenance mode.',
       );
   }
 
@@ -67,10 +72,12 @@ final class QueueWorkCommand extends DaravelCommand {
     app.giveBackMemory();
     final r = argResults!;
     final connection = r.rest.isEmpty ? null : r.rest.first;
-    final tries = int.tryParse(r['tries'] as String? ?? '');
-    final timeout = int.tryParse(r['timeout'] as String? ?? '');
-    final maxTime = int.tryParse(r['max-time'] as String? ?? '');
-    final memory = int.tryParse(r['memory'] as String? ?? '');
+    // As Laravel's: 0 is no limit (with --tries, what the job says).
+    T? limit<T extends Object>(T? value, T none) =>
+        value == none ? null : value;
+    final timeout = wholeNumber('timeout');
+    final maxJobs = limit(wholeNumber('max-jobs'), 0);
+    final backoff = r['backoff'] as String?;
     final options = WorkerOptions(
       connection: connection,
       queues: (r['queue'] as String? ?? 'default')
@@ -78,18 +85,21 @@ final class QueueWorkCommand extends DaravelCommand {
           .map((q) => q.trim())
           .where((q) => q.isNotEmpty)
           .toList(),
-      tries: tries == null || tries == 0 ? null : tries,
-      backoff: r['backoff'] == null
+      tries: limit(wholeNumber('tries'), 0),
+      backoff: backoff == null
           ? null
-          : _parseBackoff(r['backoff'] as String?),
+          : [
+              if (backoff.trim().isNotEmpty)
+                for (final delay in backoff.split(','))
+                  Duration(seconds: parseWholeNumber('backoff', delay)),
+            ],
       timeout: timeout == null ? null : Duration(seconds: timeout),
-      sleep: Duration(seconds: int.tryParse(r['sleep'] as String) ?? 3),
-      maxJobs: r['once'] as bool
-          ? 1
-          : int.tryParse(r['max-jobs'] as String? ?? ''),
-      maxTime: maxTime == null ? null : Duration(seconds: maxTime),
+      sleep: seconds('sleep') ?? const Duration(seconds: 3),
+      maxJobs: r['once'] as bool ? 1 : maxJobs,
+      maxTime: limit(seconds('max-time'), Duration.zero),
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
-      memory: memory,
+      force: r['force'] as bool,
+      memory: limit(wholeNumber('memory'), 0),
     );
     // ignore: invalid_use_of_internal_member (a scheduled worker)
     final scheduler = Scheduler.current;
@@ -214,8 +224,8 @@ final class QueueRetryCommand extends DaravelCommand {
           queue: queue,
           onRetried: pushed,
           onSkipped: (failed, error) => stderr.writeln(
-            error is JobStillQueuedException
-                ? error.message
+            error is DaravelException
+                ? _leftBehind(failed.uuid, error)
                 : 'The failed job [${failed.uuid}] (id ${failed.id}) cannot be '
                       'read and stays in failed_jobs: $error',
           ),
@@ -238,10 +248,11 @@ final class QueueRetryCommand extends DaravelCommand {
           found = true;
           pushed(failed);
         }
-      } on JobStillQueuedException catch (error) {
+      } on DaravelException catch (error) {
+        // Still queued, or Laravel's.
         found = true;
         code = 1;
-        stderr.writeln(error.message);
+        stderr.writeln(_leftBehind(id, error));
       }
     }
     if (!found) {
@@ -249,6 +260,14 @@ final class QueueRetryCommand extends DaravelCommand {
     }
     return code;
   });
+
+  /// Why the job [id] was not pushed back. That its queue connection is not
+  /// defined here does not say which job it is; the other reasons do.
+  static String _leftBehind(String id, DaravelException error) =>
+      error is ConfigException
+      ? 'The failed job [$id] cannot be pushed back and stays in '
+            'failed_jobs: ${error.message}'
+      : error.message;
 
   /// Retries every failed job of [manager] (of [queue] when given), in
   /// locked passes of [passBudget] that go on from where the last one

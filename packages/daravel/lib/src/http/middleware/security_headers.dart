@@ -56,50 +56,74 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   @internal
   @override
   Response after(Request request, Response response) {
-    final current = response.headers;
-    // Copied for the first header that is missing, once for all of them;
-    // changed in place in a response of the framework's own.
-    Headers? changed;
-    void setIfAbsent(String name, String value, {bool isOwn = false}) {
-      if (current.valuesOfLower(name) != null) {
-        return;
-      }
-      final headers = changed ??= response.isOwn ? current : current.copy();
-      isOwn ? headers.setOwn(name, value) : headers.set(name, value);
-    }
-
-    setIfAbsent('x-content-type-options', 'nosniff', isOwn: true);
-    setIfAbsent(
+    final given = response.headers;
+    var headers = _add(response, given, 'x-content-type-options', 'nosniff');
+    headers = _add(
+      response,
+      headers,
       'referrer-policy',
       referrerPolicy,
-      isOwn: identical(referrerPolicy, _referrerPolicy),
+      isOurs: identical(referrerPolicy, _referrerPolicy),
     );
-    final contentType = current.contentType;
+    final contentType = headers.contentType;
     if (contentType != null &&
         contentType != 'application/json' &&
         contentType.toLowerCase().contains('text/html')) {
-      setIfAbsent('x-frame-options', frameOptions);
+      headers = _add(
+        response,
+        headers,
+        'x-frame-options',
+        frameOptions,
+        isOurs: false,
+      );
       final csp = contentSecurityPolicy;
-      if (csp != null) {
-        setIfAbsent(
+      if (csp != null && headers.valuesOfLower(csp.headerName) == null) {
+        headers = _add(
+          response,
+          headers,
           csp.headerName,
           csp.render(nonce: csp.usesNonce ? request.cspNonce : null),
+          isOurs: false,
         );
       }
     }
     if (request.isSecure) {
-      setIfAbsent(
+      headers = _add(
+        response,
+        headers,
         'strict-transport-security',
         'max-age=${hstsMaxAge.inSeconds}; includeSubDomains',
-        isOwn: true,
       );
     }
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
-      setIfAbsent('cache-control', 'no-store', isOwn: true);
+      headers = _add(response, headers, 'cache-control', 'no-store');
     }
-    final headers = changed;
-    return headers == null || identical(headers, current)
+    return identical(headers, given)
         ? response
         : response.withOwnHeaders(headers);
+  }
+
+  /// [headers] with [name] where it is not there yet: changed in place in a
+  /// [response] of the framework's own. Any other gets a copy, once, for the
+  /// first that is missing. The [value] is checked unless it [isOurs].
+  @pragma('vm:prefer-inline')
+  static Headers _add(
+    Response response,
+    Headers headers,
+    String name,
+    String value, {
+    bool isOurs = true,
+  }) {
+    final isShared = !response.isOwn && identical(headers, response.headers);
+    if (isOurs && !isShared) {
+      return headers..setOwnIfAbsent(name, value);
+    }
+    if (headers.valuesOfLower(name) != null) {
+      return headers;
+    }
+    final changed = isShared ? headers.copy() : headers;
+    return isOurs
+        ? (changed..setOwn(name, value))
+        : (changed..set(name, value));
   }
 }

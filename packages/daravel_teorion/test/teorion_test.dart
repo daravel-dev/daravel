@@ -235,6 +235,19 @@ final class CursorPostFilter extends QueryFilter<Post> {
     ..orderBy('posts.id');
 }
 
+/// Ranges with an alias and a default of their own.
+final class RangePostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => {
+    'views': Filter.range().alias('v').withDefault([100, null]),
+    'created': Filter.dateRange(
+      'created_at',
+      'start_date',
+      'end_date',
+    ).withDefault(['2026-12-01', '2026-12-31']),
+  };
+}
+
 /// A multi-column search over no column: its group is empty.
 final class CreatedPostFilter extends QueryFilter<Post> {
   @override
@@ -498,6 +511,57 @@ void teorionTests({String? databaseUrl}) {
     });
     expect(await found('$start&end_date=2026-12-31%2023:59:59'), 1);
     expect(await found('from=2026-12-01&before=2027-01-01'), 2);
+  });
+
+  test('range and dateRange take their alias and their default', () async {
+    await app.run(() async {
+      await DB.table('posts').update({'created_at': '2026-12-15 12:00:00'});
+      await DB.table('posts').where('id', 1).update({
+        'created_at': '2026-11-15 12:00:00',
+      });
+    });
+    Future<List<int>> ids(String query) async => [
+      for (final post
+          in (await list(query, RangePostFilter())) as ModelCollection<Post>)
+        post.getAttr<int>('id'),
+    ]..sort();
+    const always = 'start_date=2026-01-01&end_date=2027-01-01';
+    // The posts 1 to 3 have 150, 20 and 300 views.
+    expect(await ids('$always&v_max=50'), [2]);
+    // The default stands in when neither end is sent, open at its null.
+    expect(await ids(always), [1, 3]);
+    // With an alias the declared name is not read, as with every filter.
+    expect(await ids('$always&views_max=50'), [1, 3]);
+
+    // The default of the dates leaves out the first post.
+    expect(await ids('v_min=0'), [2, 3]);
+    expect(await ids('v_min=0&$always'), [1, 2, 3]);
+    // One end alone is open at the other.
+    expect(await ids('v_min=0&start_date=2026-01-01'), [1, 2, 3]);
+    expect(await ids('v_min=0&end_date=2026-11-30'), [1]);
+  });
+
+  test('a required range needs one of its ends, not its name', () async {
+    for (final (name, sent, missing) in [
+      ('views', 'views=1&v=1&views_min=5', 'v_min or v_max'),
+      ('created', 'created=1', 'start_date or end_date'),
+    ]) {
+      for (final query in ['', sent]) {
+        await expectLater(
+          list(query, _RequiredRanges(name)),
+          throwsA(
+            isA<RequiredFilterMissingException>().having(
+              (e) => e.message,
+              'message',
+              contains('[$missing]'),
+            ),
+          ),
+          reason: '$name: $query',
+        );
+      }
+    }
+    await list('v_max=5', _RequiredRanges('views'));
+    await list('end_date=2026-12-31', _RequiredRanges('created'));
   });
 
   test('multiLike over no column adds no condition', () async {
@@ -1164,6 +1228,111 @@ void teorionTests({String? databaseUrl}) {
     );
     expect(withs['description'], contains('author (name)'));
   });
+
+  test('a filter declared by the name of an end of a range keeps its rule, '
+      'and is listed once', () {
+    for (final rangeFirst in [true, false]) {
+      final filter = _NamedEnd(rangeFirst: rangeFirst);
+      expect(
+        filter.validationRules,
+        allOf(
+          containsPair('period_min', 'nullable|date'),
+          containsPair('period_max', 'nullable'),
+        ),
+        reason: 'range first: $rangeFirst',
+      );
+      final listed = [
+        for (final p in filter.openApiParameters)
+          if ('${p['name']}'.startsWith('period')) p,
+      ];
+      expect(
+        listed,
+        unorderedEquals([
+          {
+            'name': 'period_min',
+            'in': 'query',
+            'required': true,
+            'schema': {'type': 'string'},
+          },
+          {
+            'name': 'period_max',
+            'in': 'query',
+            'required': false,
+            'description': 'One of period_min, period_max is required.',
+            'schema': {'type': 'string'},
+          },
+        ]),
+        reason: 'range first: $rangeFirst',
+      );
+    }
+  });
+
+  test('the rules and the OpenAPI parameters of a range are those it '
+      'reads', () {
+    final rules = {
+      for (final name in ['views', 'created'])
+        ..._RequiredRanges(name).validationRules,
+    }..removeWhere((name, _) => QueryFilter.baseRules.containsKey(name));
+    expect(rules, {
+      'v_min': 'nullable',
+      'v_max': 'nullable',
+      'start_date': 'nullable|date',
+      'end_date': 'nullable|date',
+    });
+    expect(_RequiredRanges('views').openApiParameters.take(2), [
+      for (final name in ['v_min', 'v_max'])
+        {
+          'name': name,
+          'in': 'query',
+          'required': false,
+          'description': 'One of v_min, v_max is required.',
+          'schema': {'type': 'string'},
+        },
+    ]);
+    expect(
+      [
+        for (final p in PostQueryFilter().openApiParameters)
+          if ('${p['name']}'.startsWith('views')) p,
+      ],
+      [
+        for (final name in ['views_min', 'views_max'])
+          {
+            'name': name,
+            'in': 'query',
+            'required': false,
+            'schema': {'type': 'string'},
+          },
+      ],
+    );
+  });
+}
+
+/// A range, and a filter declared by the name of one of its ends.
+final class _NamedEnd extends QueryFilter<Post> {
+  _NamedEnd({required this.rangeFirst});
+
+  final bool rangeFirst;
+
+  @override
+  Map<String, Filter> get filters => {
+    if (rangeFirst) 'period': Filter.range('views').required(),
+    'period_min': Filter.date('created_at').required(),
+    if (!rangeFirst) 'period': Filter.range('views').required(),
+  };
+}
+
+final class _RequiredRanges extends QueryFilter<Post> {
+  _RequiredRanges(this.name);
+
+  final String name;
+
+  @override
+  Map<String, Filter> get filters => {
+    name: switch (name) {
+      'views' => Filter.range().alias('v').required(),
+      _ => Filter.dateRange('created_at', 'start_date', 'end_date').required(),
+    },
+  };
 }
 
 final class _RequiredFilter extends QueryFilter<Post> {

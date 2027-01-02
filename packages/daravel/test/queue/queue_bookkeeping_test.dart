@@ -419,7 +419,7 @@ void main() {
   });
 
   test('a worker told to stop while it reads the pause flag takes no '
-      'further job (#1038)', () async {
+      'further job, nor waits for one (#1038)', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
       await Queue.push(const Plain('left'));
@@ -429,7 +429,8 @@ void main() {
           worker.stop();
         }
       };
-      expect(await worker.run(const WorkerOptions()), 0);
+      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
       expect(worker.processed, 0);
       expect(await Queue.size(), 1);
       // A single job is not a run: it is taken after a stop too.
@@ -439,8 +440,8 @@ void main() {
     });
   });
 
-  test('a worker told to stop while it reads the restart signal does not '
-      'wait for work first (#1038)', () async {
+  test('a worker told to stop while it reads the restart signal takes no '
+      'further job (#1038)', () async {
     await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
     await app!.run(() async {
       final worker = QueueWorker(Queue.manager);
@@ -448,12 +449,283 @@ void main() {
       flaky.onGet = (key) async {
         // The first is the one at the start of the run.
         if (key.contains('restart') && ++reads == 2) {
+          await Queue.push(const Plain('left'));
           worker.stop();
         }
       };
-      final run = worker.run(const WorkerOptions(sleep: Duration(minutes: 1)));
+      final run = worker.run(
+        const WorkerOptions(sleep: Duration(milliseconds: 20)),
+      );
       expect(await run.timeout(const Duration(seconds: 5)), 0);
+      expect(worker.processed, 0);
+      expect(reads, 2);
+      expect(await Queue.size(), 1);
     });
+  });
+
+  for (final failures in [1, 2, 3]) {
+    test('a worker that could not read the restart signal as it began hears of '
+        'a restart that was asked for before the first read that succeeds '
+        '($failures)', () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        final earlier = DateTime.now().subtract(const Duration(days: 1));
+        await flaky.inner.forever(
+          'daravel:queue:restart',
+          earlier.millisecondsSinceEpoch,
+        );
+        var reads = 0;
+        flaky.onGet = (key) async {
+          if (!key.contains('restart')) {
+            return;
+          }
+          if (++reads <= failures) {
+            throw const FileSystemException('No space left on device');
+          }
+          if (reads == failures + 1) {
+            await Queue.manager.restart();
+            await Queue.push(const Plain('of the next release'));
+          }
+        };
+        final worker = QueueWorker(Queue.manager);
+        final code = await worker
+            .run(const WorkerOptions(sleep: Duration(milliseconds: 5)))
+            .timeout(const Duration(seconds: 5));
+        expect((code, worker.processed), (1, 0));
+      });
+    });
+  }
+
+  test('a worker goes on when the restart that it knew of is not told for a '
+      'while', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      // As a store that gives null while it cannot be reached.
+      const signal = 'daravel:queue:restart';
+      await flaky.inner.forever(signal, 10);
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (!key.contains('restart')) {
+          return;
+        }
+        switch (++reads) {
+          case 2:
+            await flaky.inner.forget(signal);
+          case 3:
+            await flaky.inner.forever(signal, 10);
+          case 4:
+            await Queue.push(const Plain('of this release'));
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final code = await worker
+          .run(
+            const WorkerOptions(sleep: Duration(milliseconds: 5), maxJobs: 1),
+          )
+          .timeout(const Duration(seconds: 5));
+      expect((code, worker.processed), (0, 1));
+    });
+  });
+
+  test(
+    'and of one that a machine whose clock is behind has asked for',
+    () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        var reads = 0;
+        flaky.onGet = (key) async {
+          if (key.contains('restart') && ++reads == 1) {
+            throw const FileSystemException('No space left on device');
+          }
+        };
+        final behind = DateTime.now().subtract(const Duration(seconds: 20));
+        await flaky.inner.forever(
+          'daravel:queue:restart',
+          behind.millisecondsSinceEpoch,
+        );
+        final worker = QueueWorker(Queue.manager);
+        final code = await worker
+            .run(const WorkerOptions(sleep: Duration(milliseconds: 5)))
+            .timeout(const Duration(seconds: 5));
+        expect(code, 1);
+      });
+    },
+  );
+
+  test('a worker that could not read the restart signal as it began goes on '
+      'when the last restart was long before that', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      final before = DateTime.now().subtract(const Duration(minutes: 2));
+      await flaky.inner.forever(
+        'daravel:queue:restart',
+        before.millisecondsSinceEpoch,
+      );
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (key.contains('restart') && ++reads == 1) {
+          throw const FileSystemException('No space left on device');
+        }
+        if (reads == 3) {
+          await Queue.push(const Plain('of this release'));
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final code = await worker
+          .run(
+            const WorkerOptions(sleep: Duration(milliseconds: 5), maxJobs: 1),
+          )
+          .timeout(const Duration(seconds: 5));
+      expect((code, worker.processed), (0, 1));
+    });
+  });
+
+  test('a worker whose --max-time is over once it has read the restart signal '
+      'takes no further job', () async {
+    await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+    await app!.run(() async {
+      var reads = 0;
+      flaky.onGet = (key) async {
+        if (key.contains('restart') && ++reads == 2) {
+          await Queue.push(const Plain('left'));
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      };
+      final worker = QueueWorker(Queue.manager);
+      final run = worker.run(
+        const WorkerOptions(
+          sleep: Duration(milliseconds: 20),
+          maxTime: Duration(milliseconds: 300),
+        ),
+      );
+      expect(await run.timeout(const Duration(seconds: 5)), 0);
+      expect((worker.processed, await Queue.size()), (0, 1));
+    });
+  });
+
+  group('a signal store that', () {
+    /// Runs [worker] where the time that a look may take is a few
+    /// milliseconds.
+    Future<int> quickly(QueueWorker worker, WorkerOptions options) => runZoned(
+      () => worker.run(options),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) =>
+            parent.createTimer(
+              zone,
+              duration >= const Duration(seconds: 1)
+                  ? const Duration(milliseconds: 20)
+                  : duration,
+              callback,
+            ),
+      ),
+    );
+    Future<void> until(bool Function() isSo) async {
+      for (var i = 0; !isSo(); i++) {
+        expect(i, lessThan(1000), reason: 'the worker is held');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    const often = WorkerOptions(
+      queues: ['held', 'default'],
+      sleep: Duration(milliseconds: 5),
+    );
+
+    for (final (fails, failing) in <(String, Future<void> Function())>[
+      ('throws', () => throw const FileSystemException('the disk is gone')),
+      ('never answers', () => Completer<void>().future),
+    ]) {
+      test('$fails leaves a worker what it knew, and its end', () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          await Queue.manager.pause('held');
+          final worker = QueueWorker(Queue.manager);
+          final run = quickly(worker, often);
+          await Queue.push(const Plain('a'));
+          await until(() => worker.processed == 1);
+
+          var reads = 0;
+          flaky.onGet = (_) {
+            reads++;
+            return failing();
+          };
+          await until(() => reads > 2);
+          await Queue.push(const Plain('paused'), queue: 'held');
+          await Queue.push(const Plain('b'));
+          await until(() => worker.processed == 2);
+          final now = reads;
+          await until(() => reads > now + 6);
+          expect(log, ['plain:a', 'plain:b'], reason: 'it stays paused');
+
+          worker.stop();
+          expect(await run.timeout(const Duration(seconds: 5)), 0);
+        });
+      });
+
+      test('$fails as the worker begins holds none of its jobs, and it hears '
+          'of a restart afterwards', () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          flaky.onGet = (_) => failing();
+          final worker = QueueWorker(Queue.manager);
+          final run = quickly(worker, often);
+          await Queue.push(const Plain('a'), queue: 'held');
+          await until(() => worker.processed == 1);
+          flaky.onGet = null;
+          await Queue.manager.restart();
+          expect(await run.timeout(const Duration(seconds: 5)), 1);
+        });
+      });
+    }
+
+    test('throws leaves each connection of a worker what it knew of that '
+        'one', () async {
+      await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+      await app!.run(() async {
+        const here = WorkerOptions();
+        const there = WorkerOptions(connection: 'there');
+        await Queue.manager.pause('default', connection: 'there');
+        for (final order in [
+          [here, there],
+          [there, here],
+        ]) {
+          final worker = QueueWorker(Queue.manager);
+          final jobs = Queue.connection();
+          for (final options in order) {
+            expect(await worker.runNextJob(jobs, options), isFalse);
+          }
+          flaky.onGet = (_) => throw const FileSystemException('gone');
+          await Queue.push(const Plain('a'));
+          expect(await worker.runNextJob(jobs, there), isFalse);
+          expect(await worker.runNextJob(jobs, here), isTrue);
+          flaky.onGet = null;
+        }
+      });
+    });
+
+    test(
+      'never answers is asked for one queue of a look, not for each',
+      () async {
+        await boot({'QUEUE_SIGNAL_STORE': 'flaky'});
+        await app!.run(() async {
+          final asked = <String>[];
+          flaky.onGet = (key) {
+            asked.add(key);
+            return Completer<void>().future;
+          };
+          await runZoned(
+            () =>
+                QueueWorker(Queue.manager)
+                    .runNextJob(Queue.connection(), often),
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) =>
+                  parent.createTimer(zone, Duration.zero, callback),
+            ),
+          );
+          expect(asked, [contains('held')]);
+        });
+      },
+    );
   });
 
   test('a worker started during an outage waits and recovers', () async {
@@ -827,7 +1099,8 @@ void main() {
           ),
           zoneSpecification: ZoneSpecification(
             createTimer: (self, parent, zone, duration, callback) {
-              if (duration < const Duration(seconds: 5)) {
+              // Five seconds are the time to give one of them back.
+              if (duration <= const Duration(seconds: 5)) {
                 return parent.createTimer(zone, duration, callback);
               }
               waits.add(duration);

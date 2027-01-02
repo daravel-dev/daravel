@@ -174,6 +174,21 @@ void main() {
     }
   });
 
+  test('a name and a value of any length', () {
+    final long = 'x-${'n' * 300}';
+    final value = 'v' * 70000;
+    final fields = [(long, value), ('a', value), ('host', 'b')];
+    for (final name in [long, 'a', 'host']) {
+      final headers = Headers.unread(
+        _written(fields),
+        from: 0,
+        count: fields.length,
+      );
+      expect(headers.first(name), name == 'host' ? 'b' : value);
+      expect(headers.has(long.substring(0, long.length - 256)), isFalse);
+    }
+  });
+
   test('of a buffer that is written over', () {
     final fields = [('Host', 'a.test'), ('x-a', '1'), ('X-A', '2')];
     final buffer = _written(fields, from: 5);

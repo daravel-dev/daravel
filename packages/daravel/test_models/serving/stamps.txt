@@ -1,0 +1,68 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/http/loop_line.dart
+  ab4b18f5d34c LoopLine.holds: Serving.Come
+  89bc5aaeffe9 LoopLine.arrives: Serving.Come
+  41838ed51171 LoopLine.add: Serving.Wait
+  503a9c29eb82 LoopLine._plan: Serving.Wait Serving.Turn
+  2935ea2e03c3 LoopLine._take: Serving.Turn
+packages/daravel/lib/src/http/refusal_line.dart
+  d3dcb1d7b0fc RefusalLine.add: Serving.Refuse
+  841393d3bca8 RefusalLine.stop: Serving.Stop
+  eca0f04d7918 RefusalLine.tellAll: Serving.Closed
+  34f166390209 RefusalLine._tell: Serving.Refuse Serving.Tell
+  11d35e9c5a4a RefusalLine._plan: Serving.Refuse Serving.Tell
+  78b4ce036595 RefusalLine._take: Serving.Tell
+packages/daravel/lib/src/http/handler_gate.dart
+  ddcd2359f603 HandlerGate.limit: Serving.Limit
+  f38e084a467f HandlerGate._hasTurn: Serving.HasTurn
+  db3b8186a78a HandlerGate.isAtMost: Serving.AtMost
+  e3350353f6f7 HandlerGate._letIn: Serving.NextIn
+  8fa1860caf9d HandlerGate._leaveLine: Serving.NextIn Serving.SendAway
+  b703154f4601 HandlerGate.sendAway: Serving.SendAway
+  e738e2f00901 HandlerGate.sendAllAway: Serving.Ended
+  d0b16933e64d HandlerGate.enter: Serving.LetIn
+  2a03525fc94d HandlerGate.stepAside: Serving.Aside
+  008ed77008d7 HandlerGate.leave: Serving.Leave
+packages/daravel/lib/src/http/graceful_server_socket.dart
+  645ac6fa26c2 GracefulServerSocket.isLate: Serving.Late
+  2064dec431ef GracefulServerSocket.refuseRest: Serving.Counted
+  fde8f3c15cba GracefulServerSocket._stopAccepting: Serving.Grace Serving.Late
+packages/daravel/lib/src/http/server_engine.dart
+  8255f9c4a87b ServerEngine._isLate: Serving.Late
+  65a2226ca20d ServerEngine._refuseAfter: Serving.Grace
+  6ffefe7870af ServerEngine._isTimeOver: Serving.TimeOver
+  c05d3005e61f ServerEngine._isOver: Serving.Over
+  01252e5f2fdf ServerEngine._isFull: Serving.Full
+  45416548ba7c ServerEngine._overloadedAt: Serving.Come Serving.Turn
+  e87dbaf0fe08 ServerEngine._mustShed: Serving.Come Serving.Turn
+  0f7298ea4f93 ServerEngine._endOverdue: Serving.Overdue
+  d7e564f3ea9d ServerEngine._cutOff: Serving.Cut
+  aa39d3486fc3 ServerEngine._shedRequest: Serving.Refuse
+  e41bc0d068bb ServerEngine._tellShed: Serving.Tell Serving.Told
+  7a5d25833d68 ServerEngine._notLetIn: Serving.Woken
+  1aaf0e78bcef ServerEngine._countShed: Serving.Counted
+  99203f803484 ServerEngine.stop: Serving.Stop Serving.Force
+  0827ee6cbafc ServerEngine._drain: Serving.Stop Serving.Grace Serving.Closes Serving.Closed Serving.Waits Serving.Cut Serving.Ended
+  257d236721b2 ServerEngine._handle: Serving.Come
+  dc77be7aa0af ServerEngine._isExempt: Serving.Exempt
+  6f9c4e616ebd ServerEngine._isBehindLoop: Serving.Come
+  ec904c1cc079 ServerEngine._letIn: Serving.LetIn Serving.Woken Serving.Answers Serving.Written Serving.Released
+packages/daravel/lib/src/http/transport_serving.dart
+  0a466d35b4e7 _TransportServing._stopTransport: Serving.Grace Serving.Closes Serving.Closed Serving.Fails Serving.Waits Serving.Cut
+  d57847b8b5e5 _TransportServing._begin: Serving.Turn
+  566f90a1e018 _TransportServing._handleExchange: Serving.Come
+  4b2bb6c04867 _TransportServing._mustRefuse: Serving.Come Serving.Turn
+  31117167ad4a _TransportServing._admit: Serving.LetIn
+  04781b1beae0 _TransportServing._refuseExchange: Serving.Refuse
+  55d67f1e7420 _TransportServing._released: Serving.Released
+  b47d26998b5b _TransportServing._lookIdle: Serving.LookIdle
+  2a36bdc0b9c6 _TransportServing._answerEarly: Serving.Told
+  2597c6facd19 _Serving.run: Serving.Woken
+  35642661f20d _Serving._afterWait: Serving.Woken
+  a7d7e35eebea _Serving._leave: Serving.Answers
+  53152960735c _Serving._send: Serving.Written
+  3f9d6f0d5e2c _Serving._sentLater: Serving.Written
+  930f476ef644 _Serving._finish: Serving.Released
+  6969184a3072 _Serving.release: Serving.Released

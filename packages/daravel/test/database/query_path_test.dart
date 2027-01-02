@@ -7,6 +7,18 @@ import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
 
+/// A value whose own code runs a query while it is written.
+final class _Asks {
+  _Asks(this._ask);
+
+  final Future<Object?> Function() _ask;
+
+  int toJson() {
+    _ask().ignore();
+    return 1;
+  }
+}
+
 /// The way of a query from `DB` to the driver: at once on an open connection.
 void queryPathTests(DatabaseOpener open) {
   late DatabaseManager db;
@@ -427,6 +439,30 @@ void queryPathTests(DatabaseOpener open) {
           expect(WaitMark.telling(scope), isNull, reason: sql);
         }
       });
+    });
+
+    test('a value that asks the driver itself gets its own answer', () async {
+      if (!isServer()) {
+        return;
+      }
+      // Both connections are open, so that neither query has to wait.
+      await goesOn();
+      final driver = await db.connection();
+      late final Future<Object?> inner;
+      final value = _Asks(() => inner = driver.select(broken));
+      final type = db.dialectOf() == SqlDialect.postgres ? 'TEXT' : 'CHAR';
+      await Container().runScoped<void>('request', (_) async {
+        final scope = Scope.current!;
+        final outer = db.select('SELECT CAST(? AS $type) AS x', [
+          {'a': value},
+        ]);
+        // What is behind the query around it is not done for this one, whose
+        // error is as the driver has it.
+        await expectLater(inner, throwsA(isNot(isA<QueryException>())));
+        expect((await outer).single['x'], '{"a":1}');
+        expect(WaitMark.telling(scope), isNull);
+      });
+      await goesOn();
     });
 
     test('in a transaction it is part of that, whatever ran before', () async {

@@ -9,6 +9,7 @@ import '../../foundation/container.dart';
 import '../../foundation/locale.dart';
 import '../../foundation/php.dart';
 import '../../foundation/untrusted_json.dart';
+import '../../http/json_utf8_writer.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';
 import '../orm/casts.dart' show formatDateTime;
@@ -182,9 +183,9 @@ abstract base class _UrlPaginator {
   String _build(Map<String, String> parameters) =>
       '$path${path.contains('?') ? '&' : '?'}${rfc3986Query(parameters)}';
 
-  /// [_build] for [query] with a page number as [name], which only the
-  /// digits tell from the next one: the text around them is built once.
-  String Function(int page) _pageUrls(String name) {
+  /// [_build] for [query] with a page number as [name], in two: what stands
+  /// before and behind the digits, which alone tell it from the next one.
+  (String, String) _aroundPage(String name) {
     final parameters = {...query, name: ''};
     final before = StringBuffer(path)..write(path.contains('?') ? '&' : '?');
     final after = StringBuffer();
@@ -201,10 +202,36 @@ abstract base class _UrlPaginator {
         out = after;
       }
     }
-    final start = before.toString();
-    final end = after.toString();
-    return (page) => '$start${page < 1 ? 1 : page}$end';
+    return (before.toString(), after.toString());
   }
+
+  /// The URL of each page, on what is built once.
+  String Function(int page) _pageUrls(String name) {
+    final (start, end) = _aroundPage(name);
+    // The first, the last and the next page are among the links again.
+    final made = <int, String>{};
+    return (page) => made[page] ??= '$start${page < 1 ? 1 : page}$end';
+  }
+
+  /// [_pageUrls] for an answer.
+  JsonNumbered _pageUrlsAsJson(String name) {
+    if (query.isNotEmpty) {
+      final (start, end) = _aroundPage(name);
+      return JsonNumbered(start, end);
+    }
+    if (_last case (path: final path, name: final last, :final urls)
+        when path == this.path && last == name) {
+      return urls;
+    }
+    final (start, end) = _aroundPage(name);
+    final urls = JsonNumbered(start, end);
+    _last = (path: path, name: name, urls: urls);
+    return urls;
+  }
+
+  /// Those of the page answered last without other parameters: the next one
+  /// is often of the same route.
+  static ({String path, String name, JsonNumbered urls})? _last;
 }
 
 /// `paginate()` result. Serializes exactly like Laravel's
@@ -276,31 +303,44 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
   /// `...` separators, next. Laravel 12 added the `page` key.
   List<Map<String, Object?>> get links => _links(_pageUrls(pageName));
 
-  List<Map<String, Object?>> _links(String Function(int page) url) {
+  List<Map<String, Object?>> _links(String Function(int page) url) => _linksAs(
+    url,
+    (url, label, active) => {'url': url, 'label': label, 'active': active},
+    (url, label, page, active) => {
+      'url': url,
+      'label': label,
+      'page': page,
+      'active': active,
+    },
+  );
+
+  /// The links, each made by [link], or by [paged] when it has the `page` key.
+  List<L> _linksAs<L, U>(
+    U Function(int page) url,
+    L Function(U? url, String label, bool active) link,
+    L Function(U? url, String label, int? page, bool active) paged,
+  ) {
     final withPage = currentLaravelCompat() >= 12;
-    return <Map<String, Object?>>[
-      {
-        'url': currentPage > 1 ? url(currentPage - 1) : null,
-        'label': translationLine('pagination.previous') ?? '&laquo; Previous',
-        if (withPage) 'page': currentPage > 1 ? currentPage - 1 : null,
-        'active': false,
-      },
+    L made(U? url, String label, int? page, bool active) =>
+        withPage ? paged(url, label, page, active) : link(url, label, active);
+    return <L>[
+      made(
+        currentPage > 1 ? url(currentPage - 1) : null,
+        translationLine('pagination.previous') ?? '&laquo; Previous',
+        currentPage > 1 ? currentPage - 1 : null,
+        false,
+      ),
       for (final page in urlWindow(currentPage, lastPage, onEachSide))
         if (page == null)
-          {'url': null, 'label': '...', 'active': false}
+          link(null, '...', false)
         else
-          {
-            'url': url(page),
-            'label': '$page',
-            if (withPage) 'page': page,
-            'active': page == currentPage,
-          },
-      {
-        'url': hasMorePages ? url(currentPage + 1) : null,
-        'label': translationLine('pagination.next') ?? 'Next &raquo;',
-        if (withPage) 'page': hasMorePages ? currentPage + 1 : null,
-        'active': false,
-      },
+          made(url(page), '$page', page, page == currentPage),
+      made(
+        hasMorePages ? url(currentPage + 1) : null,
+        translationLine('pagination.next') ?? 'Next &raquo;',
+        hasMorePages ? currentPage + 1 : null,
+        false,
+      ),
     ];
   }
 
@@ -354,8 +394,65 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
     };
   }
 
+  /// The answer has the bytes of [toJson], whose maps are not made for it.
   @override
-  Response toResponse(Request request) => Response.json(toJson());
+  Response toResponse(Request request) {
+    final urls = _pageUrlsAsJson(pageName);
+    JsonNumber url(int page) => urls[page < 1 ? 1 : page];
+    return Response.json(
+      JsonMembers(_names, [
+        currentPage,
+        items,
+        url(1),
+        from,
+        lastPage,
+        url(lastPage),
+        _linksAs(
+          url,
+          (url, label, active) => JsonMembers(_linkNames, [url, label, active]),
+          (url, label, page, active) =>
+              JsonMembers(_pagedLinkNames, [url, label, page, active]),
+        ),
+        hasMorePages ? url(currentPage + 1) : null,
+        path,
+        perPage,
+        currentPage > 1 ? url(currentPage - 1) : null,
+        to,
+        total,
+      ]),
+    );
+  }
+
+  // The names in [toJson], in its order, as they are written.
+  static final List<JsonKey> _names = _keys(const [
+    'current_page',
+    'data',
+    'first_page_url',
+    'from',
+    'last_page',
+    'last_page_url',
+    'links',
+    'next_page_url',
+    'path',
+    'per_page',
+    'prev_page_url',
+    'to',
+    'total',
+  ]);
+  static final List<JsonKey> _linkNames = _keys(const [
+    'url',
+    'label',
+    'active',
+  ]);
+  static final List<JsonKey> _pagedLinkNames = _keys(const [
+    'url',
+    'label',
+    'page',
+    'active',
+  ]);
+
+  static List<JsonKey> _keys(List<String> names) =>
+      List.generate(names.length, (i) => JsonKey(names[i]), growable: false);
 }
 
 /// Laravel's `UrlWindow`: all pages when there are fewer than
