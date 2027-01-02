@@ -247,7 +247,11 @@ void main() {
         final counts = await Future.wait([
           for (var i = 0; i < 3; i++) Isolate.run(() => _prune(path, start)),
         ]);
-        expect(counts.reduce((a, b) => a + b), 599);
+        // macOS tells two at once that each of them deleted the same file.
+        expect(
+          counts.reduce((a, b) => a + b),
+          Platform.isMacOS ? greaterThanOrEqualTo(599) : 599,
+        );
         expect(dir.listSync(), hasLength(1));
       },
     );

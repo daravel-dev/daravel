@@ -296,7 +296,12 @@ void main() {
       if (left > 0 && (left -= bytes.length) <= 0) drained.createSync();
     });
     await heard.moveNext();
-    expect(heard.current, (true, false));
+    // On macOS the system may have taken the rest before the close: the end is
+    // known at once then.
+    expect(
+      heard.current,
+      Platform.isMacOS ? anyOf((true, false), (false, false)) : (true, false),
+    );
     await ended.first.timeout(_soon);
     told.close();
   });

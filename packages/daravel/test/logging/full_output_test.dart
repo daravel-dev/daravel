@@ -29,14 +29,14 @@ void main() {
   Future<ProcessResult> run(String writer, File out, [File? err]) =>
       Process.run('sh', [
         '-c',
-        r'''trap '' XFSZ; ulimit -f 16; '''
+        // The program lifts it again.
+        r'''trap '' XFSZ; ulimit -S -f 16; '''
             '''exec "\$@" >>"\$0" ${err == null ? '' : r'2>>"$4"'}''',
         out.path,
         Platform.resolvedExecutable,
         program,
         writer,
         ?err?.path,
-        out.path,
       ]);
 
   for (final (writer, last) in [

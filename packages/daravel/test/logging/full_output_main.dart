@@ -1,16 +1,17 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:ffi/ffi.dart';
 
 import 'reader_gone_main.dart' show ChildProcess;
 
-/// Writes to the files of stdout and stderr (the arguments behind the first),
-/// which take a few kilobytes each: until they are full, then empties them, as
-/// who makes room on a disk, and writes again. The `logger` writes, or the
-/// `supervisor` what one of its processes did.
+/// Writes to the files of stdout and stderr, which take a few kilobytes each:
+/// until they are full, then there is room again, and it writes once more. The
+/// `logger` writes, or the `supervisor` what one of its processes did.
 Future<void> main(List<String> arguments) async {
-  final [writer, ...files] = arguments;
+  final writer = arguments.first;
   final log = Logger(handlers: [if (writer == 'logger') ConsoleHandler()]);
   final child = ChildProcess();
   if (writer == 'supervisor') {
@@ -43,14 +44,26 @@ Future<void> main(List<String> arguments) async {
     await write('before $i ${'x' * 3000}');
   }
   final dropped = LogLineQueue.droppedTotal;
-  for (final path in files) {
-    File(path).openSync(mode: FileMode.append)
-      ..truncateSync(0)
-      ..closeSync();
-  }
+  _makeRoom();
   await write('after, $dropped dropped');
   await log.close();
   // Past the logger: what the application prints itself.
   print('printed');
   exit(0);
+}
+
+/// Lifts the limit on the size of a file that the shell has set. Emptying the
+/// files is not enough on macOS, which looks at the place of the last write.
+void _makeRoom() {
+  const fileSize = 1; // RLIMIT_FSIZE, on Linux and macOS.
+  final limit = malloc<Uint64>(2); // The one that counts, and the highest.
+  int call(String name) =>
+      DynamicLibrary.process().lookupFunction<
+        Int Function(Int, Pointer<Uint64>),
+        int Function(int, Pointer<Uint64>)
+      >(name)(fileSize, limit);
+  if (call('getrlimit') != 0) throw StateError('getrlimit');
+  limit[0] = limit[1];
+  if (call('setrlimit') != 0) throw StateError('setrlimit');
+  malloc.free(limit);
 }
