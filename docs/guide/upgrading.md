@@ -23,7 +23,8 @@ Look at these first. No compiler and no start reports them:
   above 1 or `SERVER_SWAP=true`. The new one ends
   ([below](#138-what-can-stop-the-start)).
 
-1.38 has no setting that you must change, and `dart fix` has nothing to do for it.
+1.38 has no new setting that you must add. It refuses some values that 1.37 took
+([below](#138-what-can-stop-the-start)), and `dart fix` has nothing to do for it.
 
 ## The steps
 
@@ -160,6 +161,7 @@ Look at these first. No compiler and no start reports them:
   directory, table, host, disk, guard or queue is its default. Move what an empty `FILESYSTEM_LOCAL_ROOT`,
   `FILESYSTEM_PUBLIC_ROOT`, `SESSION_FILES` or `LOG_PATH` left in the application's directory, or write `.` to keep it
   there. With an empty `DB_DATABASE` PostgreSQL took the database named as the user: write its name.
+  - `DB_SEARCH_PATH=` beside a `DB_SCHEMA` is that schema. It was `public`: remove `DB_SCHEMA` if that is meant.
   - `QUEUE_DEFAULT=null` was a queue named `null`. Jobs that wait there need a worker with `--queue=null` once.
   - `REVERB_APP_SECRET=null` and `PUSHER_APP_SECRET=null` are no secret. The text `null` was one: write a real one,
     on the side of the clients of its API too.
