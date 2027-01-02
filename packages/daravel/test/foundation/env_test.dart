@@ -102,9 +102,21 @@ GONE
     }
     final dir = await Directory.systemTemp.createTemp('daravel_env');
     addTearDown(() => dir.delete(recursive: true));
-    await File(p.join(dir.path, '.env')).writeAsString('APP_ENV=\n');
-    final env = await Env.load(basePath: dir.path, includePlatform: false);
-    expect(env.string('APP_ENV', 'production'), 'production');
+    for (final blank in ['', '" "', 'null', '(null)']) {
+      await File(p.join(dir.path, '.env')).writeAsString('APP_ENV=$blank\n');
+      for (final name in [
+        '.env.null',
+        '.env.(null)',
+        // On Windows that is `.env` itself.
+        if (!Platform.isWindows) '.env. ',
+      ]) {
+        await File(p.join(dir.path, name)).writeAsString('OVERLAY=read\n');
+      }
+      final env = await Env.load(basePath: dir.path, includePlatform: false);
+      expect(env.string('APP_ENV', 'production'), 'production');
+      expect(env.has('OVERLAY'), isFalse, reason: 'APP_ENV=$blank');
+    }
+    final env = Env.fromMap({'APP_ENV': 'local'});
     expect(
       env.overriddenBy({'APP_ENV': ''}).string('APP_ENV', 'production'),
       'production',
@@ -115,41 +127,58 @@ GONE
   test('quotes around a value of the process are not part of it', () async {
     final dir = await Directory.systemTemp.createTemp('daravel_env');
     addTearDown(() => dir.delete(recursive: true));
+    await File(p.join(dir.path, '.env'))
+        .writeAsString('STAGE_SEEN=\${STAGE}\nMIXED=a-\${Stage}\n');
     await File(p.join(dir.path, '.env.local')).writeAsString('OVERLAY=read\n');
+    await File(p.join(dir.path, '.env.encrypted')).writeAsString('secret');
     final script = File(p.join(dir.path, 'main.dart'));
     await script.writeAsString('''
 import 'dart:convert';
 import 'package:daravel/daravel.dart';
 Future<void> main(List<String> args) async {
-  final env = (await Env.load(basePath: args.single)).toMap();
+  final env = (await Env.load(
+    basePath: args.first,
+    decrypt: (contents, key) async => 'KEY_SEEN=of-\$key',
+  )).toMap();
   print(jsonEncode({
-    for (final name in const ['APP_ENV', 'OVERLAY', 'QUOTED_A', 'QUOTED_B', 'QUOTED_C'])
-      name: env[name],
+    for (final name in args.skip(1)) name: env[name],
   }));
 }
 ''');
+    final expected = {
+      'APP_ENV': 'local',
+      'OVERLAY': 'read',
+      'STAGE_SEEN': 'production',
+      // The names of Windows are the same in any case.
+      'MIXED': Platform.isWindows ? 'a-production' : r'a-${Stage}',
+      'KEY_SEEN': 'of-base64:key',
+      'QUOTED_A': 'a b',
+      'QUOTED_B': '"',
+      'QUOTED_C': '"half\'',
+    };
     final result = await Process.run(
       Platform.resolvedExecutable,
       [
         '--packages=${(await Isolate.packageConfig)!.toFilePath()}',
         script.path,
         dir.path,
+        ...expected.keys,
       ],
+      // Nothing of whoever runs the test but what a process needs to start.
+      includeParentEnvironment: false,
       environment: {
+        for (final name in const ['SYSTEMROOT', 'TEMP', 'TMPDIR', 'HOME'])
+          name: ?Platform.environment[name],
         'APP_ENV': '"local"',
+        'STAGE': '"production"',
+        'LARAVEL_ENV_ENCRYPTION_KEY': '"base64:key"',
         'QUOTED_A': "'a b'",
         'QUOTED_B': '"',
         'QUOTED_C': '"half\'',
       },
     );
     expect(result.exitCode, 0, reason: '${result.stderr}');
-    expect(jsonDecode('${result.stdout}'), {
-      'APP_ENV': 'local',
-      'OVERLAY': 'read',
-      'QUOTED_A': 'a b',
-      'QUOTED_B': '"',
-      'QUOTED_C': '"half\'',
-    });
+    expect(jsonDecode('${result.stdout}'), expected);
   });
 
   test('knows the words that env() of Laravel knows', () {
