@@ -353,6 +353,9 @@ LogLineQueue _stdQueue(bool error) => _stdQueues.putIfAbsent(error ? 2 : 1, () {
       await sink.flush();
     } on Object {
       isBroken = true;
+      if (error) {
+        StdFile.discardStderr();
+      }
       rethrow;
     }
   }, label: label);
